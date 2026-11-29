@@ -7,6 +7,8 @@ expected. Entries are added as the work goes on; the storage, realtime and vecto
 Versions: Supabase CLI 3.4.0 (through `npx`), `supabase` 2.34.1 (with `postgrest`, `realtime`, `storage3` at the
 same version), Postgres 17.12 in the local stack, Python 3.14, Linux.
 
+Entries are numbered in the order they were found, not the order they appear.
+
 "Upstream" says whether an entry looks worth reporting. None has been reported yet; each needs a search of the
 open issues first.
 
@@ -53,6 +55,33 @@ open issues first.
   `SERVICE_ROLE_KEY` and `ANON_KEY`. Both secret forms could write; the anon key got `42501 permission denied for
   schema lens`, as intended.
 - **Expected:** this. Nothing in the client needed changing for the new format.
+
+### 15. The experimental stack (`experimental.stack`) did not start here
+
+`supabase start` prints an invitation to "the new local stack", so it was tried once, through the
+`SUPABASE_EXPERIMENTAL_STACK=1` switch, beside the default stack and without changing `config.jsonc`.
+
+- **Tried:** `SUPABASE_EXPERIMENTAL_STACK=1 supabase start -x functions,studio,mail,analytics,pooler` (Docker
+  runtime, Ubuntu host with `ufw` active).
+- **Happened:** after 55 seconds it failed with `ExperimentalStackStartError: realtime.initialize exited with
+  code 1`. The Realtime container could not reach the database: `tcp connect (host.supabase.internal:24297):
+  timeout`. The error printed is Ecto's generic "Could not create schema migrations table" advice (run
+  `mix ecto.create`), with the connection timeout several lines below it.
+- **Cause:** not confirmed. The new stack has containers reach each other through a port on the host
+  (`host.supabase.internal`), where the default stack uses a Docker network. A host firewall that drops traffic
+  from containers to host ports would produce exactly this timeout, and `ufw` is active on this machine, but the
+  firewall was not changed to prove it.
+- **Expected:** a start that works on a stock Ubuntu host, or a message that names the unreachable host port and
+  the likely firewall cause. The guide for the new stack does not mention firewalls.
+- **Upstream:** candidate, once the cause is confirmed. No open issue found for `host.supabase.internal`.
+
+### 16. The experimental stack writes into the repo on start
+
+- **Happened:** the failed start created `supabase/supabase.lock` (pinned image digests for every service) and
+  appended four entries to `supabase/.gitignore`. `stack destroy` then left `supabase/.supabase.lock.lease`
+  behind, one of the names it had just ignored.
+- **Expected:** the lock file is a reasonable thing to commit, but nothing on the terminal said the working tree
+  had changed. The default stack writes only under `supabase/.temp`.
 
 ## Python client: PostgREST
 
