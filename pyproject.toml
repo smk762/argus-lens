@@ -54,6 +54,8 @@ replay = ["psycopg[binary]>=3.1"]
 # extra lets it also put the original bytes in the blob store.
 lineage = ["argus-cortex[postgres,s3]>=0.16.1,<0.17"]
 cli = ["typer>=0.12", "rich>=13.0"]
+# The Postgres dataset exporter (exporters.postgres): psycopg only, no cortex store layer.
+postgres = ["psycopg[binary]>=3.1"]
 eval = ["torch>=2.1", "transformers>=4.46"]
 # argus-cortex[server]: the shared cross-site write guard (argus_cortex.server)
 # and the admin bearer check (argus_cortex.auth); uploads are capped with

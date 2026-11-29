@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Postgres dataset exporter** (#161, first part). `exporters.postgres.PostgresDatasetExporter` writes captions to a
+  `lens` schema as a queryable dataset: `asset`, `caption`, one `caption_variant` row per variant and one
+  `caption_fragment` row per bucketed fragment, with backend, lens version, refine model and headcount as columns.
+  EXIF is stored with location fields dropped. Writes are one transaction per caption and idempotent per asset and
+  caption version, and a re-read rebuilds each `CaptionResult` exactly. The rows are built by the dependency-free
+  `exporters.dataset`, so later write paths share one schema. New `postgres` extra (psycopg); the file exporters
+  are unchanged. See [docs/dataset-export.md](docs/dataset-export.md).
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows

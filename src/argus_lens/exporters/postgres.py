@@ -1,0 +1,125 @@
+"""Postgres exporter: writes the caption dataset of ``exporters.dataset`` with psycopg (#161).
+
+Needs the ``postgres`` extra. Works on any PostgreSQL 13+; nothing here is specific to a hosting platform.
+
+Each caption is written in one transaction and is idempotent per asset and caption version: writing the same
+asset and version again replaces that caption's rows, so a retried or repeated export never duplicates a variant
+or leaves a stale fragment behind.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from typing import Any
+
+from argus_lens.exporters.dataset import (
+    JSON_COLUMNS,
+    PRIMARY_KEYS,
+    SCHEMA,
+    SCHEMA_STATEMENTS,
+    TABLES,
+    DatasetRows,
+    rows_to_result,
+)
+from argus_lens.types import CaptionResult
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg.types.json import Jsonb
+except ImportError as exc:  # pragma: no cover - exercised only without the extra
+    raise ImportError("The Postgres exporter requires: pip install argus-lens[postgres]") from exc
+
+
+def _upsert_sql(table: str, columns: list[str]) -> str:
+    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` for *table*. Names come from this package, never from input."""
+    key = PRIMARY_KEYS[table]
+    updates = [f"{c} = EXCLUDED.{c}" for c in columns if c not in key]
+    action = f"DO UPDATE SET {', '.join(updates)}" if updates else "DO NOTHING"
+    placeholders = ", ".join(f"%({c})s" for c in columns)
+    return (
+        f"INSERT INTO {SCHEMA}.{table} ({', '.join(columns)}) VALUES ({placeholders}) "
+        f"ON CONFLICT ({', '.join(key)}) {action}"
+    )
+
+
+def _params(table: str, row: dict[str, Any]) -> dict[str, Any]:
+    """*row* with its JSON columns wrapped for psycopg."""
+    return {k: Jsonb(v) if k in JSON_COLUMNS[table] else v for k, v in row.items()}
+
+
+class PostgresDatasetExporter:
+    """Write and re-read caption dataset rows over one psycopg connection.
+
+    Pass a connection string, or an open ``psycopg.Connection`` the caller keeps ownership of (``close()`` then
+    leaves it open). The schema is created by :meth:`ensure_schema`, not on construction, so a read-only role
+    can still read.
+    """
+
+    def __init__(self, conninfo_or_connection: str | psycopg.Connection[Any]) -> None:
+        self._owned = isinstance(conninfo_or_connection, str)
+        self._conn: psycopg.Connection[Any] = (
+            psycopg.connect(conninfo_or_connection) if self._owned else conninfo_or_connection
+        )
+
+    def ensure_schema(self) -> None:
+        """Create the ``lens`` schema and its tables if they are missing. Safe to call again."""
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            for statement in SCHEMA_STATEMENTS:
+                cur.execute(statement)
+
+    def write(self, rows: DatasetRows) -> None:
+        """Write one caption's rows in a single transaction, replacing that asset and version if present.
+
+        The variant and fragment rows of the caption are deleted and rewritten, so a caption that now has fewer
+        of them leaves none of the old ones behind. Other versions of the same asset are untouched.
+        """
+        key = {"asset_sha256": rows.caption["asset_sha256"], "version": rows.caption["version"]}
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            for table in ("caption_fragment", "caption_variant"):
+                cur.execute(
+                    f"DELETE FROM {SCHEMA}.{table} WHERE asset_sha256 = %(asset_sha256)s AND version = %(version)s",
+                    key,
+                )
+            for table, table_rows in rows.as_dict().items():
+                if table_rows:
+                    sql = _upsert_sql(table, list(table_rows[0]))
+                    cur.executemany(sql, [_params(table, row) for row in table_rows])
+
+    def write_many(self, all_rows: Iterable[DatasetRows]) -> int:
+        """Write each caption in its own transaction; return how many were written."""
+        written = 0
+        for rows in all_rows:
+            self.write(rows)
+            written += 1
+        return written
+
+    def read_rows(self, table: str) -> list[dict[str, Any]]:
+        """Every row of *table* as dicts, ordered by its primary key."""
+        if table not in TABLES:
+            raise ValueError(f"Unknown table: {table!r}. Choose from: {', '.join(TABLES)}")
+        with self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(f"SELECT * FROM {SCHEMA}.{table} ORDER BY {', '.join(PRIMARY_KEYS[table])}")
+            return list(cur.fetchall())
+
+    def read_results(self) -> Iterator[tuple[str, int, CaptionResult]]:
+        """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
+        variants: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        for row in self.read_rows("caption_variant"):
+            variants.setdefault((row["asset_sha256"], row["version"]), []).append(row)
+        for caption in self.read_rows("caption"):
+            key = (caption["asset_sha256"], caption["version"])
+            yield (*key, rows_to_result(caption, variants.get(key, [])))
+
+    def close(self) -> None:
+        """Close the connection if this exporter opened it."""
+        if self._owned:
+            self._conn.close()
+
+    def __enter__(self) -> PostgresDatasetExporter:
+        """Use as a context manager: the connection is closed on exit when this exporter owns it."""
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Close on exit."""
+        self.close()

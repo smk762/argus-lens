@@ -1,0 +1,253 @@
+"""The caption dataset as table rows: the one schema every database exporter writes (#161).
+
+This module has no database dependency. It turns ``CaptionResult``s into plain row dicts and back, and holds the
+DDL. A writer (``exporters.postgres`` today) only moves rows, so two write paths cannot disagree about the schema.
+
+Tables, all in the ``lens`` schema (cortex's lineage store owns ``caption`` and ``source_asset`` in ``public``):
+
+- ``asset``: one row per image, keyed by the sha256 of its bytes. EXIF is stored with location fields dropped.
+- ``caption``: one row per asset and caption version: the final caption, the selected category, the raw model
+  output, and where it came from (backend, lens version, refine model).
+- ``caption_variant``: one row per variant (the six categories, ``training``, ``training_prose``, ``zeroshot``).
+- ``caption_fragment``: one row per fragment of ``metadata.buckets``, by source (``tags``/``prose``) and category.
+
+``caption.metadata`` keeps the result's whole metadata, so a re-read rebuilds the ``CaptionResult`` exactly. The
+fragment rows repeat ``metadata.buckets`` in a form SQL can filter on; they are derived, never read back.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from typing import Any
+
+from argus_lens.types import CaptionResult
+
+SCHEMA = "lens"
+
+#: Row dicts per table, in the order a writer must insert them (parents first).
+TABLES: tuple[str, ...] = ("asset", "caption", "caption_variant", "caption_fragment")
+
+#: Each table's primary key: what an upsert conflicts on.
+PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    "asset": ("sha256",),
+    "caption": ("asset_sha256", "version"),
+    "caption_variant": ("asset_sha256", "version", "variant"),
+    "caption_fragment": ("asset_sha256", "version", "source", "category", "position"),
+}
+
+#: Columns holding JSON (``jsonb``): a writer wraps these for its driver.
+JSON_COLUMNS: dict[str, tuple[str, ...]] = {
+    "asset": ("exif",),
+    "caption": ("profile", "removed_phrases", "compaction_notes", "metadata"),
+    "caption_variant": (),
+    "caption_fragment": (),
+}
+
+# One statement per entry: psycopg's extended protocol runs one command per execute().
+SCHEMA_STATEMENTS: tuple[str, ...] = (
+    f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}",
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.asset (
+        sha256        text PRIMARY KEY,
+        name          text NOT NULL,
+        uri           text,
+        width         integer,
+        height        integer,
+        camera        text,
+        taken_at      text,
+        exif          jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+        thumbnail_key text
+    )
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.caption (
+        asset_sha256      text NOT NULL REFERENCES {SCHEMA}.asset(sha256) ON DELETE CASCADE,
+        version           integer NOT NULL,
+        final_caption     text NOT NULL,
+        selected_category text NOT NULL,
+        raw_tags          text NOT NULL,
+        raw_prose         text NOT NULL,
+        backend           text NOT NULL,
+        lens_version      text,
+        refine_model      text,
+        subject_count     integer,
+        profile           jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+        removed_phrases   jsonb NOT NULL DEFAULT '[]'::jsonb,
+        compaction_notes  jsonb NOT NULL DEFAULT '[]'::jsonb,
+        metadata          jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+        PRIMARY KEY (asset_sha256, version)
+    )
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.caption_variant (
+        asset_sha256 text NOT NULL,
+        version      integer NOT NULL,
+        variant      text NOT NULL,
+        position     integer NOT NULL,
+        caption      text NOT NULL,
+        PRIMARY KEY (asset_sha256, version, variant),
+        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version) ON DELETE CASCADE
+    )
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.caption_fragment (
+        asset_sha256 text NOT NULL,
+        version      integer NOT NULL,
+        source       text NOT NULL CHECK (source IN ('tags', 'prose')),
+        category     text NOT NULL,
+        position     integer NOT NULL,
+        fragment     text NOT NULL,
+        PRIMARY KEY (asset_sha256, version, source, category, position),
+        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version) ON DELETE CASCADE
+    )
+    """,
+    f"CREATE INDEX IF NOT EXISTS caption_fragment_lookup_idx ON {SCHEMA}.caption_fragment (category, fragment)",
+)
+
+# EXIF keys that say where a photo was taken. Matched on the lowercased key with separators removed.
+_LOCATION_KEY_PARTS = ("gps", "latitude", "longitude", "altitude", "location", "geotag", "geolocation")
+_LOCATION_KEYS = frozenset({"lat", "lon", "lng", "long", "alt", "city", "state", "country", "sublocation"})
+
+
+def drop_location(exif: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of *exif* without any field that says where the photo was taken, at any depth.
+
+    Dropped: a key containing ``gps``, ``latitude``, ``longitude``, ``altitude``, ``location`` or ``geotag`` (so
+    ``GPSInfo``, ``GPSLatitude``, ``gps_longitude``, ``LocationCreated``), and the bare keys ``lat``, ``lon``,
+    ``lng``, ``alt``, ``city``, ``state``, ``country`` and ``sublocation``.
+    """
+    kept: dict[str, Any] = {}
+    for key, value in exif.items():
+        flat = str(key).lower().replace("_", "").replace("-", "").replace(" ", "").replace(":", "")
+        if flat in _LOCATION_KEYS or any(part in flat for part in _LOCATION_KEY_PARTS):
+            continue
+        kept[key] = drop_location(value) if isinstance(value, dict) else copy.deepcopy(value)
+    return kept
+
+
+@dataclass(frozen=True)
+class ExportAsset:
+    """The image a caption belongs to. ``sha256`` (of the image bytes) is the row's identity.
+
+    ``exif`` may still hold location fields: they are dropped when the rows are built, never written.
+    ``thumbnail_key`` is where a thumbnail lives in an object store, when one was uploaded.
+    """
+
+    sha256: str
+    name: str
+    uri: str | None = None
+    width: int | None = None
+    height: int | None = None
+    exif: dict[str, Any] = field(default_factory=dict)
+    thumbnail_key: str | None = None
+
+
+@dataclass(frozen=True)
+class DatasetRows:
+    """One caption's rows, per table. ``as_dict()`` lists them in insert order."""
+
+    asset: dict[str, Any]
+    caption: dict[str, Any]
+    variants: list[dict[str, Any]]
+    fragments: list[dict[str, Any]]
+
+    def as_dict(self) -> dict[str, list[dict[str, Any]]]:
+        """The rows keyed by table name, in the order of :data:`TABLES`."""
+        return {
+            "asset": [self.asset],
+            "caption": [self.caption],
+            "caption_variant": self.variants,
+            "caption_fragment": self.fragments,
+        }
+
+
+def _string_or_none(value: Any) -> str | None:
+    """*value* as a string, or ``None`` when it is missing or blank."""
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def result_to_rows(
+    asset: ExportAsset,
+    result: CaptionResult,
+    *,
+    version: int = 1,
+    lens_version: str | None = None,
+    profile: dict[str, Any] | None = None,
+) -> DatasetRows:
+    """Build the rows for one caption of *asset*.
+
+    *version* numbers the captions of one asset: writing the same asset and version again replaces that caption
+    rather than adding one. *lens_version* defaults to the installed package's. *profile* is the target profile
+    the caption was made with, when the caller has it (``CaptionResult`` does not carry it).
+    """
+    if lens_version is None:
+        from argus_lens import __version__  # noqa: PLC0415 - avoid importing the package at module import
+
+        lens_version = __version__
+    exif = drop_location(asset.exif)
+    key = {"asset_sha256": asset.sha256, "version": version}
+    metadata = copy.deepcopy(result.metadata)
+    refine = metadata.get("refine") if isinstance(metadata.get("refine"), dict) else {}
+    subjects = metadata.get("subjects") if isinstance(metadata.get("subjects"), dict) else {}
+    count = subjects.get("count")
+    buckets = metadata.get("buckets") if isinstance(metadata.get("buckets"), dict) else {}
+    fragments = [
+        {**key, "source": source, "category": category, "position": position, "fragment": fragment}
+        for source in ("tags", "prose")
+        for category, items in (buckets.get(source) or {}).items()
+        for position, fragment in enumerate(items)
+    ]
+    return DatasetRows(
+        asset={
+            "sha256": asset.sha256,
+            "name": asset.name,
+            "uri": asset.uri,
+            "width": asset.width,
+            "height": asset.height,
+            "camera": _string_or_none(exif.get("camera")),
+            "taken_at": _string_or_none(exif.get("taken_at")),
+            "exif": exif,
+            "thumbnail_key": asset.thumbnail_key,
+        },
+        caption={
+            **key,
+            "final_caption": result.final_caption,
+            "selected_category": result.selected_category,
+            "raw_tags": result.raw_tags,
+            "raw_prose": result.raw_prose,
+            "backend": result.backend_name,
+            "lens_version": lens_version,
+            "refine_model": _string_or_none(refine.get("model")),
+            "subject_count": count if isinstance(count, int) and not isinstance(count, bool) else None,
+            "profile": copy.deepcopy(profile) if profile else {},
+            "removed_phrases": list(result.removed_phrases),
+            "compaction_notes": list(result.compaction_notes),
+            "metadata": metadata,
+        },
+        variants=[
+            {**key, "variant": variant, "position": position, "caption": caption}
+            for position, (variant, caption) in enumerate(result.caption_variants.items())
+        ],
+        fragments=fragments,
+    )
+
+
+def rows_to_result(caption: dict[str, Any], variants: list[dict[str, Any]]) -> CaptionResult:
+    """Rebuild the ``CaptionResult`` a ``caption`` row and its ``caption_variant`` rows were made from.
+
+    Variants come back in their original order whatever order the rows arrive in.
+    """
+    ordered = sorted(variants, key=lambda row: row["position"])
+    return CaptionResult(
+        final_caption=caption["final_caption"],
+        caption_variants={row["variant"]: row["caption"] for row in ordered},
+        selected_category=caption["selected_category"],
+        removed_phrases=list(caption["removed_phrases"]),
+        compaction_notes=list(caption["compaction_notes"]),
+        raw_tags=caption["raw_tags"],
+        raw_prose=caption["raw_prose"],
+        backend_name=caption["backend"],
+        metadata=copy.deepcopy(caption["metadata"]),
+    )
