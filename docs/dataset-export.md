@@ -159,6 +159,33 @@ joining, when the server confirms the Postgres subscription, when an event is no
 It is async only: `supabase-py`'s sync client has no Realtime. Without Supabase, poll the same table with
 `PostgresDatasetExporter.read_changes(after)`.
 
+### Embeddings
+
+With pgvector, a caption can carry embeddings in `lens.caption_embedding` (`asset_sha256`, `version`, `model`,
+`embedding`), and both exporters can store and search them:
+
+```python
+from argus_lens.exporters.dataset import embedding_row
+
+exporter.write_embeddings([embedding_row(asset.sha256, 1, "my-model", vector)])
+exporter.nearest(query_vector, "my-model", k=10)   # [{"asset_sha256", "version", "distance"}, ...]
+```
+
+- **lens does not compute embeddings.** It stores the vectors it is handed, under the name of the model that
+  made them, as cortex's vector store does.
+- **One row per caption and model.** Writing it again replaces it. It needs its caption to exist and is deleted
+  with it.
+- **Search is exact, by cosine distance**, closest first, through one SQL function (`lens.match_captions`) that
+  both paths call, so they return the same answer. There is no approximate index yet: every search reads all of
+  that model's rows, which is fine for thousands and will not be for millions.
+- **Models of different sizes share the table.** All vectors of one model must have the same length; a query of
+  another length is an error.
+- **Values are stored in single precision**, so they come back rounded to float32.
+
+On plain Postgres call `PostgresDatasetExporter.ensure_vector_schema()` once; it needs the pgvector extension to
+be installable. On Supabase the migration creates it. The `vecs` library was tried as an alternative and not
+used: see entries 30 and 31 of the friction log.
+
 ### Local stack
 
 Everything runs against a local stack. There is no hosted project, and no key or project ref belongs in the repo.

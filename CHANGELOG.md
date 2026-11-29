@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caption write or delete, with a `seq` in commit order. `exporters.supabase_realtime.CaptionChangeSubscriber`
   yields each change exactly once, in order, across a dropped connection; `PostgresDatasetExporter.read_changes`
   reads the same feed without Supabase. Caption writes are now serialised to keep the order.
+- **Caption embeddings in pgvector** (#161). Both dataset exporters gain `write_embeddings`, `read_embeddings` and
+  `nearest` (exact cosine search through `lens.match_captions`), on a `lens.caption_embedding` table keyed by
+  caption and model. lens stores vectors it is handed; it does not compute them.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows

@@ -18,6 +18,8 @@ fragment rows repeat ``metadata.buckets`` in a form SQL can filter on; they are 
 from __future__ import annotations
 
 import copy
+import json
+import math
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,8 +34,15 @@ TABLES: tuple[str, ...] = ("asset", "caption", "caption_variant", "caption_fragm
 #: The change feed table. Rows are appended by a trigger, never written by an exporter, so it is not in TABLES.
 CHANGE_TABLE = "caption_change"
 
+#: The embeddings table. Optional (it needs pgvector), so it is created by VECTOR_STATEMENTS and is not in TABLES.
+EMBEDDING_TABLE = "caption_embedding"
+
+#: The nearest-neighbour function both write paths query.
+MATCH_FUNCTION = "match_captions"
+
 #: Each table's primary key: what an upsert conflicts on.
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    EMBEDDING_TABLE: ("asset_sha256", "version", "model"),
     "asset": ("sha256",),
     "caption": ("asset_sha256", "version"),
     "caption_variant": ("asset_sha256", "version", "variant"),
@@ -167,6 +176,58 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
 )
 
 # EXIF keys that say where a photo was taken. Matched on the lowercased key with separators removed.
+# Embeddings, for a database with the pgvector extension already created (the caller creates it: where it lives
+# differs between plain Postgres and Supabase). lens does not compute embeddings; it stores the vectors it is
+# handed, as cortex's vector store does. The column has no fixed dimension so that models of different sizes can
+# share the table; every vector of one model must have the same length, or a search over that model fails.
+# ``vector`` and ``<=>`` are resolved through ``extensions`` (Supabase) or ``public`` (plain Postgres).
+VECTOR_STATEMENTS: tuple[str, ...] = (
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.{EMBEDDING_TABLE} (
+        asset_sha256 text NOT NULL,
+        version      integer NOT NULL,
+        model        text NOT NULL,
+        embedding    vector NOT NULL,
+        PRIMARY KEY (asset_sha256, version, model),
+        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version) ON DELETE CASCADE
+    )
+    """,
+    # Exact search by cosine distance (0 = same direction). The query is text in pgvector's form, "[1,2,3]", so
+    # that it passes through an HTTP API unchanged. Ties are broken by key, so the order is the same everywhere.
+    f"""
+    CREATE OR REPLACE FUNCTION {SCHEMA}.{MATCH_FUNCTION}(query_embedding text, match_model text, match_count integer)
+    RETURNS TABLE (asset_sha256 text, version integer, distance double precision)
+    LANGUAGE sql STABLE SET search_path = extensions, public AS $$
+        SELECT e.asset_sha256, e.version, (e.embedding <=> query_embedding::vector)::double precision AS distance
+        FROM {SCHEMA}.{EMBEDDING_TABLE} e
+        WHERE e.model = match_model
+        ORDER BY distance, e.asset_sha256, e.version
+        LIMIT match_count
+    $$
+    """,
+)
+
+
+def vector_literal(vector: Iterable[float]) -> str:
+    """*vector* in pgvector's text form, ``[1.0,2.5]``. Empty, or holding a NaN or an infinity, is refused."""
+    values = [float(value) for value in vector]
+    if not values or not all(math.isfinite(value) for value in values):
+        raise ValueError("An embedding needs at least one value, all of them finite")
+    return "[" + ",".join(repr(value) for value in values) + "]"
+
+
+def parse_vector(text: str | list[float]) -> list[float]:
+    """A stored embedding as floats. pgvector keeps single precision, so values come back rounded to float32."""
+    return [float(value) for value in (json.loads(text) if isinstance(text, str) else text)]
+
+
+def embedding_row(asset_sha256: str, version: int, model: str, vector: Iterable[float]) -> dict[str, Any]:
+    """One row of the embeddings table: *vector* is *model*'s embedding of caption ``(asset_sha256, version)``."""
+    if not model:
+        raise ValueError("An embedding needs the name of the model that produced it")
+    return {"asset_sha256": asset_sha256, "version": version, "model": model, "embedding": vector_literal(vector)}
+
+
 _LOCATION_KEY_PARTS = ("gps", "latitude", "longitude", "altitude", "location", "geotag", "geolocation")
 _LOCATION_KEYS = frozenset({"lat", "lon", "lng", "long", "alt", "city", "state", "country", "sublocation"})
 

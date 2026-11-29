@@ -2,7 +2,7 @@
 
 Kept while building the dataset exporter's Supabase path (issue
 [#161](https://github.com/smk762/argus-lens/issues/161)). Each entry is what was tried, what happened and what was
-expected. Entries are added as the work goes on; the vector part is not started yet.
+expected. Entries are added as the work goes on.
 
 Versions: Supabase CLI 3.4.0 (through `npx`), `supabase` 2.34.1 (with `postgrest`, `realtime`, `storage3` at the
 same version), Postgres 17.12 in the local stack, Python 3.14, Linux.
@@ -283,6 +283,51 @@ search of the open issues first.
 - **Happened:** each event arrived 0.3 to 0.45 s after its row was written, and four rows written in one
   transaction arrived together. The default stack polls the replication slot on an interval.
 - **Expected:** nothing wrong; recorded for anyone timing a test.
+
+## Vectors: pgvector by SQL, and `vecs`
+
+### 30. `vecs` fails on its own quickstart with a current SQLAlchemy
+
+- **Tried:** `pip install vecs` (0.4.5) in a clean Python 3.12 environment, then
+  `vecs.create_client("postgresql://...")` with the local stack's database URL, as the README shows.
+- **Happened:** `ModuleNotFoundError: No module named 'psycopg'`. `vecs` depends on `psycopg2-binary` and on
+  `sqlalchemy==2.*`, which now resolves to 2.1.9, where a bare `postgresql://` URL selects the psycopg 3 driver.
+- **Expected:** the quickstart to run after a plain install.
+- **Workaround:** write the URL as `postgresql+psycopg2://...`. Everything below was run that way.
+- **Upstream:** candidate (`supabase/vecs`: pin the driver in the URL it builds, or cap SQLAlchemy below 2.1).
+
+### 31. What `vecs` is, next to this dataset
+
+Tried against the stack: create a collection, upsert, query, filter on metadata, build an index. It worked, and
+`create_index()` (HNSW) and the "no covering index" warning are useful. Why the exporter does not use it:
+
+- **Its own schema and shape.** Collections are tables in a `vecs` schema with `id`, `vec` and a `metadata`
+  jsonb. An embedding could not reference its caption, be deleted with it, or sit under the same grants.
+- **Sync only**, and through a direct database connection with SQLAlchemy and psycopg2. Nothing goes through the
+  Supabase client or its key, so there would be no async path and a second database driver in lens.
+- **One dimension per collection.** Reasonable, and it gives a clear error for a wrong length.
+
+So it suits a stand-alone collection, and plain SQL suits rows that belong to an existing schema.
+
+### 32. pgvector through the API: vectors travel as text
+
+- **Tried:** upserting rows with an `embedding` column of type `vector` through `table().upsert()`, and passing
+  a query vector to a function through `rpc()`.
+- **Happened:** it works when the vector is a string in pgvector's form, `"[1.0,2.5]"`, both ways. A select
+  returns the same string, which the caller parses. The function takes `text` and casts it.
+- **Expected:** fine, but nothing in the Python reference says which form to send, and the result of a select
+  is a string where a list might be expected.
+
+### 33. The extension's schema decides how SQL must be written
+
+- **Happened:** on Supabase the convention is `CREATE EXTENSION vector WITH SCHEMA extensions`, and that schema
+  is on the roles' search path, so `vector` and `<=>` resolve in a migration. Inside a function with an empty
+  `search_path` (the hardening the linter asks for) they do not: the function needs
+  `SET search_path = extensions, public`, or `OPERATOR(extensions.<=>)` on every use.
+- **Expected:** this follows from Postgres, but the pgvector guide's examples use bare names and do not show a
+  function with a pinned search path.
+- **Fix here:** the search function pins `extensions, public`, which also covers a plain Postgres where the
+  extension is in `public`.
 
 ## Not Supabase
 

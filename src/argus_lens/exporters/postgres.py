@@ -14,13 +14,18 @@ from typing import Any
 
 from argus_lens.exporters.dataset import (
     CHANGE_TABLE,
+    EMBEDDING_TABLE,
     JSON_COLUMNS,
+    MATCH_FUNCTION,
     PRIMARY_KEYS,
     SCHEMA,
     SCHEMA_STATEMENTS,
     TABLES,
+    VECTOR_STATEMENTS,
     DatasetRows,
+    parse_vector,
     rows_to_results,
+    vector_literal,
 )
 from argus_lens.types import CaptionResult
 
@@ -94,6 +99,49 @@ class PostgresDatasetExporter:
             self.write(rows)
             written += 1
         return written
+
+    def ensure_vector_schema(self) -> None:
+        """Create the embeddings table and its search function. Needs the pgvector extension to be installable.
+
+        Separate from :meth:`ensure_schema` because a Postgres without pgvector can still hold the captions.
+        """
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            for statement in VECTOR_STATEMENTS:
+                cur.execute(statement)
+
+    def write_embeddings(self, rows: Iterable[dict[str, Any]]) -> int:
+        """Upsert embedding rows (from ``dataset.embedding_row``) in one transaction; return how many."""
+        sql = (
+            f"INSERT INTO {SCHEMA}.{EMBEDDING_TABLE} (asset_sha256, version, model, embedding) "
+            "VALUES (%(asset_sha256)s, %(version)s, %(model)s, %(embedding)s::vector) "
+            "ON CONFLICT (asset_sha256, version, model) DO UPDATE SET embedding = EXCLUDED.embedding"
+        )
+        written = 0
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            for row in rows:
+                cur.execute(sql, row)
+                written += 1
+        return written
+
+    def read_embeddings(self) -> list[dict[str, Any]]:
+        """Every embedding row, ordered by key, with ``embedding`` as a list of floats."""
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"SELECT asset_sha256, version, model, embedding::text AS embedding FROM {SCHEMA}.{EMBEDDING_TABLE} "
+                "ORDER BY asset_sha256, version, model"
+            )
+            return [{**row, "embedding": parse_vector(row["embedding"])} for row in cur.fetchall()]
+
+    def nearest(self, query: Iterable[float], model: str, k: int = 10) -> list[dict[str, Any]]:
+        """The *k* captions whose *model* embedding is closest to *query*, by cosine distance, closest first.
+
+        Each result has ``asset_sha256``, ``version`` and ``distance``. *query* must have the length of that
+        model's embeddings.
+        """
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(f"SELECT * FROM {SCHEMA}.{MATCH_FUNCTION}(%s, %s, %s)", (vector_literal(query), model, k))
+            return cur.fetchall()
 
     def read_changes(self, after: int = 0) -> list[dict[str, Any]]:
         """Rows of the change feed with ``seq`` greater than *after*, in order.

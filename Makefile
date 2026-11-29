@@ -83,4 +83,5 @@ test-supabase:  ## Run the dataset exporter tests against the running local stac
 		LENS_TEST_SUPABASE_ANON_KEY="$$ANON_KEY" \
 		LENS_TEST_LIGHTBOX_DATA="$(wildcard $(LIGHTBOX_DATA))" \
 		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py \
-			tests/test_supabase_storage.py tests/test_supabase_realtime.py -q -rs
+			tests/test_supabase_storage.py tests/test_supabase_realtime.py \
+			tests/test_supabase_vectors.py -q -rs
