@@ -67,13 +67,14 @@ open issues first.
   code 1`. The Realtime container could not reach the database: `tcp connect (host.supabase.internal:24297):
   timeout`. The error printed is Ecto's generic "Could not create schema migrations table" advice (run
   `mix ecto.create`), with the connection timeout several lines below it.
-- **Cause:** not confirmed. The new stack has containers reach each other through a port on the host
-  (`host.supabase.internal`), where the default stack uses a Docker network. A host firewall that drops traffic
-  from containers to host ports would produce exactly this timeout, and `ufw` is active on this machine, but the
-  firewall was not changed to prove it.
+- **Cause:** the host firewall, by the evidence, though not proven by a packet trace. The new stack has
+  containers reach each other through a port on the host (`host.supabase.internal`), where the default stack
+  uses a Docker network. This host's `ufw` rules are an allow-list of named ports from LAN subnets; none admits
+  traffic from a Docker bridge to a port in the stack's 20000 to 32767 range, so the connection is dropped,
+  which is a timeout and not a refusal. The default stack on the same machine is unaffected.
 - **Expected:** a start that works on a stock Ubuntu host, or a message that names the unreachable host port and
   the likely firewall cause. The guide for the new stack does not mention firewalls.
-- **Upstream:** candidate, once the cause is confirmed. No open issue found for `host.supabase.internal`.
+- **Upstream:** candidate. No open issue found for `host.supabase.internal`.
 
 ### 16. The experimental stack writes into the repo on start
 
