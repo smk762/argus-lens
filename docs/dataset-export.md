@@ -66,6 +66,61 @@ transaction, so a repeated or retried export never duplicates a row or leaves a 
 asset are untouched. One caption is one transaction: if the database refuses any row, none of that caption is
 written.
 
+## Through Supabase
+
+`exporters.supabase` writes the same rows through [`supabase-py`](https://github.com/supabase/supabase-py), for a
+`supabase.Client` or a `supabase.AsyncClient`:
+
+```bash
+pip install "argus-lens[supabase]"
+```
+
+```python
+from supabase import create_client
+from argus_lens.exporters.supabase import SupabaseDatasetExporter
+
+exporter = SupabaseDatasetExporter(create_client(url, secret_key))
+exporter.write(result_to_rows(asset, result))
+```
+
+`AsyncSupabaseDatasetExporter` has the same methods, awaited, and takes the client from `await acreate_client(...)`.
+
+The project needs the `lens` schema before the API will serve it. `exporters.supabase.migration_sql()` is that
+migration (the tables above, plus access for the API roles), and the schema must be listed in the project's
+exposed schemas. Only the secret (service-role) key can reach the dataset: row level security is on with no
+policies, and nothing is granted to the publishable key.
+
+How this path differs from the plain one:
+
+- **Not atomic.** The API runs each request in its own transaction, so one caption is several requests: the asset,
+  the caption, a delete of its old variant and fragment rows, then the new ones. If a write fails part-way, the
+  rows written so far stay (a caption can be left with no fragments) until the caption is written again. Each
+  request is safe to repeat, so writing it again always repairs it. The plain-Postgres path writes a caption in one
+  transaction and has no such state.
+- **Transport failures are retried.** A timeout or dropped connection during a write is sent again, up to
+  `attempts` times (default 3). The server may already have applied the lost request; replaying it changes
+  nothing, because every request is an upsert on the primary key or a delete. An error the API returns (a
+  constraint, a missing table) is never retried.
+- **Reads are paged.** The API caps a response at 1000 rows by default and does not say when it has cut one short,
+  so `read_rows` reads `chunk` rows at a time (default 500), ordered by primary key.
+
+The same dataset written by either path reads back identically through either path; the tests check this in
+both directions.
+
+### Local stack
+
+Everything runs against a local stack. There is no hosted project, and no key or project ref belongs in the repo.
+
+```bash
+make supabase-start    # Docker + Node; applies supabase/migrations
+make test-supabase     # both exporters' tests, sync and async, against the stack
+make supabase-stop
+```
+
+`supabase/config.jsonc` lists `lens` in the API's schemas. `supabase/migrations/` holds the output of
+`migration_sql()`, and a test fails if the two differ. What using the platform from Python was like is logged in
+[supabase-friction-log.md](supabase-friction-log.md).
+
 ## Tests
 
 The row layer is tested everywhere. The database tests need a PostgreSQL and skip without one:
@@ -76,4 +131,4 @@ LENS_TEST_PG_URL=postgresql://postgres:lens@127.0.0.1:55432/postgres \
   uv run --no-sync pytest tests/test_dataset_export.py -q
 ```
 
-They create and drop the `lens` schema in that database.
+They create the `lens` schema in that database if it is missing, and empty its tables.

@@ -2,7 +2,7 @@
 DIST := dist
 UV := uv
 
-.PHONY: help install dev lint fmt test build clean smoke check docs-cli
+.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-stop test-supabase
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -50,3 +50,18 @@ docs-cli:  ## Regenerate docs/cli.md with the locked Typer (its output format va
 check: lint test build  ## Full local CI: lint + test + build
 	@echo ""
 	@echo "All checks passed."
+
+# The local Supabase stack for the dataset exporter's tests (#161). Local only; needs Docker and Node.
+SUPABASE := npx -y supabase@3.4.0
+SUPABASE_SKIP := imgproxy,postgres-meta,supavisor,vector,logflare
+
+supabase-start:  ## Start the local Supabase stack (applies supabase/migrations)
+	$(SUPABASE) start -x $(SUPABASE_SKIP)
+
+supabase-stop:  ## Stop the local Supabase stack (keeps its data volumes)
+	$(SUPABASE) stop
+
+test-supabase:  ## Run the dataset exporter tests against the running local stack
+	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY|DB_URL)=')" && \
+		LENS_TEST_SUPABASE_URL="$$API_URL" LENS_TEST_SUPABASE_KEY="$$SECRET_KEY" LENS_TEST_PG_URL="$$DB_URL" \
+		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py -q

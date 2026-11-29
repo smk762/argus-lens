@@ -1,8 +1,8 @@
 """The caption dataset rows and the Postgres exporter (#161).
 
 The row layer is tested everywhere. The database tests need a PostgreSQL to write to: set ``LENS_TEST_PG_URL``
-(e.g. ``postgresql://postgres:lens@127.0.0.1:55432/postgres``) or they skip. They create and drop the ``lens``
-schema in that database.
+(e.g. ``postgresql://postgres:lens@127.0.0.1:55432/postgres``) or they skip. They create the ``lens`` schema in
+that database if it is missing, and empty its tables.
 """
 
 from __future__ import annotations
@@ -172,17 +172,19 @@ needs_pg = pytest.mark.skipif(not PG_URL, reason="set LENS_TEST_PG_URL to run th
 
 @pytest.fixture
 def exporter():
-    """An exporter on a fresh ``lens`` schema, dropped again afterwards."""
+    """An exporter on an empty ``lens`` schema, emptied again afterwards.
+
+    The tables are emptied, not dropped: the database may be a Supabase stack whose API has grants on them.
+    """
     psycopg = pytest.importorskip("psycopg")
     from argus_lens.exporters.postgres import PostgresDatasetExporter
 
-    with psycopg.connect(PG_URL, autocommit=True) as admin:
-        admin.execute("DROP SCHEMA IF EXISTS lens CASCADE")
-        with PostgresDatasetExporter(PG_URL) as exp:
-            exp.ensure_schema()
-            exp.ensure_schema()  # idempotent
-            yield exp
-        admin.execute("DROP SCHEMA IF EXISTS lens CASCADE")
+    with psycopg.connect(PG_URL, autocommit=True) as admin, PostgresDatasetExporter(PG_URL) as exp:
+        exp.ensure_schema()
+        exp.ensure_schema()  # idempotent
+        admin.execute("TRUNCATE lens.asset CASCADE")
+        yield exp
+        admin.execute("TRUNCATE lens.asset CASCADE")
 
 
 def _counts(exp) -> dict[str, int]:
@@ -244,6 +246,21 @@ def test_postgres_failed_write_leaves_nothing_behind(exporter) -> None:
     assert _counts(exporter) == dict.fromkeys(TABLES, 0)
     exporter.write(result_to_rows(asset, result))  # the connection is still usable
     assert _counts(exporter)["caption"] == 1
+
+
+@needs_pg
+def test_postgres_write_after_a_read_is_committed(exporter) -> None:
+    """A read must not leave a transaction open: a write that follows it is visible to another connection at once,
+    not held in a savepoint that is lost when the exporter closes."""
+    import psycopg
+
+    first, second = _all_rows()[:2]
+    exporter.write(first)
+    assert len(exporter.read_rows("caption")) == 1
+    assert len(list(exporter.read_results())) == 1
+    exporter.write(second)
+    with psycopg.connect(PG_URL, autocommit=True) as other:
+        assert other.execute("SELECT count(*) FROM lens.caption").fetchone()[0] == 2
 
 
 @needs_pg

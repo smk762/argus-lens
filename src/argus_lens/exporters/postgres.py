@@ -19,7 +19,7 @@ from argus_lens.exporters.dataset import (
     SCHEMA_STATEMENTS,
     TABLES,
     DatasetRows,
-    rows_to_result,
+    rows_to_results,
 )
 from argus_lens.types import CaptionResult
 
@@ -98,18 +98,15 @@ class PostgresDatasetExporter:
         """Every row of *table* as dicts, ordered by its primary key."""
         if table not in TABLES:
             raise ValueError(f"Unknown table: {table!r}. Choose from: {', '.join(TABLES)}")
-        with self._conn.cursor(row_factory=dict_row) as cur:
+        # In a transaction block of its own: a bare SELECT would leave psycopg's implicit transaction open, and
+        # a later write() would then be a savepoint inside it, never committed.
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
             cur.execute(f"SELECT * FROM {SCHEMA}.{table} ORDER BY {', '.join(PRIMARY_KEYS[table])}")
             return list(cur.fetchall())
 
     def read_results(self) -> Iterator[tuple[str, int, CaptionResult]]:
         """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
-        variants: dict[tuple[str, int], list[dict[str, Any]]] = {}
-        for row in self.read_rows("caption_variant"):
-            variants.setdefault((row["asset_sha256"], row["version"]), []).append(row)
-        for caption in self.read_rows("caption"):
-            key = (caption["asset_sha256"], caption["version"])
-            yield (*key, rows_to_result(caption, variants.get(key, [])))
+        yield from rows_to_results(self.read_rows("caption"), self.read_rows("caption_variant"))
 
     def close(self) -> None:
         """Close the connection if this exporter opened it."""

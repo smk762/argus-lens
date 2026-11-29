@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caption version, and a re-read rebuilds each `CaptionResult` exactly. The rows are built by the dependency-free
   `exporters.dataset`, so later write paths share one schema. New `postgres` extra (psycopg); the file exporters
   are unchanged. See [docs/dataset-export.md](docs/dataset-export.md).
+- **Supabase dataset exporter** (#161). `exporters.supabase` writes the same rows through `supabase-py`, with
+  `SupabaseDatasetExporter` for the sync client and `AsyncSupabaseDatasetExporter` for the async one. Each caption
+  is a few idempotent requests; a write that fails in transport is sent again and changes nothing when the server
+  had already applied it. Reads are paged. `migration_sql()` generates the project migration, and a local stack
+  (`make supabase-start`, `make test-supabase`) runs the tests. New `supabase` extra. Unlike the plain path, a
+  caption is not written atomically.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows
@@ -73,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks posture alone.
 
 ### Fixed
+- **The Postgres dataset exporter lost writes made after a read.** `read_rows` left psycopg's implicit transaction
+  open, so a later `write()` on the same connection was a savepoint that was never committed.
 - **Replay lookups count as in flight.** `unload()` (and `POST /admin/unload`) refuses, and `close()` waits, while a
   replay lookup runs, as they already did for live inference; before, the replay backend could be unloaded under a
   running lookup, and a lookup starting during `close()` was not refused.

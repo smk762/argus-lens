@@ -1,0 +1,114 @@
+# Supabase friction log
+
+Kept while building the dataset exporter's Supabase path (issue
+[#161](https://github.com/smk762/argus-lens/issues/161)). Each entry is what was tried, what happened and what was
+expected. Entries are added as the work goes on; the storage, realtime and vector parts are not started yet.
+
+Versions: Supabase CLI 3.4.0 (through `npx`), `supabase` 2.34.1 (with `postgrest`, `realtime`, `storage3` at the
+same version), Postgres 17.12 in the local stack, Python 3.14, Linux.
+
+"Upstream" says whether an entry looks worth reporting. None has been reported yet; each needs a search of the
+open issues first.
+
+## CLI and local stack
+
+### 1. `supabase start` fails when an exposed schema does not exist yet
+
+- **Tried:** added `"lens"` to `api.schemas` in the config, then `supabase start`, before any migration existed.
+- **Happened:** the start ran for 90 seconds, printed `HealthCheckTimeoutError: supabase_rest_argus-lens
+  unexpected status 503`, and stopped every container. The cause was only in the PostgREST log dumped above it:
+  `schema "lens" does not exist`, repeated on each reconnect.
+- **Expected:** an error naming the schema and the config key, or a check of `api.schemas` against the migrations
+  before waiting on the health check.
+- **Fix here:** the schema is created by a migration, which runs before the API starts.
+- **Upstream:** candidate (CLI), as a clearer error.
+
+### 2. `supabase init` writes `config.jsonc`, not `config.toml`
+
+- **Tried:** `supabase init`, then looked for `supabase/config.toml` as the guides describe.
+- **Happened:** CLI 3.4.0 wrote `supabase/config.jsonc` (498 lines, JSON with comments).
+- **Expected:** nothing wrong with the format, but material that names `config.toml` no longer matches a fresh
+  project.
+- **Upstream:** candidate (docs), where the Python and local-development pages still name `config.toml`. Not yet
+  checked page by page.
+
+### 3. A short config works
+
+- **Tried:** replaced the generated 498-line config with 14 lines: the project id, `api.schemas`, and four
+  services switched off.
+- **Happened:** it started. Everything not listed kept its default.
+- **Expected:** this. Worth knowing, since the generated file suggests every key is needed.
+
+### 4. Dropping and recreating a schema leaves the API with a stale cache
+
+- **Tried:** a test dropped the `lens` schema and recreated it through a direct database connection.
+- **Happened:** API requests failed until `NOTIFY pgrst, 'reload schema'` was sent. The grants also went with
+  the schema.
+- **Expected:** this is documented PostgREST behaviour. The tests now empty the tables and leave the schema.
+
+### 5. Two key formats, both accepted
+
+- **Tried:** `supabase status -o env`, then `create_client` with each key.
+- **Happened:** the output has `SECRET_KEY` (`sb_secret_...`) and `PUBLISHABLE_KEY` beside the older JWT
+  `SERVICE_ROLE_KEY` and `ANON_KEY`. Both secret forms could write; the anon key got `42501 permission denied for
+  schema lens`, as intended.
+- **Expected:** this. Nothing in the client needed changing for the new format.
+
+## Python client: PostgREST
+
+### 6. An unpaged select is cut at 1000 rows without any sign
+
+- **Tried:** inserted 1500 rows, then `table.select("position").execute()`.
+- **Happened:** `len(response.data) == 1000` and `response.count is None`. Nothing in the response says rows are
+  missing. With `count="exact"` the count is 1500 beside 1000 rows, which is the only way to notice.
+- **Expected:** the cap is the server's `max_rows` setting and is documented, but a caller reading a table for
+  the first time gets a short result that looks complete.
+- **Fix here:** `read_rows` pages with `.range()`, ordered by primary key.
+- **Upstream:** candidate (docs for `select`), or a warning in the client when a response has exactly `max_rows`
+  rows.
+
+### 7. Retries: reads only, and on by default
+
+- **Tried:** read `postgrest`'s `send_with_retry`, since a replayed write is what
+  [supabase-py#2143](https://github.com/supabase/supabase-py/issues/2143) is about.
+- **Happened:** in 2.34.1 the default (`postgrest_client_retry=True`) retries only `GET` and `HEAD`, on a 503,
+  a 520 or a network error, and never a timeout. A write that fails in transport raises `httpx.TransportError`
+  on the first failure.
+- **Expected:** this is the safe default. It does mean a caller with idempotent writes must add its own retry,
+  and nothing in the client lets a request be marked idempotent.
+- **Fix here:** the exporter retries transport failures itself. Every request it sends is an upsert on the
+  primary key or a delete, so a replay is harmless. A test delivers each write, drops the response and checks the
+  row counts after the replay.
+
+### 8. `APIError` carries the database code but not the HTTP status
+
+- **Tried:** caught errors for a missing table, a foreign key violation, a check violation and a permission
+  failure.
+- **Happened:** each is `postgrest.exceptions.APIError` with `code` (`PGRST205`, `23503`, `23514`, `42501`),
+  `message`, `details` and `hint`. There is no status code, and `str(error)` is the `repr` of a dict.
+- **Expected:** the codes are enough to act on. The status would help tell a client mistake from a server
+  failure when the body has no code, and the string form reads badly in a log line.
+- **Upstream:** candidate (small): a readable `__str__`.
+
+### 9. Sync and async: the same call chain
+
+- **Tried:** ran every exporter test against `create_client` and `acreate_client`.
+- **Happened:** no difference in behaviour. The request builders have the same methods, and only `execute()` is
+  awaited, so one function builds the request for both. The two differ in set-up: `acreate_client` is awaited,
+  the options class is `AsyncClientOptions`, and `httpx_client` must be an `httpx.AsyncClient`.
+- **Expected:** this.
+
+### 10. Default timeouts
+
+- **Tried:** printed the default `ClientOptions`.
+- **Happened:** PostgREST requests time out after 120 seconds, storage after 20, functions after 5.
+- **Expected:** nothing wrong; recorded because the three differ.
+
+## Not Supabase
+
+### 11. psycopg leaves a transaction open after a read
+
+Found by the test that writes through one path and reads through the other. `PostgresDatasetExporter.read_rows`
+ran a bare `SELECT`, which starts psycopg's implicit transaction. A later `write()` on the same connection was
+then a savepoint inside it and was never committed. Reads now run in their own transaction block. This was a bug
+in lens's plain-Postgres path, not in Supabase.

@@ -18,6 +18,7 @@ fragment rows repeat ``metadata.buckets`` in a form SQL can filter on; they are 
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -251,3 +252,15 @@ def rows_to_result(caption: dict[str, Any], variants: list[dict[str, Any]]) -> C
         backend_name=caption["backend"],
         metadata=copy.deepcopy(caption["metadata"]),
     )
+
+
+def rows_to_results(
+    captions: Iterable[dict[str, Any]], variants: Iterable[dict[str, Any]]
+) -> Iterator[tuple[str, int, CaptionResult]]:
+    """Yield ``(asset_sha256, version, CaptionResult)`` for each ``caption`` row, matched to its variant rows."""
+    by_caption: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for row in variants:
+        by_caption.setdefault((row["asset_sha256"], row["version"]), []).append(row)
+    for caption in captions:
+        key = (caption["asset_sha256"], caption["version"])
+        yield (*key, rows_to_result(caption, by_caption.get(key, [])))
