@@ -9,8 +9,8 @@ same version), Postgres 17.12 in the local stack, Python 3.14, Linux.
 
 Entries are numbered in the order they were found, not the order they appear.
 
-"Upstream" says whether an entry looks worth reporting. None has been reported yet; each needs a search of the
-open issues first.
+"Upstream" says whether an entry looks worth reporting, and links the report once it is made. Each needs a
+search of the open issues first.
 
 ## CLI and local stack
 
@@ -80,7 +80,7 @@ open issues first.
   packet on `docker0`. The rule was removed afterwards.
 - **Expected:** a start that works on a stock Ubuntu host, or a message that names the unreachable host port and
   the likely firewall cause. The guide for the new stack does not mention firewalls.
-- **Upstream:** candidate. No open issue found for `host.supabase.internal`.
+- **Upstream:** reported as [supabase/cli#7857](https://github.com/supabase/cli/issues/7857), with entry 16.
 
 ### 16. The experimental stack writes into the repo on start
 
