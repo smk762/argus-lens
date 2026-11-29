@@ -1,0 +1,255 @@
+"""The caption dataset rows and the Postgres exporter (#161).
+
+The row layer is tested everywhere. The database tests need a PostgreSQL to write to: set ``LENS_TEST_PG_URL``
+(e.g. ``postgresql://postgres:lens@127.0.0.1:55432/postgres``) or they skip. They create and drop the ``lens``
+schema in that database.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import functools
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from argus_lens.assembly.composer import compose_caption_result
+from argus_lens.exporters.dataset import (
+    JSON_COLUMNS,
+    PRIMARY_KEYS,
+    TABLES,
+    DatasetRows,
+    ExportAsset,
+    drop_location,
+    result_to_rows,
+    rows_to_result,
+)
+from argus_lens.types import CaptionResult, CaptionTargetProfile
+
+CORPUS = json.loads((Path(__file__).parent / "fixtures" / "caption_corpus.json").read_text())
+
+EXIF = {
+    "camera": "FUJIFILM X-T5",
+    "iso": 400,
+    "taken_at": "2025-06-14T19:42:10",
+    "GPSInfo": {"GPSLatitude": [51, 30, 26.4], "GPSLongitude": [0, 7, 39.6]},
+    "gps_latitude": 51.5074,
+    "Longitude": -0.1278,
+    "maker": {"lens": "XF 33mm", "GPSAltitude": 35, "LocationCreated": "London"},
+}
+
+
+@functools.cache
+def _composed() -> tuple[tuple[ExportAsset, CaptionResult], ...]:
+    """The caption corpus run through the real assembly pipeline, each with a made-up asset.
+
+    Composed once: the ``training`` variant drops tags at random, so a second compose is a different caption.
+    """
+    pairs = []
+    for index, entry in enumerate(CORPUS):
+        result = compose_caption_result(
+            trigger_word="sks_person",
+            tags=entry.get("tags", ""),
+            prose=entry.get("prose", ""),
+            target_profile=CaptionTargetProfile(),
+            image_index=index,
+            backend_name="hybrid",
+        )
+        if index == 0:  # one refined caption, so refine_model has a value to carry
+            result.metadata["refine"] = {"rewriter": "ollama", "model": "qwen3:4b-instruct", "accepted": ["identity"]}
+        asset = ExportAsset(
+            sha256=f"{index:064x}", name=f"{entry['id']}.jpg", uri=f"file:///photos/{entry['id']}.jpg",
+            width=1024, height=768, exif=EXIF if index % 2 == 0 else {},
+        )  # fmt: skip
+        pairs.append((asset, result))
+    return tuple(pairs)
+
+
+def _dataset() -> list[tuple[ExportAsset, CaptionResult]]:
+    """A fresh copy of the composed dataset, so a test may modify what it gets."""
+    return copy.deepcopy(list(_composed()))
+
+
+def _all_rows() -> list[DatasetRows]:
+    """The whole dataset as rows, at caption version 1."""
+    return [result_to_rows(asset, result, lens_version="9.9.9") for asset, result in _dataset()]
+
+
+# --- the row layer (no database) ---
+
+
+def test_rows_rebuild_the_source_result_exactly() -> None:
+    """Rows -> CaptionResult matches the source on every corpus entry, after a JSON round trip (what jsonb does)."""
+    for asset, result in _dataset():
+        rows = result_to_rows(asset, result)
+        caption = json.loads(json.dumps(rows.caption))
+        variants = json.loads(json.dumps(list(reversed(rows.variants))))  # row order must not matter
+        rebuilt = rows_to_result(caption, variants)
+        assert rebuilt == result
+        assert list(rebuilt.caption_variants) == list(result.caption_variants)  # variant order survives
+
+
+def test_every_caption_result_field_is_exported() -> None:
+    """A field added to CaptionResult must be carried by the rows, or this fails (the round trip would lose it)."""
+    values = {
+        "final_caption": "a", "caption_variants": {"identity": "a", "training": "b"}, "selected_category": "setting",
+        "removed_phrases": ["x"], "compaction_notes": ["y"], "raw_tags": "t", "raw_prose": "p", "backend_name": "wd14",
+        "metadata": {"buckets": {"tags": {"setting": ["beach"]}, "prose": {}}, "subjects": {"count": 2}},
+    }  # fmt: skip
+    assert set(values) == {f.name for f in dataclasses.fields(CaptionResult)}
+    result = CaptionResult(**values)
+    rows = result_to_rows(ExportAsset(sha256="ab" * 32, name="a.jpg"), result)
+    assert rows_to_result(rows.caption, rows.variants) == result
+
+
+def test_rows_carry_provenance_and_queryable_columns() -> None:
+    """Backend, lens version, refine model, headcount and the profile are columns, not buried in metadata."""
+    asset, result = _dataset()[0]
+    rows = result_to_rows(asset, result, version=3, lens_version="1.2.3", profile={"target_style": "photo"})
+    assert rows.caption["backend"] == "hybrid"
+    assert rows.caption["lens_version"] == "1.2.3"
+    assert rows.caption["refine_model"] == "qwen3:4b-instruct"
+    assert rows.caption["subject_count"] == result.metadata["subjects"]["count"]
+    assert rows.caption["profile"] == {"target_style": "photo"}
+    assert rows.asset["camera"] == "FUJIFILM X-T5" and rows.asset["taken_at"] == "2025-06-14T19:42:10"
+    assert {row["version"] for row in rows.variants + rows.fragments} == {3}
+    unrefined = result_to_rows(*_dataset()[1])
+    assert unrefined.caption["refine_model"] is None and unrefined.asset["camera"] is None
+
+
+def test_fragment_rows_are_the_buckets() -> None:
+    """One fragment row per bucket entry, by source and category, in bucket order."""
+    for asset, result in _dataset():
+        rows = result_to_rows(asset, result)
+        rebuilt: dict[str, dict[str, list[str]]] = {"tags": {}, "prose": {}}
+        for row in sorted(rows.fragments, key=lambda r: r["position"]):
+            rebuilt[row["source"]].setdefault(row["category"], []).append(row["fragment"])
+        buckets = result.metadata["buckets"]
+        assert rebuilt == {source: {c: f for c, f in buckets[source].items() if f} for source in ("tags", "prose")}
+    assert any(result_to_rows(a, r).fragments for a, r in _dataset())
+
+
+def test_location_is_dropped_from_exif_at_any_depth() -> None:
+    """GPS and other location fields never reach a row; everything else does, and the input is not modified."""
+    before = json.dumps(EXIF, sort_keys=True)
+    kept = drop_location(EXIF)
+    assert kept == {
+        "camera": "FUJIFILM X-T5", "iso": 400, "taken_at": "2025-06-14T19:42:10", "maker": {"lens": "XF 33mm"}
+    }  # fmt: skip
+    assert json.dumps(EXIF, sort_keys=True) == before
+    row = result_to_rows(ExportAsset(sha256="cd" * 32, name="a.jpg", exif=EXIF), CaptionResult(final_caption="a"))
+    dumped = json.dumps(row.as_dict()).lower()
+    assert "gps" not in dumped and "51.5" not in dumped and "london" not in dumped
+
+
+def test_rows_do_not_alias_the_result() -> None:
+    """Changing a row afterwards leaves the source result alone."""
+    asset, result = _dataset()[0]
+    rows = result_to_rows(asset, result)
+    rows.caption["metadata"]["buckets"]["tags"].clear()
+    rows.caption["removed_phrases"].append("extra")
+    assert result.metadata["buckets"]["tags"] and "extra" not in result.removed_phrases
+
+
+def test_every_row_has_its_tables_primary_key() -> None:
+    """The schema constants and the rows agree: each row carries its key, and JSON columns are real columns."""
+    for rows in _all_rows():
+        for table, table_rows in rows.as_dict().items():
+            assert table in TABLES
+            for row in table_rows:
+                assert set(PRIMARY_KEYS[table]) <= set(row) and set(JSON_COLUMNS[table]) <= set(row)
+    assert list(_all_rows()[0].as_dict()) == list(TABLES)  # parents before children
+
+
+# --- the Postgres exporter ---
+
+PG_URL = os.environ.get("LENS_TEST_PG_URL")
+needs_pg = pytest.mark.skipif(not PG_URL, reason="set LENS_TEST_PG_URL to run the Postgres exporter tests")
+
+
+@pytest.fixture
+def exporter():
+    """An exporter on a fresh ``lens`` schema, dropped again afterwards."""
+    psycopg = pytest.importorskip("psycopg")
+    from argus_lens.exporters.postgres import PostgresDatasetExporter
+
+    with psycopg.connect(PG_URL, autocommit=True) as admin:
+        admin.execute("DROP SCHEMA IF EXISTS lens CASCADE")
+        with PostgresDatasetExporter(PG_URL) as exp:
+            exp.ensure_schema()
+            exp.ensure_schema()  # idempotent
+            yield exp
+        admin.execute("DROP SCHEMA IF EXISTS lens CASCADE")
+
+
+def _counts(exp) -> dict[str, int]:
+    """Row count per table."""
+    return {table: len(exp.read_rows(table)) for table in TABLES}
+
+
+@needs_pg
+def test_postgres_round_trip_matches_the_source_results(exporter) -> None:
+    """Export -> re-read gives back every source CaptionResult, and the rows read equal the rows written."""
+    dataset = _dataset()
+    assert exporter.write_many(_all_rows()) == len(dataset)
+    read = {sha: result for sha, version, result in exporter.read_results() if version == 1}
+    assert read == {asset.sha256: result for asset, result in dataset}
+    for table in TABLES:
+        written = [row for rows in _all_rows() for row in rows.as_dict()[table]]
+        key = PRIMARY_KEYS[table]
+        assert exporter.read_rows(table) == sorted(written, key=lambda row: tuple(row[k] for k in key))
+
+
+@needs_pg
+def test_postgres_rewrite_is_idempotent(exporter) -> None:
+    """Writing everything twice leaves the row counts and the content unchanged."""
+    exporter.write_many(_all_rows())
+    counts, content = _counts(exporter), {t: exporter.read_rows(t) for t in TABLES}
+    exporter.write_many(_all_rows())
+    assert _counts(exporter) == counts and {t: exporter.read_rows(t) for t in TABLES} == content
+    assert counts["asset"] == counts["caption"] == len(CORPUS) and counts["caption_variant"] == 9 * len(CORPUS)
+
+
+@needs_pg
+def test_postgres_rewrite_replaces_one_version_and_leaves_the_others(exporter) -> None:
+    """A changed caption for the same asset and version replaces its rows (no stale variant or fragment); another
+    version of that asset is a second caption and is untouched."""
+    asset, result = _dataset()[0]
+    exporter.write(result_to_rows(asset, result, version=1))
+    exporter.write(result_to_rows(asset, result, version=2))
+    smaller = CaptionResult(
+        final_caption="a beach", caption_variants={"identity": "a beach"}, backend_name="wd14",
+        metadata={"buckets": {"tags": {"setting": ["beach"]}, "prose": {}}},
+    )  # fmt: skip
+    exporter.write(result_to_rows(asset, smaller, version=1))
+    read = {version: r for _, version, r in exporter.read_results()}
+    assert read == {1: smaller, 2: result}
+    assert _counts(exporter)["asset"] == 1
+    assert [r["fragment"] for r in exporter.read_rows("caption_fragment") if r["version"] == 1] == ["beach"]
+
+
+@needs_pg
+def test_postgres_failed_write_leaves_nothing_behind(exporter) -> None:
+    """One caption is one transaction: a row the database refuses rolls the whole caption back."""
+    import psycopg
+
+    asset, result = _dataset()[0]
+    rows = result_to_rows(asset, result)
+    rows.fragments[0]["source"] = "neither"  # violates the CHECK constraint, after asset/caption/variants went in
+    with pytest.raises(psycopg.errors.CheckViolation):
+        exporter.write(rows)
+    assert _counts(exporter) == dict.fromkeys(TABLES, 0)
+    exporter.write(result_to_rows(asset, result))  # the connection is still usable
+    assert _counts(exporter)["caption"] == 1
+
+
+@needs_pg
+def test_postgres_stores_no_location(exporter) -> None:
+    """What is in the database has no GPS: checked on the stored text, not on the rows we built."""
+    exporter.write_many(_all_rows())
+    stored = json.dumps([exporter.read_rows(t) for t in TABLES]).lower()
+    assert "gps" not in stored and "london" not in stored
+    assert any(row["camera"] == "FUJIFILM X-T5" for row in exporter.read_rows("asset"))
