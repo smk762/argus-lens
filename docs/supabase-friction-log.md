@@ -2,7 +2,7 @@
 
 Kept while building the dataset exporter's Supabase path (issue
 [#161](https://github.com/smk762/argus-lens/issues/161)). Each entry is what was tried, what happened and what was
-expected. Entries are added as the work goes on; the storage, realtime and vector parts are not started yet.
+expected. Entries are added as the work goes on; the realtime and vector parts are not started yet.
 
 Versions: Supabase CLI 3.4.0 (through `npx`), `supabase` 2.34.1 (with `postgrest`, `realtime`, `storage3` at the
 same version), Postgres 17.12 in the local stack, Python 3.14, Linux.
@@ -160,6 +160,61 @@ open issues first.
 - **Tried:** `client.rpc("write_captions", ...)` reaches only the default schema; the function lives in `lens`.
 - **Happened:** `client.schema("lens").rpc("write_captions", {...})` works, the same in sync and async.
 - **Expected:** nothing wrong. The reference page for `rpc` does not show the schema form.
+
+## Python client: Storage
+
+### 17. `upsert: True` crashes with an `AttributeError`
+
+- **Tried:** `bucket.upload(key, data, {"content-type": "image/webp", "upsert": True})`.
+- **Happened:** `AttributeError: 'bool' object has no attribute 'encode'`, raised inside httpx. The option is
+  copied straight into the `x-upsert` header, so it has to be the string `"true"`.
+- **Expected:** a bool to work, as it does in the JavaScript client, or an error that names the option. The type
+  hint says `str`, so a type checker would catch it; at run time nothing does.
+- **Fix here:** not needed. The store never upserts: an object's key is the hash of its bytes, so a repeat upload
+  is answered `409 Duplicate` and treated as success.
+- **Upstream:** candidate (accept a bool, or validate).
+
+### 18. An upload without a content type is stored as `text/plain`
+
+- **Tried:** `bucket.upload(key, image_bytes)` into a bucket that allows only image types.
+- **Happened:** `415 invalid_mime_type: mime type text/plain is not supported`. The client's default content
+  type is `text/plain;charset=UTF-8` and nothing is inferred from the bytes or the name. In a bucket with no
+  type list the upload succeeds and the image is served as text.
+- **Expected:** `application/octet-stream` as the default, or a required argument.
+- **Fix here:** `put` takes the content type and checks it against the bucket's list before sending.
+- **Upstream:** candidate (docs at least).
+
+### 19. `StorageApiError`: `code` is a name, `status` is the HTTP code, and both vary in type
+
+- **Happened:** a duplicate gives `status=409, code="Duplicate"`; a missing object `status=404,
+  code="not_found"`; a refused type `status=415, code="invalid_mime_type"`; too large `status=413,
+  code="Payload too large"`. `status` is typed `int | str` and the client's own `exists()` compares
+  `str(exc.status) == "404"`. PostgREST's `APIError` (entry 8) has a `code` but no status at all.
+- **Expected:** one error shape across the client's packages, or at least `status` always an `int`.
+- **Fix here:** compare `str(error.status)`.
+
+### 20. Sync and async differ: `get_public_url` is a coroutine in the async client
+
+- **Tried:** `bucket.get_public_url(key)` on both clients.
+- **Happened:** the sync client returns the URL. The async client returns a coroutine, though the method only
+  builds a string and makes no request. Passed to `httpx.get` unawaited it fails with `Invalid type for url`.
+  `storage.from_()` is a plain call in both. Every other storage method tried behaved the same in both.
+- **Expected:** methods that do no I/O to be plain in both, as the PostgREST builders are (entry 9).
+- **Upstream:** candidate.
+
+### 21. `empty_bucket` says "may take up to an hour"
+
+- **Happened:** `empty_bucket` answers `Empty bucket has been queued. Completion may take up to an hour.`
+  `delete_bucket` right after it succeeded here, with one object in the bucket.
+- **Expected:** fine, but a caller cannot tell when the bucket is empty. The tests remove the listed objects
+  and then delete the bucket.
+
+### 22. A private object answers 404, not 403, to a key that may not read it
+
+- **Happened:** downloading from the private bucket with the publishable key gives `404 not_found`, the same as
+  a missing object. An upload with that key gives `403 Unauthorized: new row violates row-level security policy`.
+- **Expected:** this is deliberate (it does not reveal that the object exists). Recorded because the two
+  operations report the same cause differently.
 
 ## Not Supabase
 

@@ -244,6 +244,7 @@ def test_bad_settings_and_unknown_tables_are_refused() -> None:
 # --- the local stack ---
 
 URL, KEY, PG_URL = (os.environ.get(f"LENS_TEST_{name}") for name in ("SUPABASE_URL", "SUPABASE_KEY", "PG_URL"))
+ANON_KEY = os.environ.get("LENS_TEST_SUPABASE_ANON_KEY")
 needs_stack = pytest.mark.skipif(not (URL and KEY), reason="set LENS_TEST_SUPABASE_URL and _KEY (local stack)")
 needs_pg = pytest.mark.skipif(not (URL and KEY and PG_URL), reason="also set LENS_TEST_PG_URL (the stack's database)")
 
@@ -254,13 +255,15 @@ class _DropFirstResponse(httpx.BaseTransport, httpx.AsyncBaseTransport):
     This is the case a retry must survive: the server applied the request and the client never heard.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, by_body: bool = True) -> None:
         self.sync, self.asynchronous = httpx.HTTPTransport(), httpx.AsyncHTTPTransport()
         self.seen: set[tuple[str, str, bytes]] = set()
         self.dropped = 0
+        # A multipart upload gets a new boundary on every send, so its body never repeats: key those by URL.
+        self.by_body = by_body
 
     def _drop(self, request: httpx.Request) -> bool:
-        key = (request.method, str(request.url), request.content)
+        key = (request.method, str(request.url), request.content if self.by_body else b"")
         if request.method == "GET" or key in self.seen:
             return False
         self.seen.add(key)
@@ -411,7 +414,7 @@ def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
 
     import supabase
 
-    anon = os.environ.get("LENS_TEST_SUPABASE_ANON_KEY")
+    anon = ANON_KEY
     if not anon:
         pytest.skip("set LENS_TEST_SUPABASE_ANON_KEY (the local stack's publishable key)")
     stack.write(_all_rows()[0])

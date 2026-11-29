@@ -54,6 +54,8 @@ check: lint test build  ## Full local CI: lint + test + build
 # The local Supabase stack for the dataset exporter's tests (#161). Local only; needs Docker and Node.
 SUPABASE := npx -y supabase@3.4.0
 SUPABASE_SKIP := imgproxy,postgres-meta,supavisor,vector,logflare
+# argus-lightbox's committed synthetic fixture, when the sibling repo is checked out (else that test skips).
+LIGHTBOX_DATA ?= ../argus-lightbox/web/public/data
 
 supabase-start:  ## Start the local Supabase stack (applies supabase/migrations)
 	$(SUPABASE) start -x $(SUPABASE_SKIP)
@@ -65,4 +67,6 @@ test-supabase:  ## Run the dataset exporter tests against the running local stac
 	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY|ANON_KEY|DB_URL)=')" && \
 		LENS_TEST_SUPABASE_URL="$$API_URL" LENS_TEST_SUPABASE_KEY="$$SECRET_KEY" LENS_TEST_PG_URL="$$DB_URL" \
 		LENS_TEST_SUPABASE_ANON_KEY="$$ANON_KEY" \
-		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py -q
+		LENS_TEST_LIGHTBOX_DATA="$(wildcard $(LIGHTBOX_DATA))" \
+		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py \
+			tests/test_supabase_storage.py -q -rs

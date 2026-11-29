@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trip; a write that fails in transport is sent again and changes nothing when the server had already applied it.
   Reads are paged. `migration_sql()` generates the project migration (tables, function, grants), and a local stack
   (`make supabase-start`, `make test-supabase`) runs the tests. New `supabase` extra.
+- **Thumbnails in Supabase Storage** (#161). `exporters.supabase_storage` stores a thumbnail in a private bucket
+  under the sha256 of its bytes (`SupabaseThumbnailStore`, `AsyncSupabaseThumbnailStore`), and the asset row's
+  `thumbnail_key` names it. Uploads are safe to repeat and never overwrite.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows

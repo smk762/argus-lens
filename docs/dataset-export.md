@@ -108,13 +108,38 @@ How this path works:
 The same dataset written by either path reads back identically through either path; the tests check this in
 both directions.
 
+### Thumbnails
+
+`exporters.supabase_storage` puts thumbnails in a Storage bucket and `asset.thumbnail_key` records where:
+
+```python
+import dataclasses
+from argus_lens.exporters.supabase_storage import SupabaseThumbnailStore
+
+store = SupabaseThumbnailStore(client)   # bucket "lens-thumbnails"
+store.ensure_bucket()
+key = store.put(thumbnail_bytes, "image/webp")
+exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), result))
+```
+
+`AsyncSupabaseThumbnailStore` has the same methods, awaited.
+
+- **The key is the sha256 of the thumbnail's bytes**, the content key cortex's blob store uses. Equal thumbnails
+  share one object, and an object never changes.
+- **An upload is safe to repeat.** Bytes that are already stored are answered with a 409, which `put` treats as
+  success; nothing is overwritten. Transport failures are retried as for writes.
+- **Upload first, then write the row**, so a row never names a missing object.
+- **Pass the key on every write of that asset.** A write replaces the asset row, so writing an asset without its
+  `thumbnail_key` clears the column. The object stays in the bucket.
+- **The bucket is private**, limited to WebP, JPEG and PNG up to 5 MiB. Only the secret key reads or writes it.
+
 ### Local stack
 
 Everything runs against a local stack. There is no hosted project, and no key or project ref belongs in the repo.
 
 ```bash
 make supabase-start    # Docker + Node; applies supabase/migrations
-make test-supabase     # both exporters' tests, sync and async, against the stack
+make test-supabase     # the exporters' and the thumbnail store's tests, sync and async, against the stack
 make supabase-stop
 ```
 
