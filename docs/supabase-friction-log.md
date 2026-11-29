@@ -75,6 +75,9 @@ open issues first.
   the error, at the second of the failure. A second run gave the same result on its new port. Three containers
   were blocked each time; only Realtime's failure is reported. The default stack is unaffected because its
   containers talk over a Docker network.
+- **Fix confirmed:** with one temporary rule, `ufw allow in on docker0 from 172.17.0.0/16 to 172.17.0.1 port
+  20000:32767 proto tcp`, the same command reached `Stack is ready` in 34 seconds and `ufw` logged no blocked
+  packet on `docker0`. The rule was removed afterwards.
 - **Expected:** a start that works on a stock Ubuntu host, or a message that names the unreachable host port and
   the likely firewall cause. The guide for the new stack does not mention firewalls.
 - **Upstream:** candidate. No open issue found for `host.supabase.internal`.
