@@ -67,37 +67,27 @@ open issues first.
   code 1`. The Realtime container could not reach the database: `tcp connect (host.supabase.internal:24297):
   timeout`. The error printed is Ecto's generic "Could not create schema migrations table" advice (run
   `mix ecto.create`), with the connection timeout several lines below it.
-- **Cause:** the host firewall, by the evidence, though not proven by a packet trace. The new stack has
-  containers reach each other through a port on the host (`host.supabase.internal`), where the default stack
-  uses a Docker network. This host's `ufw` rules are an allow-list of named ports from LAN subnets; none admits
-  traffic from a Docker bridge to a port in the stack's 20000 to 32767 range, so the connection is dropped,
-  which is a timeout and not a refusal. The default stack on the same machine is unaffected.
+- **Cause:** the host firewall, confirmed from the kernel log. In the Docker runtime the service containers sit
+  on Docker's default bridge and reach the database through a port the `supabase` CLI process itself listens on
+  (`0.0.0.0:<port>` on the host), at the bridge gateway address. That is traffic into a host process, so the
+  host's INPUT policy applies, unlike a Docker-published port. `ufw` here has `DEFAULT_INPUT_POLICY="DROP"` and
+  logged each attempt: `[UFW BLOCK] IN=docker0 SRC=172.17.0.5 DST=172.17.0.1 ... DPT=24297 ... SYN`, the port in
+  the error, at the second of the failure. A second run gave the same result on its new port. Three containers
+  were blocked each time; only Realtime's failure is reported. The default stack is unaffected because its
+  containers talk over a Docker network.
 - **Expected:** a start that works on a stock Ubuntu host, or a message that names the unreachable host port and
   the likely firewall cause. The guide for the new stack does not mention firewalls.
 - **Upstream:** candidate. No open issue found for `host.supabase.internal`.
 
 ### 16. The experimental stack writes into the repo on start
 
-- **Happened:** the failed start created `supabase/supabase.lock` (pinned image digests for every service) and
-  appended four entries to `supabase/.gitignore`. `stack destroy` then left `supabase/.supabase.lock.lease`
-  behind, one of the names it had just ignored.
-- **Expected:** the lock file is a reasonable thing to commit, but nothing on the terminal said the working tree
-  had changed. The default stack writes only under `supabase/.temp`.
-
-### 23. The stack's ports are published on every interface, with no setting to change it
-
-- **Happened:** `supabase start` publishes the API and the database on `0.0.0.0` (`0.0.0.0:54322->5432/tcp`).
-  The database has the stock `postgres` login. Docker's published ports bypass `ufw`, so a host firewall that
-  denies incoming traffic does not cover them: the stack is reachable from every network the host is on.
-- **Tried:** looked for a bind address in `supabase start --help` and the config reference; there is none.
-  `SUPABASE_SERVICES_HOSTNAME` changes only the host name in the URLs the CLI reports.
-- **Expected:** a local development stack to listen on `127.0.0.1` unless told otherwise, or a config key for
-  the address.
-- **Fix here:** a Docker network whose published ports bind to one address
-  (`-o com.docker.network.bridge.host_binding_ipv4=<address>`), passed with `--network-id`, and
-  `SUPABASE_SERVICES_HOSTNAME` set to the same address so the CLI's own URLs still work. `make supabase-start`
-  takes it as `SUPABASE_NETWORK`. Checked: the other addresses then refuse the connection and the tests pass.
-- **Upstream:** candidate. No open issue found.
+- **Happened:** the start created `supabase/supabase.lock` (pinned image digests for every service), which it
+  announces with one line, `Created supabase/supabase.lock.` It also appended four entries to
+  `supabase/.gitignore`, which it does not mention. `stack destroy` then left `supabase/.supabase.lock.lease`
+  behind, one of the names it had just ignored. After the failed start the stack stays registered
+  (`stack list` shows it) with no containers running.
+- **Expected:** the lock file is a reasonable thing to commit, but an edit to a tracked file should be
+  announced. The default stack writes only under `supabase/.temp`.
 
 ## Python client: PostgREST
 
