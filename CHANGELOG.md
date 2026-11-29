@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Thumbnails in Supabase Storage** (#161). `exporters.supabase_storage` stores a thumbnail in a private bucket
   under the sha256 of its bytes (`SupabaseThumbnailStore`, `AsyncSupabaseThumbnailStore`), and the asset row's
   `thumbnail_key` names it. Uploads are safe to repeat and never overwrite.
+- **Caption change feed and Realtime subscriber** (#161). A trigger appends one row to `lens.caption_change` per
+  caption write or delete, with a `seq` in commit order. `exporters.supabase_realtime.CaptionChangeSubscriber`
+  yields each change exactly once, in order, across a dropped connection; `PostgresDatasetExporter.read_changes`
+  reads the same feed without Supabase. Caption writes are now serialised to keep the order.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows

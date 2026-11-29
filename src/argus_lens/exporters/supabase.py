@@ -28,6 +28,7 @@ from itertools import islice
 from typing import Any
 
 from argus_lens.exporters.dataset import (
+    CHANGE_TABLE,
     COLUMNS,
     PRIMARY_KEYS,
     SCHEMA,
@@ -97,9 +98,18 @@ def _function_sql() -> str:
 _ACCESS_STATEMENTS: tuple[str, ...] = (
     f"GRANT USAGE ON SCHEMA {SCHEMA} TO service_role",
     f"GRANT ALL ON ALL TABLES IN SCHEMA {SCHEMA} TO service_role",
-    *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in TABLES),
+    *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in (*TABLES, CHANGE_TABLE)),
     f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) TO service_role",
+    # Realtime only announces tables in its publication. ADD TABLE is not repeatable, hence the check.
+    f"""DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables
+                 WHERE pubname = 'supabase_realtime' AND schemaname = '{SCHEMA}' AND tablename = '{CHANGE_TABLE}') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE {SCHEMA}.{CHANGE_TABLE};
+  END IF;
+END
+$$""",
 )
 
 

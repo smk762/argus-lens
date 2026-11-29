@@ -56,6 +56,31 @@ CREATE TABLE IF NOT EXISTS lens.caption_fragment (
 
 CREATE INDEX IF NOT EXISTS caption_fragment_lookup_idx ON lens.caption_fragment (category, fragment);
 
+CREATE TABLE IF NOT EXISTS lens.caption_change (
+    seq          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    asset_sha256 text NOT NULL,
+    version      integer NOT NULL,
+    op           text NOT NULL CHECK (op IN ('write', 'delete'))
+);
+
+CREATE OR REPLACE FUNCTION lens.record_caption_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('lens.caption_change'));
+    IF TG_OP = 'DELETE' THEN
+        INSERT INTO lens.caption_change (asset_sha256, version, op)
+            VALUES (OLD.asset_sha256, OLD.version, 'delete');
+    ELSE
+        INSERT INTO lens.caption_change (asset_sha256, version, op)
+            VALUES (NEW.asset_sha256, NEW.version, 'write');
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE TRIGGER caption_change AFTER INSERT OR UPDATE OR DELETE ON lens.caption
+    FOR EACH ROW EXECUTE FUNCTION lens.record_caption_change();
+
 CREATE OR REPLACE FUNCTION lens.write_captions(datasets jsonb) RETURNS integer
 LANGUAGE sql SET search_path = '' AS $$
   INSERT INTO lens.asset SELECT * FROM jsonb_populate_recordset(null::lens.asset, datasets->'asset')
@@ -77,5 +102,14 @@ ALTER TABLE lens.asset ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_variant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_fragment ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lens.caption_change ENABLE ROW LEVEL SECURITY;
 REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lens.write_captions(jsonb) TO service_role;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables
+                 WHERE pubname = 'supabase_realtime' AND schemaname = 'lens' AND tablename = 'caption_change') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE lens.caption_change;
+  END IF;
+END
+$$;

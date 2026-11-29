@@ -264,6 +264,31 @@ def test_postgres_write_after_a_read_is_committed(exporter) -> None:
 
 
 @needs_pg
+def test_postgres_change_feed_records_each_write_and_delete_in_order(exporter) -> None:
+    """Every caption write appends one feed row and a delete appends one more; a failed write appends none."""
+    import psycopg
+
+    start = max((row["seq"] for row in exporter.read_changes()), default=0)
+    rows = _all_rows()[:3]
+    exporter.write_many(rows)
+    exporter.write(rows[0])  # a repeated write is a write: it is announced again
+    bad = result_to_rows(*_dataset()[3])
+    bad.fragments[0]["source"] = "neither"
+    with pytest.raises(psycopg.errors.CheckViolation):
+        exporter.write(bad)
+    with psycopg.connect(PG_URL, autocommit=True) as other:
+        other.execute("DELETE FROM lens.asset WHERE sha256 = %s", (rows[1].asset["sha256"],))
+    feed = exporter.read_changes(after=start)
+    shas = [row.asset["sha256"] for row in rows]
+    assert [(r["asset_sha256"], r["version"], r["op"]) for r in feed] == [
+        (shas[0], 1, "write"), (shas[1], 1, "write"), (shas[2], 1, "write"), (shas[0], 1, "write"),
+        (shas[1], 1, "delete"),
+    ]  # fmt: skip
+    assert [r["seq"] for r in feed] == sorted(r["seq"] for r in feed)
+    assert exporter.read_changes(after=feed[-1]["seq"]) == []
+
+
+@needs_pg
 def test_postgres_stores_no_location(exporter) -> None:
     """What is in the database has no GPS: checked on the stored text, not on the rows we built."""
     exporter.write_many(_all_rows())

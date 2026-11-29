@@ -2,7 +2,7 @@
 
 Kept while building the dataset exporter's Supabase path (issue
 [#161](https://github.com/smk762/argus-lens/issues/161)). Each entry is what was tried, what happened and what was
-expected. Entries are added as the work goes on; the realtime and vector parts are not started yet.
+expected. Entries are added as the work goes on; the vector part is not started yet.
 
 Versions: Supabase CLI 3.4.0 (through `npx`), `supabase` 2.34.1 (with `postgrest`, `realtime`, `storage3` at the
 same version), Postgres 17.12 in the local stack, Python 3.14, Linux.
@@ -91,6 +91,17 @@ search of the open issues first.
   (`stack list` shows it) with no containers running.
 - **Expected:** the lock file is a reasonable thing to commit, but an edit to a tracked file should be
   announced. The default stack writes only under `supabase/.temp`.
+
+### 24. `db reset` does not keep the stack's network
+
+- **Tried:** `supabase db reset` on a stack that was started with `--network-id` (entry 23).
+- **Happened:** the database container was recreated on the CLI's own generated network. Its port went back
+  to `0.0.0.0`, and auth, realtime, storage and the API could no longer resolve its host name: they restarted
+  in a loop (`Failed to detect IP version for DB_HOST: nxdomain`, `getaddrinfo EAI_AGAIN`). The reset itself
+  printed only `WARNING: PostgREST may not serve the reset schema yet`.
+- **Expected:** a reset to recreate the container where the running stack is, or to refuse.
+- **Fix here:** `make supabase-reset` passes the flag. A stop and start with the flag repaired it.
+- **Upstream:** candidate.
 
 ## Python client: PostgREST
 
@@ -224,6 +235,54 @@ search of the open issues first.
   a missing object. An upload with that key gives `403 Unauthorized: new row violates row-level security policy`.
 - **Expected:** this is deliberate (it does not reveal that the object exists). Recorded because the two
   operations report the same cause differently.
+
+## Python client: Realtime
+
+### 25. `SUBSCRIBED` arrives before Postgres changes are flowing, and what is written in between is lost
+
+- **Tried:** subscribed to inserts on a table, and wrote rows as soon as the subscribe callback reported
+  `SUBSCRIBED`.
+- **Happened:** `SUBSCRIBED` came after 0.03 s. The system message `Subscribed to PostgreSQL` came at 2.71 s.
+  Three rows written at 0.1, 0.4 and 1.1 s were never delivered; the first event received was for a row
+  written at 3.1 s. On a second connection straight after, the system message came at 0.02 s and nothing was
+  lost, so the gap shows on a cold start.
+- **Expected:** `SUBSCRIBED` to mean changes will be delivered from now on, or the docs to say that the
+  `system` message is the real signal. `on_system` exists but the Postgres changes guide does not mention it.
+- **Fix here:** the subscriber never relies on the socket for completeness (entry 26).
+- **Upstream:** candidate.
+
+### 26. Nothing is replayed after a reconnect
+
+- **Tried:** cut the socket, wrote rows, let the client reconnect.
+- **Happened:** the client reconnects and rejoins the channel by itself, and delivers changes made from then
+  on. Rows written while it was away are not delivered. This is by design: Realtime keeps nothing per client.
+- **Expected:** this, but the guide does not say it, and "auto reconnect" suggests more than it gives.
+- **Fix here:** a change feed table with a `seq` that follows commit order, written by a trigger. The
+  subscriber keeps the last `seq` and reads the table after it on every join, on the Postgres confirmation, on
+  any event that is not the next `seq`, and on a timer. The socket only says "look now".
+
+### 27. The sync client has no Realtime
+
+- **Tried:** `create_client(...).channel("x")`.
+- **Happened:** `NotImplementedError: This feature isn't available in the sync client.` The class and its
+  docstrings are all there.
+- **Expected:** fine, and the message is clear. Recorded because the issue asks for sync and async for every
+  part, and this part can only be async.
+
+### 28. After five failed reconnects the client stops for good, silently (read in the source, not observed)
+
+- **Read:** `AsyncRealtimeClient.connect()` retries `max_retries` times (default 5, backoff from 1 s), then
+  raises. On a reconnect that raise happens inside the client's own listen task, so no caller sees it and no
+  callback fires after the earlier `CHANNEL_ERROR`.
+- **Expected:** a state callback such as `CLOSED`, or endless retries with a capped backoff.
+- **Fix here:** the subscriber's timer read keeps delivering without a socket.
+- **Upstream:** candidate, after reproducing it.
+
+### 29. Events arrive about 0.4 s after the commit
+
+- **Happened:** each event arrived 0.3 to 0.45 s after its row was written, and four rows written in one
+  transaction arrived together. The default stack polls the replication slot on an interval.
+- **Expected:** nothing wrong; recorded for anyone timing a test.
 
 ## Not Supabase
 

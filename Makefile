@@ -2,7 +2,7 @@
 DIST := dist
 UV := uv
 
-.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-stop test-supabase
+.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-stop supabase-reset test-supabase
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -64,9 +64,15 @@ LIGHTBOX_DATA ?= ../argus-lightbox/web/public/data
 #   SUPABASE_NETWORK=<name> SUPABASE_SERVICES_HOSTNAME=<address> make supabase-start
 # (SUPABASE_SERVICES_HOSTNAME is also needed for `make test-supabase`.)
 SUPABASE_NETWORK ?=
+SUPABASE_NETWORK_FLAG := $(if $(SUPABASE_NETWORK),--network-id $(SUPABASE_NETWORK))
 
 supabase-start:  ## Start the local Supabase stack (applies supabase/migrations)
-	$(SUPABASE) start -x $(SUPABASE_SKIP) $(if $(SUPABASE_NETWORK),--network-id $(SUPABASE_NETWORK))
+	$(SUPABASE) start -x $(SUPABASE_SKIP) $(SUPABASE_NETWORK_FLAG)
+
+# `db reset` recreates the database container, and without --network-id it goes back on the CLI's own network:
+# published on every interface again, and unreachable by the other services. Always reset through this target.
+supabase-reset:  ## Recreate the local database and reapply supabase/migrations (deletes its data)
+	$(SUPABASE) db reset $(SUPABASE_NETWORK_FLAG)
 
 supabase-stop:  ## Stop the local Supabase stack (keeps its data volumes)
 	$(SUPABASE) stop
@@ -77,4 +83,4 @@ test-supabase:  ## Run the dataset exporter tests against the running local stac
 		LENS_TEST_SUPABASE_ANON_KEY="$$ANON_KEY" \
 		LENS_TEST_LIGHTBOX_DATA="$(wildcard $(LIGHTBOX_DATA))" \
 		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py \
-			tests/test_supabase_storage.py -q -rs
+			tests/test_supabase_storage.py tests/test_supabase_realtime.py -q -rs

@@ -133,6 +133,32 @@ exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), res
   `thumbnail_key` clears the column. The object stays in the bucket.
 - **The bucket is private**, limited to WebP, JPEG and PNG up to 5 MiB. Only the secret key reads or writes it.
 
+### Changes as they happen
+
+Every caption write or delete appends a row to `lens.caption_change` (`seq`, `asset_sha256`, `version`, `op`),
+through a trigger, on either write path. `seq` follows commit order, so a reader that remembers the last `seq`
+it handled can always ask for "everything after it" and miss nothing. A repeated write is a write, and is
+recorded again. To keep that order, caption writes are serialised: one writer's transaction at a time.
+
+`exporters.supabase_realtime` follows the feed through Supabase Realtime:
+
+```python
+from argus_lens.exporters.supabase_realtime import CaptionChangeSubscriber
+
+subscriber = CaptionChangeSubscriber(async_client)      # only changes from now on; after=0 replays the feed
+async for change in subscriber.changes():
+    ...                                                 # change.seq, .asset_sha256, .version, .op
+```
+
+Each change is yielded exactly once, in order, including across a dropped connection. Realtime does not replay
+what a client missed, and it reports a subscription as ready before it is sending changes, so the subscriber
+treats the socket as a wake-up only and reads the feed table whenever something may have been missed: on
+joining, when the server confirms the Postgres subscription, when an event is not the next `seq`, and every
+`poll_interval` seconds (default 30). Save `subscriber.cursor` and pass it as `after` to resume later.
+
+It is async only: `supabase-py`'s sync client has no Realtime. Without Supabase, poll the same table with
+`PostgresDatasetExporter.read_changes(after)`.
+
 ### Local stack
 
 Everything runs against a local stack. There is no hosted project, and no key or project ref belongs in the repo.

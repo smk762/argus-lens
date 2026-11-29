@@ -130,6 +130,8 @@ def test_checked_in_migration_is_the_generated_one() -> None:
         assert f"ALTER TABLE lens.{table} ENABLE ROW LEVEL SECURITY;" in sql
     assert "TO anon" not in sql and "TO authenticated" not in sql  # only the secret key reaches the dataset
     assert "CREATE OR REPLACE FUNCTION lens.write_captions(datasets jsonb)" in sql
+    assert "ALTER TABLE lens.caption_change ENABLE ROW LEVEL SECURITY;" in sql
+    assert "ALTER PUBLICATION supabase_realtime ADD TABLE lens.caption_change;" in sql
     assert "REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC;" in sql
     assert "SECURITY DEFINER" not in sql and "SET search_path = ''" in sql
 

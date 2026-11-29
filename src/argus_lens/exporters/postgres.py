@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from argus_lens.exporters.dataset import (
+    CHANGE_TABLE,
     JSON_COLUMNS,
     PRIMARY_KEYS,
     SCHEMA,
@@ -93,6 +94,17 @@ class PostgresDatasetExporter:
             self.write(rows)
             written += 1
         return written
+
+    def read_changes(self, after: int = 0) -> list[dict[str, Any]]:
+        """Rows of the change feed with ``seq`` greater than *after*, in order.
+
+        One row per caption write or delete (``seq``, ``asset_sha256``, ``version``, ``op``). ``seq`` follows
+        commit order, so a reader that keeps the last ``seq`` it handled misses nothing by asking for what is
+        after it.
+        """
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(f"SELECT * FROM {SCHEMA}.{CHANGE_TABLE} WHERE seq > %s ORDER BY seq", (after,))
+            return cur.fetchall()
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
         """Every row of *table* as dicts, ordered by its primary key."""

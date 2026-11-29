@@ -29,6 +29,9 @@ SCHEMA = "lens"
 #: Row dicts per table, in the order a writer must insert them (parents first).
 TABLES: tuple[str, ...] = ("asset", "caption", "caption_variant", "caption_fragment")
 
+#: The change feed table. Rows are appended by a trigger, never written by an exporter, so it is not in TABLES.
+CHANGE_TABLE = "caption_change"
+
 #: Each table's primary key: what an upsert conflicts on.
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "asset": ("sha256",),
@@ -127,6 +130,40 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     )
     """,
     f"CREATE INDEX IF NOT EXISTS caption_fragment_lookup_idx ON {SCHEMA}.caption_fragment (category, fragment)",
+    # The change feed: one row per caption write or delete, appended by the trigger below. A reader that keeps
+    # the last ``seq`` it handled can ask for everything after it, which is how a subscriber fills the gap left
+    # by a dropped connection. It has no foreign key on purpose: a delete is recorded after its caption is gone.
+    f"""
+    CREATE TABLE IF NOT EXISTS {SCHEMA}.{CHANGE_TABLE} (
+        seq          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        asset_sha256 text NOT NULL,
+        version      integer NOT NULL,
+        op           text NOT NULL CHECK (op IN ('write', 'delete'))
+    )
+    """,
+    # The advisory lock makes ``seq`` follow commit order: it is taken before the identity value and held to
+    # the end of the transaction, so a lower seq is always committed before a higher one is handed out. Without
+    # it a reader at seq 6 could miss a seq 5 that commits later. Caption writes are serialised as a result.
+    f"""
+    CREATE OR REPLACE FUNCTION {SCHEMA}.record_caption_change() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = '' AS $$
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('{SCHEMA}.{CHANGE_TABLE}'));
+        IF TG_OP = 'DELETE' THEN
+            INSERT INTO {SCHEMA}.{CHANGE_TABLE} (asset_sha256, version, op)
+                VALUES (OLD.asset_sha256, OLD.version, 'delete');
+        ELSE
+            INSERT INTO {SCHEMA}.{CHANGE_TABLE} (asset_sha256, version, op)
+                VALUES (NEW.asset_sha256, NEW.version, 'write');
+        END IF;
+        RETURN NULL;
+    END
+    $$
+    """,
+    f"""
+    CREATE OR REPLACE TRIGGER caption_change AFTER INSERT OR UPDATE OR DELETE ON {SCHEMA}.caption
+        FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.record_caption_change()
+    """,
 )
 
 # EXIF keys that say where a photo was taken. Matched on the lowercased key with separators removed.
