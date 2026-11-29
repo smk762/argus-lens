@@ -66,6 +66,91 @@ transaction, so a repeated or retried export never duplicates a row or leaves a 
 asset are untouched. One caption is one transaction: if the database refuses any row, none of that caption is
 written.
 
+## Through Supabase
+
+`exporters.supabase` writes the same rows through [`supabase-py`](https://github.com/supabase/supabase-py), for a
+`supabase.Client` or a `supabase.AsyncClient`:
+
+```bash
+pip install "argus-lens[supabase]"
+```
+
+```python
+from supabase import create_client
+from argus_lens.exporters.supabase import SupabaseDatasetExporter
+
+exporter = SupabaseDatasetExporter(create_client(url, secret_key))
+exporter.write(result_to_rows(asset, result))
+```
+
+`AsyncSupabaseDatasetExporter` has the same methods, awaited, and takes the client from `await acreate_client(...)`.
+
+The project needs the `lens` schema before the API will serve it. `exporters.supabase.migration_sql()` is that
+migration: the tables above, the `lens.write_captions` function, and access for the API roles. The schema must be
+listed in the project's exposed schemas. Only the secret (service-role) key can reach the dataset: row level
+security is on with no policies, and nothing, including the function, is granted to the publishable key.
+
+How this path works:
+
+- **A write is one function call.** The client's table interface runs each request in its own transaction, so a
+  caption written through it (asset, caption, variants, fragments) could stop half-way. The exporter calls
+  `lens.write_captions` through `rpc()` instead: one request, one transaction. `write_many` sends `batch` captions
+  per call (default 100). If the database refuses any row, nothing from that batch is written, and a refused
+  rewrite leaves the old caption whole. This matches the plain-Postgres path, which writes a caption in one
+  transaction.
+- **Transport failures are retried.** A timeout or dropped connection during a write is sent again, up to
+  `attempts` times (default 3). The server may already have applied the lost request; replaying it changes
+  nothing, because the function upserts on the primary keys and replaces each caption's variant and fragment
+  rows. An error the API returns (a constraint, a missing table) is never retried.
+- **Reads are paged.** The API caps a response at 1000 rows by default and does not say when it has cut one short,
+  so `read_rows` reads `chunk` rows at a time (default 500), ordered by primary key.
+
+The same dataset written by either path reads back identically through either path; the tests check this in
+both directions.
+
+### Thumbnails
+
+`exporters.supabase_storage` puts thumbnails in a Storage bucket and `asset.thumbnail_key` records where:
+
+```python
+import dataclasses
+from argus_lens.exporters.supabase_storage import SupabaseThumbnailStore
+
+store = SupabaseThumbnailStore(client)   # bucket "lens-thumbnails"
+store.ensure_bucket()
+key = store.put(thumbnail_bytes, "image/webp")
+exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), result))
+```
+
+`AsyncSupabaseThumbnailStore` has the same methods, awaited.
+
+- **The key is the sha256 of the thumbnail's bytes**, the content key cortex's blob store uses. Equal thumbnails
+  share one object, and an object never changes.
+- **An upload is safe to repeat.** Bytes that are already stored are answered with a 409, which `put` treats as
+  success; nothing is overwritten. Transport failures are retried as for writes.
+- **Upload first, then write the row**, so a row never names a missing object.
+- **Pass the key on every write of that asset.** A write replaces the asset row, so writing an asset without its
+  `thumbnail_key` clears the column. The object stays in the bucket.
+- **The bucket is private**, limited to WebP, JPEG and PNG up to 5 MiB. Only the secret key reads or writes it.
+
+### Local stack
+
+Everything runs against a local stack. There is no hosted project, and no key or project ref belongs in the repo.
+
+```bash
+make supabase-start    # Docker + Node; applies supabase/migrations
+make test-supabase     # the exporters' and the thumbnail store's tests, sync and async, against the stack
+make supabase-stop
+```
+
+The CLI publishes the stack on every network interface, and Docker's published ports are not covered by `ufw`.
+On a machine with more than one network, pin it to one address: the `Makefile` comment above `supabase-start`
+has the two commands (`SUPABASE_NETWORK`, `SUPABASE_SERVICES_HOSTNAME`).
+
+`supabase/config.jsonc` lists `lens` in the API's schemas. `supabase/migrations/` holds the output of
+`migration_sql()`, and a test fails if the two differ. What using the platform from Python was like is logged in
+[supabase-friction-log.md](supabase-friction-log.md).
+
 ## Tests
 
 The row layer is tested everywhere. The database tests need a PostgreSQL and skip without one:
@@ -76,4 +161,4 @@ LENS_TEST_PG_URL=postgresql://postgres:lens@127.0.0.1:55432/postgres \
   uv run --no-sync pytest tests/test_dataset_export.py -q
 ```
 
-They create and drop the `lens` schema in that database.
+They create the `lens` schema in that database if it is missing, and empty its tables.

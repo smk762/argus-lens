@@ -15,7 +15,7 @@ jobs:
     uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1
     with:
       ruff-version: "0.15.16"
-      test-extras: "dev,server,cli,lineage"
+      test-extras: "dev,server,cli,lineage,postgres,supabase"
       post-test: "uv run --no-sync interrogate src/ tests/"
 
   suite-rules:
@@ -42,6 +42,6 @@ jobs:
       - run: uv venv --python 3.12
       # CPU torch first, so the [torch] extra finds it satisfied and doesn't pull the CUDA build.
       - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: uv pip install -e ".[dev,server,cli,lineage,torch]"
+      - run: uv pip install -e ".[dev,server,cli,lineage,postgres,supabase,torch]"
       - run: uv run --no-sync python -c "import torch; assert torch.__version__.endswith('+cpu'), torch.__version__"
       - run: uv run --no-sync pytest --tb=short -q

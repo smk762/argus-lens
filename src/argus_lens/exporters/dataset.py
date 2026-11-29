@@ -18,6 +18,7 @@ fragment rows repeat ``metadata.buckets`` in a form SQL can filter on; they are 
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,6 +35,29 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "caption": ("asset_sha256", "version"),
     "caption_variant": ("asset_sha256", "version", "variant"),
     "caption_fragment": ("asset_sha256", "version", "source", "category", "position"),
+}
+
+#: Every column of each table, in table order. A writer that names columns in SQL takes them from here.
+COLUMNS: dict[str, tuple[str, ...]] = {
+    "asset": ("sha256", "name", "uri", "width", "height", "camera", "taken_at", "exif", "thumbnail_key"),
+    "caption": (
+        "asset_sha256",
+        "version",
+        "final_caption",
+        "selected_category",
+        "raw_tags",
+        "raw_prose",
+        "backend",
+        "lens_version",
+        "refine_model",
+        "subject_count",
+        "profile",
+        "removed_phrases",
+        "compaction_notes",
+        "metadata",
+    ),  # fmt: skip
+    "caption_variant": ("asset_sha256", "version", "variant", "position", "caption"),
+    "caption_fragment": ("asset_sha256", "version", "source", "category", "position", "fragment"),
 }
 
 #: Columns holding JSON (``jsonb``): a writer wraps these for its driver.
@@ -251,3 +275,15 @@ def rows_to_result(caption: dict[str, Any], variants: list[dict[str, Any]]) -> C
         backend_name=caption["backend"],
         metadata=copy.deepcopy(caption["metadata"]),
     )
+
+
+def rows_to_results(
+    captions: Iterable[dict[str, Any]], variants: Iterable[dict[str, Any]]
+) -> Iterator[tuple[str, int, CaptionResult]]:
+    """Yield ``(asset_sha256, version, CaptionResult)`` for each ``caption`` row, matched to its variant rows."""
+    by_caption: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for row in variants:
+        by_caption.setdefault((row["asset_sha256"], row["version"]), []).append(row)
+    for caption in captions:
+        key = (caption["asset_sha256"], caption["version"])
+        yield (*key, rows_to_result(caption, by_caption.get(key, [])))
