@@ -62,6 +62,7 @@ supabase-stop:  ## Stop the local Supabase stack (keeps its data volumes)
 	$(SUPABASE) stop
 
 test-supabase:  ## Run the dataset exporter tests against the running local stack
-	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY|DB_URL)=')" && \
+	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY|ANON_KEY|DB_URL)=')" && \
 		LENS_TEST_SUPABASE_URL="$$API_URL" LENS_TEST_SUPABASE_KEY="$$SECRET_KEY" LENS_TEST_PG_URL="$$DB_URL" \
+		LENS_TEST_SUPABASE_ANON_KEY="$$ANON_KEY" \
 		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py -q

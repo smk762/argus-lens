@@ -37,6 +37,29 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "caption_fragment": ("asset_sha256", "version", "source", "category", "position"),
 }
 
+#: Every column of each table, in table order. A writer that names columns in SQL takes them from here.
+COLUMNS: dict[str, tuple[str, ...]] = {
+    "asset": ("sha256", "name", "uri", "width", "height", "camera", "taken_at", "exif", "thumbnail_key"),
+    "caption": (
+        "asset_sha256",
+        "version",
+        "final_caption",
+        "selected_category",
+        "raw_tags",
+        "raw_prose",
+        "backend",
+        "lens_version",
+        "refine_model",
+        "subject_count",
+        "profile",
+        "removed_phrases",
+        "compaction_notes",
+        "metadata",
+    ),  # fmt: skip
+    "caption_variant": ("asset_sha256", "version", "variant", "position", "caption"),
+    "caption_fragment": ("asset_sha256", "version", "source", "category", "position", "fragment"),
+}
+
 #: Columns holding JSON (``jsonb``): a writer wraps these for its driver.
 JSON_COLUMNS: dict[str, tuple[str, ...]] = {
     "asset": ("exif",),

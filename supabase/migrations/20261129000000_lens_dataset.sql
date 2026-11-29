@@ -56,9 +56,26 @@ CREATE TABLE IF NOT EXISTS lens.caption_fragment (
 
 CREATE INDEX IF NOT EXISTS caption_fragment_lookup_idx ON lens.caption_fragment (category, fragment);
 
+CREATE OR REPLACE FUNCTION lens.write_captions(datasets jsonb) RETURNS integer
+LANGUAGE sql SET search_path = '' AS $$
+  INSERT INTO lens.asset SELECT * FROM jsonb_populate_recordset(null::lens.asset, datasets->'asset')
+    ON CONFLICT (sha256) DO UPDATE SET name = EXCLUDED.name, uri = EXCLUDED.uri, width = EXCLUDED.width, height = EXCLUDED.height, camera = EXCLUDED.camera, taken_at = EXCLUDED.taken_at, exif = EXCLUDED.exif, thumbnail_key = EXCLUDED.thumbnail_key;
+  INSERT INTO lens.caption SELECT * FROM jsonb_populate_recordset(null::lens.caption, datasets->'caption')
+    ON CONFLICT (asset_sha256, version) DO UPDATE SET final_caption = EXCLUDED.final_caption, selected_category = EXCLUDED.selected_category, raw_tags = EXCLUDED.raw_tags, raw_prose = EXCLUDED.raw_prose, backend = EXCLUDED.backend, lens_version = EXCLUDED.lens_version, refine_model = EXCLUDED.refine_model, subject_count = EXCLUDED.subject_count, profile = EXCLUDED.profile, removed_phrases = EXCLUDED.removed_phrases, compaction_notes = EXCLUDED.compaction_notes, metadata = EXCLUDED.metadata;
+  DELETE FROM lens.caption_variant child USING jsonb_populate_recordset(null::lens.caption, datasets->'caption') parent
+    WHERE child.asset_sha256 = parent.asset_sha256 AND child.version = parent.version;
+  INSERT INTO lens.caption_variant SELECT * FROM jsonb_populate_recordset(null::lens.caption_variant, datasets->'caption_variant');
+  DELETE FROM lens.caption_fragment child USING jsonb_populate_recordset(null::lens.caption, datasets->'caption') parent
+    WHERE child.asset_sha256 = parent.asset_sha256 AND child.version = parent.version;
+  INSERT INTO lens.caption_fragment SELECT * FROM jsonb_populate_recordset(null::lens.caption_fragment, datasets->'caption_fragment');
+  SELECT jsonb_array_length(datasets->'caption');
+$$;
+
 GRANT USAGE ON SCHEMA lens TO service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA lens TO service_role;
 ALTER TABLE lens.asset ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_variant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_fragment ENABLE ROW LEVEL SECURITY;
+REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION lens.write_captions(jsonb) TO service_role;

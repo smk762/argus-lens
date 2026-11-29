@@ -86,21 +86,22 @@ exporter.write(result_to_rows(asset, result))
 `AsyncSupabaseDatasetExporter` has the same methods, awaited, and takes the client from `await acreate_client(...)`.
 
 The project needs the `lens` schema before the API will serve it. `exporters.supabase.migration_sql()` is that
-migration (the tables above, plus access for the API roles), and the schema must be listed in the project's
-exposed schemas. Only the secret (service-role) key can reach the dataset: row level security is on with no
-policies, and nothing is granted to the publishable key.
+migration: the tables above, the `lens.write_captions` function, and access for the API roles. The schema must be
+listed in the project's exposed schemas. Only the secret (service-role) key can reach the dataset: row level
+security is on with no policies, and nothing, including the function, is granted to the publishable key.
 
-How this path differs from the plain one:
+How this path works:
 
-- **Not atomic.** The API runs each request in its own transaction, so one caption is several requests: the asset,
-  the caption, a delete of its old variant and fragment rows, then the new ones. If a write fails part-way, the
-  rows written so far stay (a caption can be left with no fragments) until the caption is written again. Each
-  request is safe to repeat, so writing it again always repairs it. The plain-Postgres path writes a caption in one
-  transaction and has no such state.
+- **A write is one function call.** The client's table interface runs each request in its own transaction, so a
+  caption written through it (asset, caption, variants, fragments) could stop half-way. The exporter calls
+  `lens.write_captions` through `rpc()` instead: one request, one transaction. `write_many` sends `batch` captions
+  per call (default 100). If the database refuses any row, nothing from that batch is written, and a refused
+  rewrite leaves the old caption whole. This matches the plain-Postgres path, which writes a caption in one
+  transaction.
 - **Transport failures are retried.** A timeout or dropped connection during a write is sent again, up to
   `attempts` times (default 3). The server may already have applied the lost request; replaying it changes
-  nothing, because every request is an upsert on the primary key or a delete. An error the API returns (a
-  constraint, a missing table) is never retried.
+  nothing, because the function upserts on the primary keys and replaces each caption's variant and fragment
+  rows. An error the API returns (a constraint, a missing table) is never retried.
 - **Reads are paged.** The API caps a response at 1000 rows by default and does not say when it has cut one short,
   so `read_rows` reads `chunk` rows at a time (default 500), ordered by primary key.
 

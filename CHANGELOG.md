@@ -16,11 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `exporters.dataset`, so later write paths share one schema. New `postgres` extra (psycopg); the file exporters
   are unchanged. See [docs/dataset-export.md](docs/dataset-export.md).
 - **Supabase dataset exporter** (#161). `exporters.supabase` writes the same rows through `supabase-py`, with
-  `SupabaseDatasetExporter` for the sync client and `AsyncSupabaseDatasetExporter` for the async one. Each caption
-  is a few idempotent requests; a write that fails in transport is sent again and changes nothing when the server
-  had already applied it. Reads are paged. `migration_sql()` generates the project migration, and a local stack
-  (`make supabase-start`, `make test-supabase`) runs the tests. New `supabase` extra. Unlike the plain path, a
-  caption is not written atomically.
+  `SupabaseDatasetExporter` for the sync client and `AsyncSupabaseDatasetExporter` for the async one. A write is
+  one `rpc()` call to `lens.write_captions`, so a batch of captions is written in one transaction and one round
+  trip; a write that fails in transport is sent again and changes nothing when the server had already applied it.
+  Reads are paged. `migration_sql()` generates the project migration (tables, function, grants), and a local stack
+  (`make supabase-start`, `make test-supabase`) runs the tests. New `supabase` extra.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows

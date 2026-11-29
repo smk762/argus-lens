@@ -104,6 +104,34 @@ open issues first.
 - **Happened:** PostgREST requests time out after 120 seconds, storage after 20, functions after 5.
 - **Expected:** nothing wrong; recorded because the three differ.
 
+### 12. No transaction across requests, so a multi-table write needs a database function
+
+- **Tried:** writing one caption (four tables) through `table().upsert()` and `table().delete()`.
+- **Happened:** each request is its own transaction. A constraint failure on the last table left the asset, the
+  caption and its variants written, with no fragments. The client has no way to group requests.
+- **Expected:** this is how PostgREST works and the docs do point to database functions. But the Python
+  reference shows `upsert` for every write and never says that a parent-and-children write through it is not
+  atomic.
+- **Fix here:** a SQL function, `lens.write_captions(datasets jsonb)`, called once through `rpc()`. It is also
+  fewer round trips: one per batch in place of six or more per caption.
+- **Upstream:** candidate (docs: a note on `upsert`/`insert` pointing at `rpc` for multi-table writes).
+
+### 13. A new function is callable by every role until it is revoked
+
+- **Tried:** created the function in the `lens` schema and granted `EXECUTE` to `service_role` only.
+- **Happened:** nothing wrong in the end, but the grant alone does not restrict anything: Postgres gives
+  `EXECUTE` on a new function to `PUBLIC`. The migration has to `REVOKE ... FROM PUBLIC` first. Here the
+  publishable key was already stopped by the missing schema `USAGE` and by row level security, and a test
+  confirms it gets `42501`.
+- **Expected:** standard Postgres. Recorded because row level security does not cover functions, and a
+  `SECURITY DEFINER` function in an exposed schema would bypass it.
+
+### 14. `rpc()` on a schema: `client.schema("lens").rpc(...)`
+
+- **Tried:** `client.rpc("write_captions", ...)` reaches only the default schema; the function lives in `lens`.
+- **Happened:** `client.schema("lens").rpc("write_captions", {...})` works, the same in sync and async.
+- **Expected:** nothing wrong. The reference page for `rpc` does not show the schema form.
+
 ## Not Supabase
 
 ### 11. psycopg leaves a transaction open after a read

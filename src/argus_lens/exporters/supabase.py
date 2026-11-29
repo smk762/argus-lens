@@ -4,19 +4,18 @@ The same rows as ``exporters.postgres``, moved through the Supabase client's Pos
 database connection. Needs the ``supabase`` extra, and a project whose ``lens`` schema exists and is exposed to
 the API: :func:`migration_sql` is that migration (``supabase/migrations/`` holds it for the local stack).
 
-**Writes are idempotent but not atomic.** PostgREST runs each request in its own transaction, so one caption is
-several requests: upsert the asset, upsert the caption, delete that caption's variant and fragment rows, insert
-the new ones. Every request is safe to repeat, so a write that fails part-way is repaired by writing the caption
-again, and a request that is replayed after a lost response changes nothing. Until it is repaired, a reader can
-see a caption with no variants. The plain-Postgres exporter writes a caption in one transaction and has no such
-window.
+**A write is one request and one transaction.** The client's table interface runs each request in its own
+transaction, so writing a caption through it (asset, caption, its variants, its fragments) could stop half-way.
+Instead the migration defines ``lens.write_captions(datasets jsonb)``, and a write is a single ``rpc()`` call to
+it: a batch of captions is applied whole or not at all, in one round trip. The function upserts on the primary
+keys and replaces each caption's variant and fragment rows, so sending the same batch twice changes nothing.
 
 **Transport failures on a write are retried here.** The client itself retries only reads (GET/HEAD); a timeout
 or dropped connection during a write surfaces as an ``httpx.TransportError``. Because the server may or may not
-have applied the request, only an idempotent request can be replayed, which is what every request here is.
+have applied the request, only an idempotent request can be replayed, which is what the function call is.
 
 There are two classes with the same methods: :class:`SupabaseDatasetExporter` for a ``supabase.Client`` and
-:class:`AsyncSupabaseDatasetExporter` for a ``supabase.AsyncClient``. Both run the same request plan.
+:class:`AsyncSupabaseDatasetExporter` for a ``supabase.AsyncClient``. Both send the same requests.
 """
 
 from __future__ import annotations
@@ -24,11 +23,12 @@ from __future__ import annotations
 import asyncio
 import textwrap
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from itertools import islice
 from typing import Any
 
 from argus_lens.exporters.dataset import (
+    COLUMNS,
     PRIMARY_KEYS,
     SCHEMA,
     SCHEMA_STATEMENTS,
@@ -43,22 +43,71 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise ImportError("The Supabase exporter requires: pip install argus-lens[supabase]") from exc
 
-#: Rows per insert request, and rows per page when reading.
+#: Rows per page when reading.
 DEFAULT_CHUNK = 500
 
+#: Captions per write request (one transaction each).
+DEFAULT_BATCH = 100
+
+#: The database function a write calls.
+WRITE_FUNCTION = "write_captions"
+
+
+def _rows_of(table: str) -> str:
+    """SQL for the rows of *table* in the function's ``datasets`` argument, typed as that table's row type."""
+    return f"jsonb_populate_recordset(null::{SCHEMA}.{table}, datasets->'{table}')"
+
+
+def _upsert(table: str) -> str:
+    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` of the argument's rows for *table*, every non-key column replaced."""
+    key = PRIMARY_KEYS[table]
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[table] if c not in key)
+    return f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}\n    ON CONFLICT ({', '.join(key)}) DO UPDATE SET {updates}"
+
+
+def _replace_children(table: str) -> tuple[str, str]:
+    """Delete the rows of *table* under every caption in the argument, then insert the argument's rows."""
+    return (
+        f"DELETE FROM {SCHEMA}.{table} child USING {_rows_of('caption')} parent\n"
+        "    WHERE child.asset_sha256 = parent.asset_sha256 AND child.version = parent.version",
+        f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}",
+    )
+
+
+def _function_sql() -> str:
+    """``lens.write_captions``: one call writes a batch of captions in one transaction (see the module note).
+
+    A SQL function with an empty ``search_path``, so every name in it is schema-qualified and a caller's
+    ``search_path`` cannot redirect it. It runs with the caller's rights (not SECURITY DEFINER).
+    """
+    body = [_upsert("asset"), _upsert("caption")]
+    for table in ("caption_variant", "caption_fragment"):
+        body += _replace_children(table)
+    body.append("SELECT jsonb_array_length(datasets->'caption')")
+    statements = "".join(f"  {statement};\n" for statement in body)
+    return (
+        f"CREATE OR REPLACE FUNCTION {SCHEMA}.{WRITE_FUNCTION}(datasets jsonb) RETURNS integer\n"
+        f"LANGUAGE sql SET search_path = '' AS $$\n{statements}$$"
+    )
+
+
 # Access for the API roles. Only ``service_role`` (the secret key) may touch the dataset; row level security is
-# on with no policies, so the publishable/anon key reads nothing even if a later grant widens access.
+# on with no policies, so the publishable/anon key reads nothing even if a later grant widens access. A new
+# function is executable by everyone by default, so that is revoked first.
 _ACCESS_STATEMENTS: tuple[str, ...] = (
     f"GRANT USAGE ON SCHEMA {SCHEMA} TO service_role",
     f"GRANT ALL ON ALL TABLES IN SCHEMA {SCHEMA} TO service_role",
     *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in TABLES),
+    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC",
+    f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) TO service_role",
 )
 
 
 def migration_sql() -> str:
     """The SQL migration that creates the ``lens`` schema in a Supabase project and grants the API access.
 
-    The tables are :data:`argus_lens.exporters.dataset.SCHEMA_STATEMENTS`, unchanged. The schema must also be
+    The tables are :data:`argus_lens.exporters.dataset.SCHEMA_STATEMENTS`, unchanged, followed by the
+    ``write_captions`` function. The schema must also be
     listed in the project's exposed schemas (``api.schemas`` in the local stack's config), and it has to exist
     before the API starts: PostgREST refuses to serve a schema that is listed but missing.
     """
@@ -68,49 +117,39 @@ def migration_sql() -> str:
         "",
     ]
     lines += [textwrap.dedent(statement).strip() + ";\n" for statement in SCHEMA_STATEMENTS]
+    lines += [_function_sql() + ";\n"]
     lines += [statement + ";" for statement in _ACCESS_STATEMENTS]
     return "\n".join(lines) + "\n"
 
 
-@dataclass(frozen=True)
-class Request:
-    """One PostgREST request of a write: an upsert of *rows* into *table*, or a delete of the rows matching *match*."""
+def write_payload(batch: Sequence[DatasetRows]) -> dict[str, list[dict[str, Any]]]:
+    """The ``datasets`` argument for one call: every row of *batch* by table, one row per primary key.
 
-    kind: str  # "upsert" | "delete"
-    table: str
-    rows: tuple[dict[str, Any], ...] = ()
-    match: tuple[tuple[str, Any], ...] = ()
-
-
-def write_plan(rows: DatasetRows, chunk: int = DEFAULT_CHUNK) -> list[Request]:
-    """The requests that write one caption, in order. Each is safe to repeat.
-
-    Parents go first (a variant needs its caption, a caption its asset). The caption's old variant and fragment
-    rows are deleted before the new ones are inserted, so a caption that now has fewer leaves none behind.
+    A batch can name a key twice (two captions of one asset both carry its asset row; the same caption may be
+    listed twice). The later row wins, as it would if the captions were written one after another, and the
+    database never sees a key twice in one statement, which an upsert refuses.
     """
-    key = (("asset_sha256", rows.caption["asset_sha256"]), ("version", rows.caption["version"]))
-    plan = [
-        Request("upsert", "asset", (rows.asset,)),
-        Request("upsert", "caption", (rows.caption,)),
-        Request("delete", "caption_fragment", match=key),
-        Request("delete", "caption_variant", match=key),
-    ]
-    for table, table_rows in (("caption_variant", rows.variants), ("caption_fragment", rows.fragments)):
-        for start in range(0, len(table_rows), chunk):
-            plan.append(Request("upsert", table, tuple(table_rows[start : start + chunk])))
-    return plan
+    tables: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {table: {} for table in TABLES}
+    for rows in batch:
+        caption_key = tuple(rows.caption[column] for column in PRIMARY_KEYS["caption"])
+        for table in ("caption_variant", "caption_fragment"):  # an earlier listing of this caption is replaced
+            tables[table] = {k: row for k, row in tables[table].items() if k[:2] != caption_key}
+        for table, table_rows in rows.as_dict().items():
+            for row in table_rows:
+                tables[table][tuple(row[column] for column in PRIMARY_KEYS[table])] = row
+    return {table: list(keyed.values()) for table, keyed in tables.items()}
 
 
-def _query(client: Any, request: Request) -> Any:
-    """The client's request builder for *request* (the same call chain on a sync or an async client)."""
-    table = client.schema(SCHEMA).table(request.table)
-    if request.kind == "upsert":
-        # returning="minimal": the rows are not echoed back, so a large batch is not paid for twice.
-        return table.upsert(list(request.rows), on_conflict=",".join(PRIMARY_KEYS[request.table]), returning="minimal")
-    query = table.delete(returning="minimal")
-    for column, value in request.match:
-        query = query.eq(column, value)
-    return query
+def _batches(all_rows: Iterable[DatasetRows], size: int) -> Iterator[list[DatasetRows]]:
+    """*all_rows* in lists of up to *size* (``itertools.batched`` needs Python 3.12)."""
+    rows = iter(all_rows)
+    while batch := list(islice(rows, size)):
+        yield batch
+
+
+def _write_query(client: Any, batch: Sequence[DatasetRows]) -> Any:
+    """The client's request builder for writing *batch* (the same call on a sync or an async client)."""
+    return client.schema(SCHEMA).rpc(WRITE_FUNCTION, {"datasets": write_payload(batch)})
 
 
 def _page_query(client: Any, table: str, start: int, size: int) -> Any:
@@ -133,7 +172,8 @@ class SupabaseDatasetExporter:
 
     *client* must hold a key allowed to write the ``lens`` schema (the secret / service-role key). A request
     that fails in transport is sent again, up to *attempts* times in all, waiting *base_delay* seconds doubled
-    each time. An error the API returns (a constraint, a missing table) is never retried.
+    each time. An error the API returns (a constraint, a missing table) is never retried. Writes go *batch*
+    captions to a request; reads come *chunk* rows to a page.
     """
 
     def __init__(
@@ -143,14 +183,16 @@ class SupabaseDatasetExporter:
         attempts: int = 3,
         base_delay: float = 0.5,
         chunk: int = DEFAULT_CHUNK,
+        batch: int = DEFAULT_BATCH,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if attempts < 1 or chunk < 1:
-            raise ValueError("attempts and chunk must be >= 1")
+        if attempts < 1 or chunk < 1 or batch < 1:
+            raise ValueError("attempts, chunk and batch must be >= 1")
         self._client = client
         self._attempts = attempts
         self._base_delay = base_delay
         self._chunk = chunk
+        self._batch = batch
         self._sleep = sleep
 
     def _send(self, build: Callable[[], Any]) -> Any:
@@ -165,16 +207,19 @@ class SupabaseDatasetExporter:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def write(self, rows: DatasetRows) -> None:
-        """Write one caption, replacing that asset and version if present. See the module note on atomicity."""
-        for request in write_plan(rows, self._chunk):
-            self._send(lambda request=request: _query(self._client, request))
+        """Write one caption in one transaction, replacing that asset and version if present."""
+        self.write_many([rows])
 
     def write_many(self, all_rows: Iterable[DatasetRows]) -> int:
-        """Write each caption in turn; return how many were written."""
+        """Write every caption, a batch to a request; return how many were written.
+
+        Each batch is one transaction: if the database refuses any row of it, none of that batch is written
+        (earlier batches stay).
+        """
         written = 0
-        for rows in all_rows:
-            self.write(rows)
-            written += 1
+        for batch in _batches(all_rows, self._batch):
+            self._send(lambda batch=batch: _write_query(self._client, batch))
+            written += len(batch)
         return written
 
     def read_rows(self, table: str) -> list[dict[str, Any]]:
@@ -206,14 +251,16 @@ class AsyncSupabaseDatasetExporter:
         attempts: int = 3,
         base_delay: float = 0.5,
         chunk: int = DEFAULT_CHUNK,
+        batch: int = DEFAULT_BATCH,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        if attempts < 1 or chunk < 1:
-            raise ValueError("attempts and chunk must be >= 1")
+        if attempts < 1 or chunk < 1 or batch < 1:
+            raise ValueError("attempts, chunk and batch must be >= 1")
         self._client = client
         self._attempts = attempts
         self._base_delay = base_delay
         self._chunk = chunk
+        self._batch = batch
         self._sleep = sleep
 
     async def _send(self, build: Callable[[], Any]) -> Any:
@@ -228,16 +275,15 @@ class AsyncSupabaseDatasetExporter:
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def write(self, rows: DatasetRows) -> None:
-        """Write one caption, replacing that asset and version if present. See the module note on atomicity."""
-        for request in write_plan(rows, self._chunk):
-            await self._send(lambda request=request: _query(self._client, request))
+        """Write one caption in one transaction, replacing that asset and version if present."""
+        await self.write_many([rows])
 
     async def write_many(self, all_rows: Iterable[DatasetRows]) -> int:
-        """Write each caption in turn; return how many were written."""
+        """Write every caption, a batch to a request (one transaction each); return how many were written."""
         written = 0
-        for rows in all_rows:
-            await self.write(rows)
-            written += 1
+        for batch in _batches(all_rows, self._batch):
+            await self._send(lambda batch=batch: _write_query(self._client, batch))
+            written += len(batch)
         return written
 
     async def read_rows(self, table: str) -> list[dict[str, Any]]:

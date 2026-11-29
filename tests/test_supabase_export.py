@@ -1,6 +1,6 @@
 """The Supabase dataset exporter, sync and async (#161).
 
-The request plan, the migration and the retry logic are tested everywhere, against a fake client. The rest needs
+The write payload, the migration and the retry logic are tested everywhere, against a fake client. The rest needs
 the local Supabase stack (``make supabase-start``) and skips without it:
 
     LENS_TEST_SUPABASE_URL   the stack's API URL (http://127.0.0.1:54321)
@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from argus_lens.exporters.dataset import PRIMARY_KEYS, TABLES, result_to_rows
+from argus_lens.exporters.dataset import COLUMNS, PRIMARY_KEYS, TABLES, result_to_rows
 from argus_lens.types import CaptionResult
 from tests.test_dataset_export import CORPUS, _all_rows, _dataset
 
@@ -28,10 +28,9 @@ import httpx  # noqa: E402
 
 from argus_lens.exporters.supabase import (  # noqa: E402
     AsyncSupabaseDatasetExporter,
-    Request,
     SupabaseDatasetExporter,
     migration_sql,
-    write_plan,
+    write_payload,
 )
 
 MIGRATION = Path(__file__).parent.parent / "supabase" / "migrations" / "20261129000000_lens_dataset.sql"
@@ -92,23 +91,34 @@ async def _no_sleep_async(_seconds: float) -> None:
     """A retry delay that does not wait."""
 
 
-# --- everywhere: the plan, the migration, retries against a fake client ---
+# --- everywhere: the payload, the migration, retries against a fake client ---
 
 
-def test_write_plan_orders_parents_first_and_clears_children_before_inserting() -> None:
-    """Asset, caption, delete the caption's old children, then the new ones in chunks."""
-    rows = _all_rows()[0]
-    plan = write_plan(rows, chunk=4)
-    assert [(r.kind, r.table) for r in plan[:4]] == [
-        ("upsert", "asset"), ("upsert", "caption"), ("delete", "caption_fragment"), ("delete", "caption_variant"),
-    ]  # fmt: skip
-    key = (("asset_sha256", rows.caption["asset_sha256"]), ("version", 1))
-    assert plan[2].match == plan[3].match == key  # a delete never reaches another caption
-    inserts = plan[4:]
-    assert all(r.kind == "upsert" and len(r.rows) <= 4 for r in inserts)
-    assert [row for r in inserts if r.table == "caption_variant" for row in r.rows] == rows.variants
-    assert [row for r in inserts if r.table == "caption_fragment" for row in r.rows] == rows.fragments
-    assert all(not r.match for r in plan if r.kind == "upsert") and all(r.match for r in plan if r.kind == "delete")
+def test_columns_are_the_keys_of_the_rows_a_caption_becomes() -> None:
+    """The column lists the function's SQL is built from are exactly what ``result_to_rows`` produces."""
+    for table, rows in _all_rows()[0].as_dict().items():
+        assert rows and all(tuple(row) == COLUMNS[table] for row in rows), table
+        assert set(PRIMARY_KEYS[table]) <= set(COLUMNS[table])
+
+
+def test_write_payload_holds_every_row_once_per_primary_key() -> None:
+    """A batch becomes rows by table; a key named twice keeps the later row, and a relisted caption is replaced."""
+    all_rows = _all_rows()
+    payload = write_payload(all_rows)
+    assert list(payload) == list(TABLES)
+    for table in TABLES:
+        assert payload[table] == [row for rows in all_rows for row in rows.as_dict()[table]]
+
+    asset, result = _dataset()[0]
+    smaller = CaptionResult(final_caption="a beach", caption_variants={"identity": "a beach"}, backend_name="wd14")
+    first, second = result_to_rows(asset, result, version=1), result_to_rows(asset, result, version=2)
+    relisted = result_to_rows(asset, smaller, version=1)
+    payload = write_payload([first, second, relisted])
+    assert payload["asset"] == [relisted.asset]  # one asset row, not three
+    assert [row["final_caption"] for row in payload["caption"]] == ["a beach", second.caption["final_caption"]]
+    assert [row for row in payload["caption_variant"] if row["version"] == 1] == relisted.variants  # none of first's
+    assert [row for row in payload["caption_variant"] if row["version"] == 2] == second.variants
+    assert [row for row in payload["caption_fragment"] if row["version"] == 1] == relisted.fragments
 
 
 def test_checked_in_migration_is_the_generated_one() -> None:
@@ -119,6 +129,9 @@ def test_checked_in_migration_is_the_generated_one() -> None:
         assert f"CREATE TABLE IF NOT EXISTS lens.{table} (" in sql
         assert f"ALTER TABLE lens.{table} ENABLE ROW LEVEL SECURITY;" in sql
     assert "TO anon" not in sql and "TO authenticated" not in sql  # only the secret key reaches the dataset
+    assert "CREATE OR REPLACE FUNCTION lens.write_captions(datasets jsonb)" in sql
+    assert "REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC;" in sql
+    assert "SECURITY DEFINER" not in sql and "SET search_path = ''" in sql
 
 
 class _FakeQuery:
@@ -156,7 +169,7 @@ class _FakeQuery:
 
 
 class _FakeClient:
-    """Stands in for ``supabase.Client`` / ``AsyncClient``: ``schema(...).table(...)`` and a send log."""
+    """Stands in for ``supabase.Client`` / ``AsyncClient``: ``schema(...).table(...)``, ``rpc`` and a send log."""
 
     def __init__(self, *, is_async: bool, fail: int = 0, api_error: Exception | None = None) -> None:
         self.is_async, self.fail, self.api_error = is_async, fail, api_error
@@ -172,22 +185,37 @@ class _FakeClient:
         """A recording query on *name*."""
         return _FakeQuery(self, name)
 
+    def rpc(self, function: str, params: dict[str, Any]) -> _FakeQuery:
+        """A recording call of *function*."""
+        query = _FakeQuery(self, function)
+        query.calls.append(("rpc", (params,), {}))
+        return query
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_a_write_is_one_function_call_per_batch(flavour: str) -> None:
+    """Captions go ``batch`` to a request, each a single call of the write function."""
+    client = _FakeClient(is_async=flavour == "async")
+    assert _Exporter(flavour, client, batch=4).write_many(_all_rows()) == len(CORPUS)
+    assert client.sent == [("write_captions", "rpc")] * -(-len(CORPUS) // 4)
+    client = _FakeClient(is_async=flavour == "async")
+    _Exporter(flavour, client).write(_all_rows()[0])
+    assert client.sent == [("write_captions", "rpc")]
+    assert _Exporter(flavour, client).write_many([]) == 0 and len(client.sent) == 1  # nothing to write, no request
+
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
 def test_a_transport_failure_is_replayed_and_then_gives_up(flavour: str) -> None:
-    """Each request is sent again after a transport failure, up to ``attempts`` sends; then the error surfaces."""
+    """A request is sent again after a transport failure, up to ``attempts`` sends; then the error surfaces."""
     rows = _all_rows()[0]
-    requests = len(write_plan(rows))
     client = _FakeClient(is_async=flavour == "async", fail=2)
-    exporter = _Exporter(flavour, client, attempts=3)
-    exporter.write(rows)
-    assert len(client.sent) == 3 * requests  # two lost sends and one that lands, per request
+    _Exporter(flavour, client, attempts=3).write(rows)
+    assert len(client.sent) == 3  # two lost sends and one that lands
 
     client = _FakeClient(is_async=flavour == "async", fail=3)
-    exporter = _Exporter(flavour, client, attempts=3)
     with pytest.raises(httpx.ReadTimeout):
-        exporter.write(rows)
-    assert client.sent == [("asset", "upsert")] * 3  # it stopped at the first request
+        _Exporter(flavour, client, attempts=3, batch=1).write_many(_all_rows())
+    assert len(client.sent) == 3  # it stopped at the first batch
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
@@ -198,18 +226,19 @@ def test_an_api_error_is_not_retried(flavour: str) -> None:
     client = _FakeClient(is_async=flavour == "async", api_error=APIError({"code": "23503", "message": "fk"}))
     with pytest.raises(APIError):
         _Exporter(flavour, client, attempts=3).write(_all_rows()[0])
-    assert client.sent == [("asset", "upsert")]
+    assert client.sent == [("write_captions", "rpc")]
 
 
 def test_bad_settings_and_unknown_tables_are_refused() -> None:
-    """Zero attempts or a zero chunk is a mistake, and a table name outside the schema never reaches the API."""
-    with pytest.raises(ValueError, match="attempts and chunk"):
+    """Zero attempts, chunk or batch is a mistake, and a table name outside the schema never reaches the API."""
+    with pytest.raises(ValueError, match="attempts, chunk and batch"):
         SupabaseDatasetExporter(object(), attempts=0)
-    with pytest.raises(ValueError, match="attempts and chunk"):
+    with pytest.raises(ValueError, match="attempts, chunk and batch"):
         AsyncSupabaseDatasetExporter(object(), chunk=0)
+    with pytest.raises(ValueError, match="attempts, chunk and batch"):
+        SupabaseDatasetExporter(object(), batch=0)
     with pytest.raises(ValueError, match="Unknown table"):
         SupabaseDatasetExporter(_FakeClient(is_async=False)).read_rows("auth.users")
-    assert Request("delete", "caption_variant").rows == ()
 
 
 # --- the local stack ---
@@ -312,15 +341,15 @@ def test_stack_reads_every_row_across_pages(stack) -> None:
 
 @needs_stack
 def test_stack_replayed_writes_leave_the_row_counts_unchanged(stack) -> None:
-    """Every write is delivered and its response lost, so each is sent twice: nothing is duplicated."""
+    """Every write is delivered and its response lost, so each batch is sent twice: nothing is duplicated."""
     stack.write_many(_all_rows())
     counts, content = stack.counts(), {t: stack.read_rows(t) for t in TABLES}
     _empty(stack)
 
     transport = _DropFirstResponse()
-    flaky = _make(stack.flavour, transport)
+    flaky = _make(stack.flavour, transport, batch=3)
     flaky.write_many(_all_rows())  # first sends: all applied, all "lost", all replayed
-    assert transport.dropped >= 6 * len(CORPUS)
+    assert transport.dropped == -(-len(CORPUS) // 3)
     assert stack.counts() == counts and {t: stack.read_rows(t) for t in TABLES} == content
     flaky.write_many(_all_rows())  # and a whole second export on top
     assert stack.counts() == counts
@@ -343,19 +372,56 @@ def test_stack_rewrite_replaces_one_version_and_leaves_the_others(stack) -> None
 
 
 @needs_stack
-def test_stack_api_error_names_the_constraint(stack) -> None:
-    """A row the database refuses surfaces as the client's APIError with the Postgres code, and is not retried."""
+def test_stack_one_batch_can_carry_two_versions_and_a_relisted_caption(stack) -> None:
+    """Rows that share a key inside one request are settled before the database sees them: the later one wins."""
+    asset, result = _dataset()[0]
+    smaller = CaptionResult(final_caption="a beach", caption_variants={"identity": "a beach"}, backend_name="wd14")
+    batch = [result_to_rows(asset, result, version=v) for v in (1, 2)] + [result_to_rows(asset, smaller, version=1)]
+    assert stack.write_many(batch) == 3
+    assert {version: r for _, version, r in stack.read_results()} == {1: smaller, 2: result}
+    assert stack.counts()["asset"] == 1
+
+
+@needs_stack
+def test_stack_refused_batch_writes_nothing_and_names_the_constraint(stack) -> None:
+    """A row the database refuses fails the whole batch, as the client's APIError with the Postgres code."""
     from postgrest.exceptions import APIError
 
-    rows = result_to_rows(*_dataset()[0])
-    rows.fragments[0]["source"] = "neither"
+    batch = _all_rows()
+    batch[-1].fragments[0]["source"] = "neither"
     with pytest.raises(APIError) as caught:
-        stack.write(rows)
+        stack.write_many(batch)
     assert caught.value.code == "23514"  # check_violation
-    # Not atomic: the asset, caption and variants went in before the fragment was refused.
-    assert stack.counts() == {"asset": 1, "caption": 1, "caption_variant": 9, "caption_fragment": 0}
-    stack.write(result_to_rows(*_dataset()[0]))  # writing it again repairs it
-    assert stack.counts()["caption_fragment"] > 0
+    assert stack.counts() == dict.fromkeys(TABLES, 0)  # atomic: not even the good captions before it went in
+
+    stack.write(_all_rows()[0])
+    before = {t: stack.read_rows(t) for t in TABLES}
+    changed = result_to_rows(*_dataset()[0])
+    changed.caption["final_caption"] = "replaced"
+    changed.fragments[0]["source"] = "neither"
+    with pytest.raises(APIError):
+        stack.write(changed)
+    assert {t: stack.read_rows(t) for t in TABLES} == before  # a refused rewrite leaves the old caption whole
+
+
+@needs_stack
+def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
+    """Only the secret key may call the write function or read the tables."""
+    from postgrest.exceptions import APIError
+
+    import supabase
+
+    anon = os.environ.get("LENS_TEST_SUPABASE_ANON_KEY")
+    if not anon:
+        pytest.skip("set LENS_TEST_SUPABASE_ANON_KEY (the local stack's publishable key)")
+    stack.write(_all_rows()[0])
+    client = supabase.create_client(URL, anon)
+    with pytest.raises(APIError) as caught:
+        SupabaseDatasetExporter(client).write(_all_rows()[1])
+    assert caught.value.code == "42501"  # insufficient_privilege
+    with pytest.raises(APIError):
+        SupabaseDatasetExporter(client).read_rows("caption")
+    assert stack.counts()["caption"] == 1
 
 
 @needs_pg
