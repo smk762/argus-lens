@@ -143,6 +143,10 @@ make test-supabase     # the exporters' and the thumbnail store's tests, sync an
 make supabase-stop
 ```
 
+The CLI publishes the stack on every network interface, and Docker's published ports are not covered by `ufw`.
+On a machine with more than one network, pin it to one address: the `Makefile` comment above `supabase-start`
+has the two commands (`SUPABASE_NETWORK`, `SUPABASE_SERVICES_HOSTNAME`).
+
 `supabase/config.jsonc` lists `lens` in the API's schemas. `supabase/migrations/` holds the output of
 `migration_sql()`, and a test fails if the two differ. What using the platform from Python was like is logged in
 [supabase-friction-log.md](supabase-friction-log.md).

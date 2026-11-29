@@ -57,8 +57,16 @@ SUPABASE_SKIP := imgproxy,postgres-meta,supavisor,vector,logflare
 # argus-lightbox's committed synthetic fixture, when the sibling repo is checked out (else that test skips).
 LIGHTBOX_DATA ?= ../argus-lightbox/web/public/data
 
+# The CLI publishes the stack's ports on every interface (0.0.0.0), and Docker's published ports bypass ufw, so
+# the database (stock postgres login) is reachable from any network the host is on. To pin it to one address,
+# create a Docker network that binds there and name it, with the hostname the CLI should report:
+#   docker network create -o com.docker.network.bridge.host_binding_ipv4=<address> <name>
+#   SUPABASE_NETWORK=<name> SUPABASE_SERVICES_HOSTNAME=<address> make supabase-start
+# (SUPABASE_SERVICES_HOSTNAME is also needed for `make test-supabase`.)
+SUPABASE_NETWORK ?=
+
 supabase-start:  ## Start the local Supabase stack (applies supabase/migrations)
-	$(SUPABASE) start -x $(SUPABASE_SKIP)
+	$(SUPABASE) start -x $(SUPABASE_SKIP) $(if $(SUPABASE_NETWORK),--network-id $(SUPABASE_NETWORK))
 
 supabase-stop:  ## Stop the local Supabase stack (keeps its data volumes)
 	$(SUPABASE) stop
