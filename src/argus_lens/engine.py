@@ -718,7 +718,8 @@ class ArgusLens:
         streamed/reported miss ties back to the file the caller sent, rather than
         the ingest name (``"bytes"``) a raw-bytes source carries.
         """
-        # Counted busy like a live inference, so unload() refuses and close() drains while a lookup runs.
+        # Count the lookup as in-flight, like _infer: unload() refuses and close() drains while it runs, and a
+        # closed engine refuses it even when the backend is still marked loaded.
         with self._load_lock:
             if self._closed:
                 raise EngineClosed("this engine is closed; build a new one to caption")

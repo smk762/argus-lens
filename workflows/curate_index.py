@@ -311,7 +311,8 @@ def cmd_caption(args: argparse.Namespace) -> None:
         )
 
     raw_path = run / "raw.jsonl"
-    # Trim before reading: a last row that parses but lacks its newline would count as done, then be cut off.
+    # Trim before reading: a last row cut just short of its newline still parses, so read first and it would
+    # count as done, then be cut from the file and never captioned.
     trim_torn_tail(raw_path)
     trim_torn_tail(run / "errors.jsonl")
     done = {r["sha256"] for r in read_jsonl(raw_path)}
