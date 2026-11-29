@@ -432,6 +432,23 @@ def test_immich_caption_stream_unknown_asset_ids_is_404(immich_env, album_assets
     assert "ghost" in resp.json()["detail"]
 
 
+def test_immich_caption_stream_closes_the_clients_when_listing_fails_unexpectedly(immich_env, monkeypatch) -> None:
+    """An album listing that fails with something outside _IMMICH_UPSTREAM_ERRORS (a TypeError on a payload of the
+    wrong shape) still closes the source and the sink, not only an HTTPException (audit pack-argus-lens-b0c3091447)."""
+    closed: list[str] = []
+    monkeypatch.setattr(ImmichSource, "close", lambda self: closed.append("source"))
+    monkeypatch.setattr(ImmichSink, "close", lambda self: closed.append("sink"))
+
+    def _malformed(self, album_id):
+        raise TypeError("string indices must be integers")
+
+    monkeypatch.setattr(ImmichSource, "list_album_assets", _malformed)
+    client = TestClient(create_app(default_backend=_StubBackend()), raise_server_exceptions=False)
+    resp = client.post("/immich/caption/stream", json={"album_id": "al1", "write_back": True})
+    assert resp.status_code == 500
+    assert closed == ["source", "sink"]
+
+
 def test_immich_caption_stream_write_back_failure_keeps_caption(immich_env, album_assets, monkeypatch) -> None:
     """A failed write-back still reports the computed caption on the progress line (and counts as failed)."""
     monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
