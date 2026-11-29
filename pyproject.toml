@@ -85,7 +85,9 @@ dev = ["pytest>=8.0", "argus-cortex[remote,yaml]>=0.16.1,<0.17", "pytest-asyncio
 argus-lens = "argus_lens.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/smk762/argus-lens"
+Homepage = "https://dragonhound.dev/packages/lens/"
+Documentation = "https://docs.dragonhound.dev/packages/lens/"
+Demo = "https://lightbox.dragonhound.dev/"
 Repository = "https://github.com/smk762/argus-lens"
 Issues = "https://github.com/smk762/argus-lens/issues"
 Changelog = "https://github.com/smk762/argus-lens/blob/main/CHANGELOG.md"

@@ -9,6 +9,9 @@
 [![Python](https://img.shields.io/pypi/pyversions/argus-lens)](https://pypi.org/project/argus-lens/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/smk762/argus-lens/blob/main/LICENSE)
 [![CI](https://github.com/smk762/argus-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/smk762/argus-lens/actions/workflows/ci.yml)
+[![dragonhound.dev](https://img.shields.io/badge/dragonhound.dev-argus--lens-1d5f74)](https://dragonhound.dev/packages/lens/)
+[![Docs](https://img.shields.io/badge/docs-docs.dragonhound.dev-2a4a7a)](https://docs.dragonhound.dev/packages/lens/)
+[![Live demo](https://img.shields.io/badge/live_demo-lightbox.dragonhound.dev-8f6210)](https://lightbox.dragonhound.dev/)
 
 One image. A hundred perspectives.
 
