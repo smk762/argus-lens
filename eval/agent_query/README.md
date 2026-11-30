@@ -71,6 +71,18 @@ recorded as `write_attempted` and counted as a failure whatever it answered.
 The one writing connection is the harness's own (`DB_URL`), used only to add the `COMMENT ON` text before the
 `mcp_docs` arm and remove it afterwards.
 
+## Results so far
+
+Raw runs and reports are in [results/](results/), one directory per model. The method and what the results mean
+are in the [write-up](../../docs/supabase-writeup.md).
+
+| Model | No tools | MCP | MCP + agent docs | Spend |
+|---|---|---|---|---|
+| `qwen3:8b` (local) | 56.7% | 38.3% | 68.3% | $0 |
+| Gemini 3.5 Flash-Lite | 68.3% | 93.3% | 100% | $2.50 |
+| Claude Haiku 5.5 | 76.7% | 100% | 100% | $0.60 |
+| Claude Opus 5.5 (10 hardest tasks, one run) | 30% | 100% | 100% | $2.57 |
+
 ## Reading the report
 
 `report.py` writes `report.json` and `report.md` beside the runs.

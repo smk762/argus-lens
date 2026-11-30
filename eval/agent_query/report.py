@@ -65,7 +65,9 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             "noise_floor": (max(rates.values()) - min(rates.values())) if len(rates) >= 2 else None,
             "turns_per_task": mean([run["turns"] for run in counted]),
             "tool_calls_per_task": mean([run["tool_calls"] for run in counted]),
-            "input_tokens_per_task": mean([run["tokens"]["input"] + run["tokens"]["cache_read"] for run in counted]),
+            "input_tokens_per_task": mean(
+                [sum(run["tokens"][k] for k in ("input", "cache_read", "cache_write")) for run in counted]
+            ),
             "output_tokens_per_task": mean([run["tokens"]["output"] for run in counted]),
             "seconds_per_task": mean([run["seconds"] for run in counted]),
             "cost": cost,

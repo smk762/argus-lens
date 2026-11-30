@@ -1,0 +1,383 @@
+{
+ "arms": {
+  "mcp": {
+   "cost": 1.560043,
+   "cost_per_correct": 0.1560043,
+   "cost_per_task": 0.1560043,
+   "input_tokens_per_task": 30750.4,
+   "noise_floor": null,
+   "outcomes": {
+    "correct": 10
+   },
+   "output_tokens_per_task": 1256.3,
+   "recovered_sql_errors": 5,
+   "runs_complete": 1,
+   "runs_partial": 0,
+   "seconds_per_task": 14.131,
+   "success_by_kind": {
+    "aggregate": 1.0,
+    "facet": 1.0,
+    "similarity": 1.0
+   },
+   "success_by_run": {
+    "1": 1.0
+   },
+   "success_mean": 1.0,
+   "tool_calls_per_task": 5.9,
+   "turns_per_task": 5.8
+  },
+  "mcp_docs": {
+   "cost": 0.6894060000000001,
+   "cost_per_correct": 0.0689406,
+   "cost_per_task": 0.0689406,
+   "input_tokens_per_task": 12383.0,
+   "noise_floor": null,
+   "outcomes": {
+    "correct": 10
+   },
+   "output_tokens_per_task": 754.1,
+   "recovered_sql_errors": 1,
+   "runs_complete": 1,
+   "runs_partial": 0,
+   "seconds_per_task": 8.39,
+   "success_by_kind": {
+    "aggregate": 1.0,
+    "facet": 1.0,
+    "similarity": 1.0
+   },
+   "success_by_run": {
+    "1": 1.0
+   },
+   "success_mean": 1.0,
+   "tool_calls_per_task": 2.6,
+   "turns_per_task": 3.4
+  },
+  "sql": {
+   "cost": 0.32541,
+   "cost_per_correct": 0.10847,
+   "cost_per_task": 0.032541,
+   "input_tokens_per_task": 1978.2,
+   "noise_floor": null,
+   "outcomes": {
+    "correct": 3,
+    "sql_error": 4,
+    "wrong_result": 3
+   },
+   "output_tokens_per_task": 1132.7,
+   "recovered_sql_errors": 0,
+   "runs_complete": 1,
+   "runs_partial": 0,
+   "seconds_per_task": 10.972,
+   "success_by_kind": {
+    "aggregate": 0.25,
+    "facet": 1.0,
+    "similarity": 0.2
+   },
+   "success_by_run": {
+    "1": 0.3
+   },
+   "success_mean": 0.3,
+   "tool_calls_per_task": 0.0,
+   "turns_per_task": 1.0
+  }
+ },
+ "config": {
+  "arms": [
+   "sql",
+   "mcp",
+   "mcp_docs"
+  ],
+  "cap": 5.0,
+  "context": null,
+  "max_result_chars": 10000,
+  "max_turns": 15,
+  "model": "claude-opus-5-5",
+  "price": {
+   "cache_read": 1.0,
+   "cache_write": 1.25,
+   "input": 4.0,
+   "output": 20.0,
+   "source": "Anthropic model catalog, 2026-11-03"
+  },
+  "provider": "anthropic",
+  "runs": 1,
+  "tasks": [
+   "c05",
+   "c12",
+   "c14",
+   "c19",
+   "f07",
+   "s01",
+   "s02",
+   "s03",
+   "s05",
+   "s06"
+  ]
+ },
+ "deltas": [
+  {
+   "delta": 0.7,
+   "from": "sql",
+   "noise_floor": [
+    null,
+    null
+   ],
+   "to": "mcp",
+   "verdict": "insufficient (fewer than two whole runs of an arm, so no noise floor)"
+  },
+  {
+   "delta": 0.7,
+   "from": "sql",
+   "noise_floor": [
+    null,
+    null
+   ],
+   "to": "mcp_docs",
+   "verdict": "insufficient (fewer than two whole runs of an arm, so no noise floor)"
+  },
+  {
+   "delta": 0.0,
+   "from": "mcp",
+   "noise_floor": [
+    null,
+    null
+   ],
+   "to": "mcp_docs",
+   "verdict": "insufficient (fewer than two whole runs of an arm, so no noise floor)"
+  }
+ ],
+ "spent": 2.574859,
+ "spent_note": "cached input is priced as full input, so this is an upper bound",
+ "tasks": {
+  "c05": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result"
+    ],
+    "runs": 1
+   }
+  },
+  "c12": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   }
+  },
+  "c14": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result"
+    ],
+    "runs": 1
+   }
+  },
+  "c19": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result"
+    ],
+    "runs": 1
+   }
+  },
+  "f07": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   }
+  },
+  "s01": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "sql_error"
+    ],
+    "runs": 1
+   }
+  },
+  "s02": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "sql_error"
+    ],
+    "runs": 1
+   }
+  },
+  "s03": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   }
+  },
+  "s05": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "sql_error"
+    ],
+    "runs": 1
+   }
+  },
+  "s06": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct"
+    ],
+    "runs": 1
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "sql_error"
+    ],
+    "runs": 1
+   }
+  }
+ }
+}

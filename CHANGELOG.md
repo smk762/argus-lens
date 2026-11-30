@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed from the fixture files before any model runs. The harness prints a price first, enforces a hard spending
   cap, can resume, and reports success per arm against the run-to-run noise floor with a failure taxonomy. It works
   with Claude, Gemini, or a local Ollama model. `make supabase-start-mcp`, `make eval-agent-load` and
-  `make eval-agent-check` set it up.
+  `make eval-agent-check` set it up. Results for four models and the method are in the
+  [write-up](docs/supabase-writeup.md), with part 1 (the exporter) first.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows
