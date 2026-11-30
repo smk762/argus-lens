@@ -92,6 +92,21 @@ search of the open issues first.
 - **Expected:** the lock file is a reasonable thing to commit, but an edit to a tracked file should be
   announced. The default stack writes only under `supabase/.temp`.
 
+### 23. The stack's ports are published on every interface, with no setting to change it
+
+- **Happened:** `supabase start` publishes the API and the database on `0.0.0.0` (`0.0.0.0:54322->5432/tcp`).
+  The database has the stock `postgres` login. Docker's published ports bypass `ufw`, so a host firewall that
+  denies incoming traffic does not cover them: the stack is reachable from every network the host is on.
+- **Tried:** looked for a bind address in `supabase start --help` and the config reference; there is none.
+  `SUPABASE_SERVICES_HOSTNAME` changes only the host name in the URLs the CLI reports.
+- **Expected:** a local development stack to listen on `127.0.0.1` unless told otherwise, or a config key for
+  the address.
+- **Fix here:** a Docker network whose published ports bind to one address
+  (`-o com.docker.network.bridge.host_binding_ipv4=<address>`), passed with `--network-id`, and
+  `SUPABASE_SERVICES_HOSTNAME` set to the same address so the CLI's own URLs still work. `make supabase-start`
+  takes it as `SUPABASE_NETWORK`. Checked: the other addresses then refuse the connection and the tests pass.
+- **Upstream:** candidate. No open issue found.
+
 ### 24. `db reset` does not keep the stack's network
 
 - **Tried:** `supabase db reset` on a stack that was started with `--network-id` (entry 23).
