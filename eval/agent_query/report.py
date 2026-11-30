@@ -42,6 +42,7 @@ def mean(values: list[float]) -> float:
 
 def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
     """The report as a dict."""
+    spent = sum(run["cost"] for run in runs)  # a run stopped by the cap still cost what it had used
     runs = [run for run in runs if run["outcome"] != "cap_reached"]
     arms: dict[str, Any] = {}
     for arm in ARMS:
@@ -60,7 +61,7 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             "runs_complete": len(whole),
             "runs_partial": len(by_run) - len(whole),
             "success_by_run": rates,
-            "success_mean": mean(list(rates.values())),
+            "success_mean": mean(list(rates.values())) if rates else None,
             "noise_floor": (max(rates.values()) - min(rates.values())) if len(rates) >= 2 else None,
             "turns_per_task": mean([run["turns"] for run in counted]),
             "tool_calls_per_task": mean([run["tool_calls"] for run in counted]),
@@ -83,6 +84,8 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             if first not in arms or second not in arms:
                 continue
             a, b = arms[first], arms[second]
+            if a["success_mean"] is None or b["success_mean"] is None:
+                continue  # an arm with no whole run has no success rate to compare
             delta = b["success_mean"] - a["success_mean"]
             floors = [a["noise_floor"], b["noise_floor"]]
             if None in floors:
@@ -100,7 +103,7 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
         cell["outcomes"].append(run["outcome"])
     return {
         "config": config,
-        "spent": sum(run["cost"] for run in runs),
+        "spent": spent,
         "spent_note": "cached input is priced as full input, so this is an upper bound",
         "arms": arms,
         "deltas": deltas,
@@ -153,6 +156,9 @@ def markdown(report: dict[str, Any]) -> str:
         "|---|---|---|---|---|---|---|---|",
     ]
     for arm, data in arms.items():
+        if not data["runs_complete"]:
+            out.append(f"| {ARM_NAMES[arm]} | - | - | - | - | - | - | - |")
+            continue
         per_correct = "-" if data["cost_per_correct"] is None else f"${data['cost_per_correct']:.4f}"
         out.append(
             f"| {ARM_NAMES[arm]} | {data['turns_per_task']:.1f} | {data['tool_calls_per_task']:.1f} "

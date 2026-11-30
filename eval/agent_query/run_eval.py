@@ -179,6 +179,25 @@ def extract_answer(text: str) -> Any:
     raise BadAnswer("no JSON answer in the final message")
 
 
+def unwrap(shape: str, value: Any) -> Any:
+    """Strip wrapping a model adds around a right answer: JSON inside a string, a one-item object or array.
+
+    ``"{\\"name\\": \\"a.jpg\\"}"`` and ``{"name": "a.jpg"}`` both become ``a.jpg`` for a text answer. Like the
+    ``{"answer": ...}`` wrapper, this form is not what the eval measures.
+    """
+    if isinstance(value, str) and value.strip()[:1] in ("{", "["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return value
+    if shape in ("number", "text"):
+        if isinstance(value, dict) and len(value) == 1:
+            return next(iter(value.values()))
+        if isinstance(value, list) and len(value) == 1:
+            return value[0]
+    return value
+
+
 def classify(task: Task, shape_answer: Any, truth: Any, decoys: dict[str, Any]) -> str:
     """``correct``, the mistake a known decoy stands for, or ``wrong_result``."""
     if same(task.shape, shape_answer, truth, task.tolerance):
@@ -250,7 +269,7 @@ def run_mcp_arm(task: Task, chat: Chat, client: McpClient, budget: Budget, recor
         record["usage"].add(turn.usage)
         if not turn.calls:
             record["reply"] = turn.text[-2000:]
-            value = extract_answer(turn.text)
+            value = unwrap(task.shape, extract_answer(turn.text))
             try:
                 return normalise(task.shape, value)
             except BadAnswer as error:

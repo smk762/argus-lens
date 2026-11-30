@@ -120,6 +120,16 @@ def test_answer_is_the_last_answer_object() -> None:
         run_eval.extract_answer("The answer is 3.")
 
 
+def test_wrapping_around_an_answer_is_stripped() -> None:
+    assert run_eval.unwrap("text", '{"name": "a.jpg"}') == "a.jpg"
+    assert run_eval.unwrap("text", {"name": "a.jpg"}) == "a.jpg"
+    assert run_eval.unwrap("number", [47]) == 47
+    assert run_eval.unwrap("set", '["a", "b"]') == ["a", "b"]
+    assert run_eval.unwrap("map", {"Canon": 18}) == {"Canon": 18}  # a one-key map is an answer, not a wrapper
+    assert run_eval.unwrap("text", "{not json") == "{not json"
+    assert run_eval.unwrap("text", {"a": 1, "b": 2}) == {"a": 1, "b": 2}  # left for normalise to refuse
+
+
 @pytest.mark.parametrize(
     ("query", "result", "expected"),
     [
@@ -217,6 +227,10 @@ def test_a_partial_run_and_a_capped_record_are_left_out_of_the_rates() -> None:
     runs.append(_run("sql", 2, "b", "cap_reached"))
     arm = report.summarise(runs, config)["arms"]["sql"]
     assert arm["success_by_run"] == {1: 1.0} and arm["runs_partial"] == 1 and arm["noise_floor"] is None
+    # An arm with only a partial run has no rate, and is not compared with anything.
+    summary = report.summarise([*runs, _run("mcp", 1, "a", "correct")], config)
+    assert summary["arms"]["mcp"]["success_mean"] is None and summary["deltas"] == []
+    assert "| 2. MCP | 0 (+1 partial, not counted) | - | - | - |" in report.markdown(summary)
 
 
 def test_comments_file_documents_every_table_and_column() -> None:

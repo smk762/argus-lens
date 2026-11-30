@@ -321,7 +321,8 @@ So it suits a stand-alone collection, and plain SQL suits rows that belong to an
 ### 33. The extension's schema decides how SQL must be written
 
 - **Happened:** on Supabase the convention is `CREATE EXTENSION vector WITH SCHEMA extensions`, and that schema
-  is on the roles' search path, so `vector` and `<=>` resolve in a migration. Inside a function with an empty
+  is on the `postgres` role's search path (though not the MCP read-only role's: entry 37), so `vector` and `<=>`
+  resolve in a migration. Inside a function with an empty
   `search_path` (the hardening the linter asks for) they do not: the function needs
   `SET search_path = extensions, public`, or `OPERATOR(extensions.<=>)` on every use.
 - **Expected:** this follows from Postgres, but the pgvector guide's examples use bare names and do not show a
@@ -372,8 +373,7 @@ Used by the agent-query eval ([eval/agent_query](../eval/agent_query/README.md))
 - **Expected:** the read-only role to see the same names as the role it stands in for. The error is misleading
   too: it names exactly the types the operator is defined for.
 - **Cost in the eval:** the no-tools arm writes the documented `<=>` and has no second try; see the results.
-- **Upstream:** candidate (give `supabase_read_only_user` the same `search_path` as `postgres`). This also
-  corrects entry 33, which said the schema is on "the roles' search path": it is on `postgres`'s.
+- **Upstream:** candidate (give `supabase_read_only_user` the same `search_path` as `postgres`).
 
 ### 38. `list_tables` looks only in `public` unless told otherwise
 

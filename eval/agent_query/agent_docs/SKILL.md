@@ -73,8 +73,8 @@ operator in full:
 SELECT a.embedding OPERATOR(extensions.<=>) b.embedding AS distance ...
 ```
 
-A bare `<=>` fails with "operator does not exist". `lens.match_captions(query_embedding text, match_model text,
-match_count integer)` returns the nearest captions to a vector given as text.
+A bare `<=>` fails with "operator does not exist". The function `lens.match_captions` belongs to the writing
+API role and is not callable on a read-only connection, so compare the vectors in SQL as above.
 
 ## The change feed
 
