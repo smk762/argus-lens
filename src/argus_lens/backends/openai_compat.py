@@ -20,6 +20,7 @@ import io
 import os
 from typing import Any
 
+from argus_cortex.backends import RemoteBackend, RemoteProvider
 from PIL import Image
 
 from argus_lens.backends.base import CloudBackend
@@ -162,7 +163,7 @@ class OpenAICompatBackend(CloudBackend):
         self._max_image_side = max_image_side
         self._max_tokens = max_tokens
         self._timeout = timeout
-        self._client: Any = None
+        self._remote: RemoteBackend | None = None
 
     @property
     def model_id(self) -> str:
@@ -184,19 +185,17 @@ class OpenAICompatBackend(CloudBackend):
         return os.environ.get(self.env_var) or None
 
     def load(self, device: str = "auto") -> None:
-        """Create an httpx client for the endpoint, attaching a bearer token only if one is set."""
-        import httpx
-
-        headers = {"Content-Type": "application/json"}
-        key = self._optional_api_key()
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-
-        self._client = httpx.Client(base_url=self._base_url, headers=headers, timeout=self._timeout)
+        """Address the endpoint through cortex's ``RemoteBackend``, with a bearer token only if one is set."""
+        self._remote = RemoteBackend.from_provider(
+            RemoteProvider.OPENAI_COMPAT,
+            base_url=self._base_url,
+            api_key=self._optional_api_key(),
+            timeout=self._timeout,
+        )
 
     def caption_image(self, image: Image.Image) -> str:
         """Send the image as a base64 data URI to ``/chat/completions`` and return the reply."""
-        if self._client is None:
+        if self._remote is None:
             self.load()
 
         buf = io.BytesIO()
@@ -223,15 +222,13 @@ class OpenAICompatBackend(CloudBackend):
         if self._temperature is not None:
             payload["temperature"] = self._temperature
 
-        response = self._client.post("/chat/completions", json=payload)
-        response.raise_for_status()
-        return _extract_content(response.json())
+        return _extract_content(self._remote.post_json("/chat/completions", payload))
 
     def unload(self) -> None:
         """Close the HTTP client and drop the reference."""
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        if self._remote is not None:
+            self._remote.unload()
+            self._remote = None
 
     def is_available(self) -> bool:
         """Always configurable — an endpoint is always resolved (defaults to Ollama).

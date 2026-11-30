@@ -15,6 +15,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from argus_cortex.backends import BackendError, RemoteBackend, RemoteProvider
 
 from argus_lens.backends.openai_compat import _DEFAULT_MAX_SIDE, _extract_content, prepare_image
 
@@ -118,16 +119,19 @@ class OpenAICompatRewriter:
         if reasoning_effort is None:
             reasoning_effort = os.environ.get("ARGUS_REFINE_REASONING_EFFORT", "none")
         self.reasoning_effort = reasoning_effort or None
-        self._client = client
+        # Short connect timeout: an absent endpoint should fail fast, not stall captioning.
+        # httpx takes a Timeout wherever cortex passes its float through.
+        self._remote = RemoteBackend.from_provider(
+            RemoteProvider.OPENAI_COMPAT,
+            base_url=self.base_url,
+            api_key=self.api_key,
+            timeout=httpx.Timeout(self.timeout, connect=min(self.timeout, 5.0)),  # type: ignore[arg-type]
+        )
+        self._remote._http = client  # cortex's injection point; None means "build on first use"
 
-    def _http(self) -> httpx.Client:
-        """Return (creating on first use) the HTTP client."""
-        if self._client is None:
-            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-            # Short connect timeout: an absent endpoint should fail fast, not stall captioning.
-            timeout = httpx.Timeout(self.timeout, connect=min(self.timeout, 5.0))
-            self._client = httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout)
-        return self._client
+    def _post(self, payload: dict[str, Any]) -> dict:
+        """POST one chat completion, once: the refiner has its own retry loop and an outage cooldown."""
+        return self._remote.post_json("/chat/completions", payload, attempts=1)
 
     def rewrite(self, request: RefineRequest, image: Image.Image | None = None) -> dict[str, str]:
         """POST one chat completion and parse the JSON caption map."""
@@ -147,20 +151,24 @@ class OpenAICompatRewriter:
             payload["seed"] = self.seed
         if self.reasoning_effort:
             payload["reasoning_effort"] = self.reasoning_effort
-        response = self._http().post("/chat/completions", json=payload)
-        if response.status_code == 400 and "reasoning_effort" in payload:
+        try:
+            data = self._post(payload)
+        except BackendError as exc:
+            if not ("reasoning_effort" in payload and _status(exc) == 400):
+                raise
             # Maybe the server doesn't know the parameter: retry without it, and drop it for
             # later calls only if that worked. Any other 400 (oversized image, context length)
             # fails the retry too and must not switch thinking back on for every later caption.
-            retry = {k: v for k, v in payload.items() if k != "reasoning_effort"}
-            response = self._http().post("/chat/completions", json=retry)
-            if response.is_success:
-                self.reasoning_effort = None
-        response.raise_for_status()
-        return parse_rewrite(_extract_content(response.json()))
+            data = self._post({k: v for k, v in payload.items() if k != "reasoning_effort"})
+            self.reasoning_effort = None
+        return parse_rewrite(_extract_content(data))
 
     def close(self) -> None:
         """Close the HTTP client."""
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        self._remote.unload()
+
+
+def _status(exc: BackendError) -> int | None:
+    """The HTTP status behind a cortex ``BackendError``, or ``None`` when no response came back."""
+    cause = exc.__cause__
+    return cause.response.status_code if isinstance(cause, httpx.HTTPStatusError) else None

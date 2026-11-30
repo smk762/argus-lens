@@ -50,3 +50,33 @@ def test_backend_class_contract(module, class_name):
     assert isinstance(cls.kind, BackendKind)
     assert cls.style in {"photo", "anime"}
     assert isinstance(cls.requires_gpu, bool)
+
+
+def test_nvidia_nim_calls_through_cortex_remote_backend() -> None:
+    """NIM posts its chat completion through cortex's RemoteBackend with the key as a bearer token (#172)."""
+    import json
+
+    import httpx
+    from argus_cortex.backends import RemoteBackend
+    from PIL import Image
+
+    from argus_lens.backends.nvidia_nim import NVIDIANIMBackend
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record the request and answer with a caption."""
+        seen.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": " a cat "}}]})
+
+    backend = NVIDIANIMBackend(api_key="nvapi-test")
+    backend.load()
+    assert isinstance(backend._remote, RemoteBackend)
+    remote = backend._remote
+    remote._http = httpx.Client(
+        base_url=remote.base_url, headers=remote.headers, transport=httpx.MockTransport(handler)
+    )
+    assert backend.caption_image(Image.new("RGB", (8, 8))) == "a cat"
+    assert str(seen[0].url) == "https://integrate.api.nvidia.com/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer nvapi-test"
+    assert json.loads(seen[0].content)["model"] == "microsoft/kosmos-2"

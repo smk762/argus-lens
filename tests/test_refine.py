@@ -392,3 +392,23 @@ def test_empty_identity_rewrite_is_rejected() -> None:
     assert refined.caption_variants["identity"]
     assert "identity" not in refined.metadata["refine"]["accepted"]
     assert refined.metadata["refine"]["rejected"]["identity"] == ["missing from response"]
+
+
+def test_a_refused_connection_through_cortex_still_starts_the_cooldown() -> None:
+    """The real rewriter wraps a refused connection in cortex's BackendError; the refiner still pauses.
+
+    The rewriter sends once (no cortex retries): the refiner has its own loop and cooldown.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Refuse the connection."""
+        calls.append(request)
+        raise httpx.ConnectError("refused", request=request)
+
+    client = httpx.Client(base_url="http://llm/v1", transport=httpx.MockTransport(handler))
+    refiner = Refiner(OpenAICompatRewriter(base_url="http://llm/v1", client=client), unavailable_cooldown_s=60)
+    result, profile = _result()
+    assert refiner.refine(result, profile, trigger_word="sks").metadata["refine"]["error"].startswith("ConnectError")
+    assert refiner.refine(result, profile, trigger_word="sks").metadata["refine"]["skipped"] == "unavailable"
+    assert len(calls) == 1
