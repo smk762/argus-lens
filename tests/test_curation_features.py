@@ -96,7 +96,8 @@ def test_openai_compat_prompt_preset_and_literal(monkeypatch) -> None:
         return httpx.Response(200, json={"choices": [{"message": {"content": "a woman"}}]})
 
     backend = OpenAICompatBackend(prompt="straightforward", temperature=0.0)
-    backend._client = httpx.Client(base_url="http://x/v1", transport=httpx.MockTransport(handler))
+    backend.load()
+    backend._remote._http = httpx.Client(base_url="http://x/v1", transport=httpx.MockTransport(handler))
     backend.caption_image(Image.new("RGB", (8, 8)))
     assert captured["body"]["temperature"] == 0.0
     assert captured["body"]["messages"][1]["content"][0]["text"] == PROMPT_PRESETS["straightforward"]

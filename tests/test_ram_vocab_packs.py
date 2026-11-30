@@ -8,6 +8,7 @@ import os
 
 import httpx
 import pytest
+from argus_cortex.backends import BackendError
 
 from argus_lens.backends._ram.build import read_tag_input
 from argus_lens.backends._ram.describe import UPSTREAM_PROMPTS, DescriptionWriter, fit_descriptions, template
@@ -211,7 +212,7 @@ def test_describe_all_keeps_completed_tags_on_failure_and_resumes():
     client = httpx.Client(base_url="http://llm.test/v1", transport=httpx.MockTransport(handler))
     writer = DescriptionWriter(client=client, prompts=("what is {tag}",), samples_per_prompt=2)
     done: dict[str, list[str]] = {}
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(BackendError):
         writer.describe_all(["alpha", "beta", "gamma"], into=done)
     assert done == {"alpha": [template("alpha"), "desc", "desc"]}
 

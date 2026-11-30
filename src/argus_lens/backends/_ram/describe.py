@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
+from argus_cortex.backends import RemoteBackend, RemoteProvider
 
 from argus_lens.backends._ram.vocab import DESCRIPTIONS_PER_TAG
 
@@ -80,14 +81,15 @@ class DescriptionWriter:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
-        self._client = client
+        self._remote = RemoteBackend.from_provider(
+            RemoteProvider.OPENAI_COMPAT, base_url=self.base_url, api_key=self.api_key, timeout=self.timeout
+        )
+        self._remote._http = client  # cortex's injection point; None means "build on first use"
         self._owns_client = client is None  # never close (or replace) a caller's client
 
     def _http(self) -> httpx.Client:
-        if self._client is None:
-            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-            self._client = httpx.Client(base_url=self.base_url, headers=headers, timeout=self.timeout)
-        return self._client
+        """Return the HTTP client cortex's ``RemoteBackend`` sends through (created on first use)."""
+        return self._remote._client()
 
     def _sample(self, prompt: str) -> str:
         from argus_lens.backends.openai_compat import _extract_content
@@ -99,9 +101,7 @@ class DescriptionWriter:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
-        response = self._http().post("/chat/completions", json=payload)
-        response.raise_for_status()
-        return _extract_content(response.json()).strip()
+        return _extract_content(self._remote.post_json("/chat/completions", payload)).strip()
 
     def describe(self, tag: str) -> list[str]:
         """Return the tag's descriptions: the template plus prompts × samples (51 by default)."""
@@ -135,6 +135,5 @@ class DescriptionWriter:
 
     def close(self) -> None:
         """Close the HTTP client this writer created; a caller-supplied client is left to its owner."""
-        if self._client is not None and self._owns_client:
-            self._client.close()
-            self._client = None
+        if self._owns_client:
+            self._remote.unload()

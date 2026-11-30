@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import httpx
 import structlog
+from argus_cortex.backends import BackendError
 
 from argus_lens.assembly import tag_reconcile
 from argus_lens.assembly.coherence import check_caption, repair_caption
@@ -452,8 +453,10 @@ class Refiner:
             try:
                 out = self.rewriter.rewrite(request, image if self.send_image else None)
             except Exception as exc:  # noqa: BLE001 - any rewriter failure falls back to deterministic
-                error = f"{type(exc).__name__}: {exc}"
-                if isinstance(exc, (ConnectionError, httpx.ConnectError, httpx.ConnectTimeout)):
+                # Cortex's RemoteBackend wraps transport errors in BackendError; judge by the cause.
+                cause = exc.__cause__ if isinstance(exc, BackendError) and exc.__cause__ is not None else exc
+                error = f"{type(cause).__name__}: {exc}"
+                if isinstance(cause, (ConnectionError, httpx.ConnectError, httpx.ConnectTimeout)):
                     self._unavailable_until = time.monotonic() + self.unavailable_cooldown_s
                     logger.warning("refine.unavailable", error=error, cooldown_s=self.unavailable_cooldown_s)
                 else:

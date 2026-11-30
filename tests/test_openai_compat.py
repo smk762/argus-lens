@@ -26,7 +26,8 @@ def _mock_client(backend: OpenAICompatBackend, handler) -> dict:
         captured["body"] = json.loads(request.content)
         return handler(request)
 
-    backend._client = httpx.Client(
+    backend.load()
+    backend._remote._http = httpx.Client(  # cortex RemoteBackend's injection point
         base_url=backend._base_url,
         transport=httpx.MockTransport(_wrapped),
     )
@@ -138,11 +139,28 @@ def test_auth_header_from_env_key(monkeypatch):
 
 
 def test_http_error_propagates():
-    """Raises httpx.HTTPStatusError when the server responds with a 500."""
+    """A 500 raises cortex's BackendError, carrying the httpx error, after one request."""
+    from argus_cortex.backends import BackendError
+
+    calls = []
     b = OpenAICompatBackend(base_url="http://x/v1")
-    _mock_client(b, lambda _r: httpx.Response(500, json={"error": "boom"}))
-    with pytest.raises(httpx.HTTPStatusError):
+    _mock_client(b, lambda r: calls.append(r) or httpx.Response(500, json={"error": "boom"}))
+    with pytest.raises(BackendError) as raised:
         b.caption_image(_image())
+    assert isinstance(raised.value.__cause__, httpx.HTTPStatusError)
+    assert len(calls) == 1
+
+
+def test_calls_go_through_cortex_remote_backend():
+    """The backend's transport is cortex's RemoteBackend (#172); unload closes it."""
+    from argus_cortex.backends import RemoteBackend
+
+    b = OpenAICompatBackend(base_url="http://x/v1/", api_key="k")
+    b.load()
+    assert isinstance(b._remote, RemoteBackend)
+    assert b._remote.base_url == "http://x/v1"
+    b.unload()
+    assert b._remote is None
 
 
 def test_null_content_raises_clear_error():

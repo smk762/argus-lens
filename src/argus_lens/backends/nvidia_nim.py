@@ -6,6 +6,7 @@ import base64
 import io
 from typing import Any
 
+from argus_cortex.backends import RemoteBackend, RemoteProvider
 from PIL import Image
 
 from argus_lens.backends.base import CloudBackend
@@ -34,7 +35,7 @@ class NVIDIANIMBackend(CloudBackend):
         """Store credentials and endpoint; defer HTTP client creation to :meth:`load`."""
         super().__init__(api_key=api_key, model_id=model_id, system_prompt=system_prompt, **kwargs)
         self._base_url = base_url
-        self._client: Any = None
+        self._remote: RemoteBackend | None = None
 
     @property
     def model_id(self) -> str:
@@ -42,21 +43,14 @@ class NVIDIANIMBackend(CloudBackend):
         return self._model_id or "microsoft/kosmos-2"
 
     def load(self, device: str = "auto") -> None:
-        """Create an authenticated httpx client for the NVIDIA NIM endpoint."""
-        import httpx
-
-        self._client = httpx.Client(
-            base_url=self._base_url,
-            headers={
-                "Authorization": f"Bearer {self.resolve_api_key()}",
-                "Content-Type": "application/json",
-            },
-            timeout=120.0,
+        """Address the NVIDIA NIM endpoint through cortex's ``RemoteBackend``, with the API key."""
+        self._remote = RemoteBackend.from_provider(
+            RemoteProvider.NVIDIA_NIM, base_url=self._base_url, api_key=self.resolve_api_key(), timeout=120.0
         )
 
     def caption_image(self, image: Image.Image) -> str:
         """Send the image as a base64 data URI to NIM chat completions and return the reply."""
-        if self._client is None:
+        if self._remote is None:
             self.load()
 
         buf = io.BytesIO()
@@ -81,13 +75,11 @@ class NVIDIANIMBackend(CloudBackend):
             "max_tokens": 300,
         }
 
-        response = self._client.post("/chat/completions", json=payload)
-        response.raise_for_status()
-        data = response.json()
+        data = self._remote.post_json("/chat/completions", payload)
         return data["choices"][0]["message"]["content"].strip()
 
     def unload(self) -> None:
         """Close the HTTP client and drop the reference."""
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        if self._remote is not None:
+            self._remote.unload()
+            self._remote = None
