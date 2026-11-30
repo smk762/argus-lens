@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `argus.service: argus-lens`, `argus.health: /health`, `argus.port: "8080"`) and sets `ARGUS_PEER=lens`.
 
 ### Changed
+- **README rewritten as an overview** with a worked example (one CC0 photo, the models' output and the captions built from it). The reference sections moved, unchanged, to `docs/`: `install`, `usage`, `backends`, `reconciliation`, `refinement`, `evaluation`, `server`, `immich`, `gpu-sharing`, `replay` and `docker`. Links to the old README anchors (`#immich`, `#reconciliation-...`) now land on the overview.
 - **argus-cortex `>=0.16.1,<0.17`** (was `>=0.15,<0.16` on `dev`, `>=0.11,<0.12` in 0.15.0). Behaviour that changes
   with it:
   - **A suite-wide OCR or puppet URL now turns that reconcile check on.** With `LENS_OCR_URL` or `LENS_POSE_URL`

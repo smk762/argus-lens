@@ -1,6 +1,6 @@
 # CLAUDE.md — argus-lens
 
-Guidance for AI agents changing this repo. [README.md](README.md) is the source of truth for behaviour; read its "assembly pipeline" section before touching `assembly/`.
+Guidance for AI agents changing this repo. [README.md](README.md) and the reference pages in [docs/](docs/) are the source of truth for behaviour; read the README's "assembly pipeline" section before touching `assembly/`.
 
 ## What this is
 
