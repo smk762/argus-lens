@@ -329,6 +329,67 @@ So it suits a stand-alone collection, and plain SQL suits rows that belong to an
 - **Fix here:** the search function pins `extensions, public`, which also covers a plain Postgres where the
   extension is in `public`.
 
+## MCP: the local stack's server, read-only
+
+Used by the agent-query eval ([eval/agent_query](../eval/agent_query/README.md)).
+
+### 34. The local MCP endpoint is served by Studio, and nothing says so
+
+- **Tried:** `POST <API_URL>/mcp` on a stack started without Studio (`-x studio,postgres-meta`, as the exporter's
+  tests run it).
+- **Happened:** `503 {"message":"name resolution failed"}`. The gateway has the route but its upstream is the
+  Studio container. `supabase status` simply leaves `MCP_URL` out. With Studio and postgres-meta running, the
+  endpoint answers and `status` prints `MCP_URL`.
+- **Expected:** a message naming the missing service, or a line in `start --help` beside `-x studio`.
+- **Fix here:** `make supabase-start-mcp` starts the stack with both.
+
+### 35. The local MCP endpoint has no authentication and defaults to read-write as `postgres`
+
+- **Happened:** an `initialize`, `tools/list` and `tools/call execute_sql` with no key or token all succeed, and
+  SQL runs as `postgres`. Together with entry 23 (ports published on every interface) anyone who can reach the
+  API port can run SQL as the database owner without a password.
+- **Expected:** local development convenience, but it deserves a line in the CLI's output, as the stock database
+  password has.
+- **Upstream:** candidate, to report with entry 23.
+
+### 36. Read-only is the caller's choice, in the URL
+
+- **Tried:** `<MCP_URL>?read_only=true`, and `?read_only=true&features=database`.
+- **Happened:** it works on the local stack as the hosted docs describe. `apply_migration` disappears from the
+  tool list, and `execute_sql` runs as `supabase_read_only_user` in a read-only transaction: a `CREATE TABLE`
+  answers `cannot execute CREATE TABLE in a read-only transaction` and nothing is created. `features=database`
+  narrows the tools to `list_tables`, `list_extensions`, `list_migrations` and `execute_sql`.
+- **Note:** the same URL without the parameter is read-write, and a probe sent that way did create a table. The
+  eval's client adds the parameter itself on every request, so no caller can leave it off.
+
+### 37. In read-only mode pgvector's operators do not resolve
+
+- **Tried:** `SELECT a.embedding <=> b.embedding ...` through `execute_sql` with `read_only=true`.
+- **Happened:** `operator does not exist: extensions.vector <=> extensions.vector`. The same statement works
+  without `read_only`. The `postgres` role is configured with `search_path = "$user", public, extensions`;
+  `supabase_read_only_user` has no `search_path` setting, so it gets `"$user", public` and cannot see the
+  operators in `extensions`. `OPERATOR(extensions.<=>)` or `extensions.cosine_distance()` works.
+- **Expected:** the read-only role to see the same names as the role it stands in for. The error is misleading
+  too: it names exactly the types the operator is defined for.
+- **Cost in the eval:** the no-tools arm writes the documented `<=>` and has no second try; see the results.
+- **Upstream:** candidate (give `supabase_read_only_user` the same `search_path` as `postgres`). This also
+  corrects entry 33, which said the schema is on "the roles' search path": it is on `postgres`'s.
+
+### 38. `list_tables` looks only in `public` unless told otherwise
+
+- **Happened:** `list_tables` with no arguments returns `{"tables":[]}` for a database whose tables are all in
+  another schema. The tool's description does say so, and `schemas: []` lists every schema.
+- **Good:** `COMMENT ON` text for tables and columns comes back in the listing (table comments even in the
+  compact form), so documentation written into the database reaches an agent with no extra work.
+
+### 39. `execute_sql` wraps its rows in a notice
+
+- **Happened:** the result is a JSON string holding prose, then the rows as JSON between
+  `<untrusted-data-<uuid>>` tags, then more prose. The opening tag also appears once inside the first sentence,
+  so a parser has to take the tag that starts a line.
+- **Expected:** fine for a model, and a sensible defence. For a program, a `structuredContent` field with the
+  rows would save the parsing.
+
 ## Not Supabase
 
 ### 11. psycopg leaves a transaction open after a read

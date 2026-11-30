@@ -19,8 +19,8 @@ import httpx
 
 READ_ONLY_QUERY = "read_only=true&features=database"
 
-#: What Postgres or the server says when a statement tried to write.
-WRITE_REFUSED = re.compile(r"read-only transaction|permission denied|must be owner", re.IGNORECASE)
+#: What Postgres says when a statement tried to write on this connection.
+WRITE_REFUSED = re.compile(r"read-only transaction", re.IGNORECASE)
 
 # The notice names the tag once in a sentence before the block itself, so match the tag that starts a line.
 _DATA = re.compile(r"^<untrusted-data-([0-9a-f-]+)>\n(.*?)\n</untrusted-data-\1>", re.DOTALL | re.MULTILINE)

@@ -2,7 +2,7 @@
 DIST := dist
 UV := uv
 
-.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-start-mcp supabase-stop supabase-reset test-supabase
+.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-start-mcp eval-agent-load eval-agent-check supabase-stop supabase-reset test-supabase
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -90,3 +90,17 @@ test-supabase:  ## Run the dataset exporter tests against the running local stac
 		$(UV) run --no-sync pytest tests/test_dataset_export.py tests/test_supabase_export.py \
 			tests/test_supabase_storage.py tests/test_supabase_realtime.py \
 			tests/test_supabase_vectors.py -q -rs
+
+# The agent-query eval (eval/agent_query, #161). Needs the stack from `make supabase-start-mcp`.
+EVAL_AGENT := eval/agent_query
+# A directory holding the original photos, when there is one; otherwise they are downloaded.
+EVAL_AGENT_IMAGES ?=
+
+eval-agent-load: supabase-reset  ## Reset the local database and load the agent-query eval's fixture into it
+	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY)=')" && \
+		API_URL="$$API_URL" SECRET_KEY="$$SECRET_KEY" $(UV) run --no-sync python $(EVAL_AGENT)/load_fixture.py \
+			$(if $(EVAL_AGENT_IMAGES),--images $(EVAL_AGENT_IMAGES))
+
+eval-agent-check:  ## Check that every eval task's reference SQL reproduces its ground truth
+	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^MCP_URL=')" && \
+		MCP_URL="$$MCP_URL" $(UV) run --no-sync python $(EVAL_AGENT)/check_tasks.py
