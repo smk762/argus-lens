@@ -5,9 +5,6 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### Fixed
-- **The agent-query fixture loader can fetch every photo** (#161). 86 of the 200 fixture photos were downscaled by quarry before captioning, so their `sha256` matches no public URL and a load without local images stopped at the first one. `photos.json` now records `source_sha256`, the hash of the public original, and the loader checks a download against that.
-
 ## [Unreleased]
 
 ### Added
@@ -68,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `argus.service: argus-lens`, `argus.health: /health`, `argus.port: "8080"`) and sets `ARGUS_PEER=lens`.
 
 ### Changed
+- **Lens's backend base classes subclass cortex's** (#172). `CaptionBackend` is now an `argus_cortex.backends.Backend` and `LocalBackend` an `argus_cortex.backends.LocalBackend`, so the suite has one backend contract and one `LocalBackend` family. Behaviour is unchanged: the device is still resolved late and never to `mps`, and `kind` keeps lens's `local` / `cloud` values. A local backend gains the `device` attribute cortex's contract names, resolved on each read.
 - **README rewritten as an overview** with a worked example (one CC0 photo, the models' output and the captions built from it). The reference sections moved, unchanged, to `docs/`: `install`, `usage`, `backends`, `reconciliation`, `refinement`, `evaluation`, `server`, `immich`, `gpu-sharing`, `replay` and `docker`. Links to the old README anchors (`#immich`, `#reconciliation-...`) now land on the overview.
 - **argus-cortex `>=0.16.1,<0.17`** (was `>=0.15,<0.16` on `dev`, `>=0.11,<0.12` in 0.15.0). Behaviour that changes
   with it:
@@ -103,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks posture alone.
 
 ### Fixed
+- **The agent-query fixture loader can fetch every photo** (#161). 86 of the 200 fixture photos were downscaled by quarry before captioning, so their `sha256` matches no public URL and a load without local images stopped at the first one. `photos.json` now records `source_sha256`, the hash of the public original, and the loader checks a download against that.
 - **The Postgres dataset exporter lost writes made after a read.** `read_rows` left psycopg's implicit transaction
   open, so a later `write()` on the same connection was a savepoint that was never committed.
 - **Replay lookups count as in flight.** `unload()` (and `POST /admin/unload`) refuses, and `close()` waits, while a

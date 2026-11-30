@@ -8,14 +8,21 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
+from argus_cortex import backends as cortex_backends
 from PIL import Image
 
 from argus_lens.backends.output import BackendOutput, Tag
 from argus_lens.types import BackendKind
 
 
-class CaptionBackend(ABC):
+class CaptionBackend(cortex_backends.Backend, ABC):
     """Protocol that all captioning backends must implement.
+
+    A specialisation of cortex's :class:`argus_cortex.backends.Backend`, the
+    suite's common lifecycle contract (``load`` / ``unload`` /
+    ``is_available``), with the captioning calls added and the lifecycle
+    methods made abstract. ``kind`` stays lens's own
+    :class:`argus_lens.types.BackendKind`, whose ``cloud`` value clients read.
 
     Subclasses set class-level attributes (*name*, *kind*, *style*,
     *requires_gpu*) and implement the lifecycle methods.
@@ -94,8 +101,13 @@ class CaptionBackend(ABC):
         return None
 
 
-class LocalBackend(CaptionBackend):
+class LocalBackend(CaptionBackend, cortex_backends.LocalBackend):
     """Base class for backends that run inference locally (GPU/CPU).
+
+    The captioning form of cortex's :class:`argus_cortex.backends.LocalBackend`:
+    one class per repo, the lens one a subclass of the suite's. Lens overrides
+    every method, because it resolves the device late (cortex resolves it in
+    ``load``) and never picks ``mps``.
 
     Device placement follows the :class:`CaptionBackend` contract: the
     target device is supplied once via :meth:`load` and remembered on the
@@ -109,6 +121,21 @@ class LocalBackend(CaptionBackend):
 
     # Raw device intent ("auto" | "cpu" | "cuda" | "cuda:N"), set by load().
     _device: str = "auto"
+
+    @property
+    def device(self) -> str:
+        """The resolved device, as cortex's contract names it.
+
+        Resolved on each read from the intent :meth:`load` remembered, so
+        nothing probes for a GPU before a model is actually loaded.
+        """
+        return self.resolve_device()
+
+    @device.setter
+    def device(self, value: str | None) -> None:
+        """Take a device intent; ``None`` (cortex's ``__init__`` default) keeps the current one."""
+        if value is not None:
+            self._device = value
 
     def load(self, device: str = "auto") -> None:
         """Remember the target device for subsequent (lazy) model loads."""
