@@ -1,0 +1,77 @@
+# Docker
+
+For fresh hosts or isolated deployment with GPU passthrough. No pip install needed on the host.
+
+```bash
+# Build and run
+./build-docker.sh
+docker compose up
+```
+
+This builds a CUDA 12.4 base image, installs all extras into it, and runs `argus-lens serve` on port 8080. The image distrusts emSign ECC Root CA - G3 and the Comodo AAA cross-sign in the system trust store, and installs hash-pinned pip 26.2.2 before project dependencies. Rebuild without layer cache after pulling these Dockerfiles (`docker build --no-cache`, or `docker compose build --no-cache`).
+
+## Standalone image (GHCR)
+
+A self-contained image built from `Dockerfile.standalone` is published to GHCR on each release — no local build needed:
+
+```bash
+docker run -p 8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
+```
+
+Folder browsing and captioning are confined to the mounted `/data` (override with `LENS_SOURCE_PATH`).
+
+## Configuration
+
+Copy or create a `.env` file for the Docker deployment:
+
+| Variable | Default | Description |
+|---|---|---|
+| `ARGUS_BACKEND` | `hybrid` | Captioning backend (`hybrid`, `wd14`, `ram`, `florence2`, `openai`, `hybrid:ram+florence2`, etc.) |
+| `OPENAI_API_KEY` / `REPLICATE_API_TOKEN` / `HF_TOKEN` / `NVIDIA_API_KEY` | -- | API key for the matching cloud backend (each backend reads its own variable) |
+| `IMMICH_URL` / `IMMICH_API_KEY` | -- | Immich server URL + API key for the `/immich/*` endpoints (unset: those endpoints return 503) |
+| `ARGUS_PORT` | `8080` | Host port for the server |
+| `WD14_MODEL_DIR` | `~/.cache/wd14_tagger/` | WD14 ONNX model directory (auto-downloads on first use) |
+| `HF_HOME` | `~/.cache/huggingface` | HuggingFace model cache (auto-downloads on first use) |
+| `HF_TRUST_REMOTE_CODE` | `false` | Only needed for legacy `microsoft/Florence-2-*` weights. See [Security](backends.md#remote-code-trust_remote_code) |
+| `ARGUS_ALLOWED_BACKENDS` | -- | Comma-separated backends a caption request may pick with `backend` (the default is always allowed; unset: any registered backend) |
+| `ARGUS_IDLE_UNLOAD_S` | -- | Free the model's VRAM after this many idle seconds; it reloads on the next caption (unset: stay loaded). Leave unset with the broker |
+| `ARGUS_GPU_COORDINATOR` | `broker` with a broker URL, else `none` | `none`, `lease` or `broker`; see [GPU sharing](gpu-sharing.md) |
+| `ARGUS_GPU_BROKER_URL` / `ARGUS_GPU_BROKER_TOKEN` | -- | The argus-iris broker and its caller token; the URL alone selects `broker` |
+| `ARGUS_GPU_TENANT_MANIFEST` | `./gpu-tenant.yaml`, else `/app/gpu-tenant.yaml` | The tenant manifest the broker registers (`broker` only) |
+| `ARGUS_GPU_BROKER_FALLBACK` | `lease` | Coordinator used when the broker is unreachable (`lease` or `none`) |
+| `ARGUS_ADMIN_TOKEN` | -- | Bearer token for `POST /admin/unload` (`Authorization: Bearer <token>`, checked by `argus_cortex.auth`; a missing or wrong token is a `401`; unset: open) |
+| `ARGUS_MODEL_IDLE_SECONDS` | `300` | Idle seconds before the shared WD14/RAM++/BLIP-2 model cache evicts an unused model |
+| `LENS_CORS_ORIGINS` | -- | Comma-separated origins allowed CORS and cross-site writes (the image runs `--cors`, which trusts only `localhost:3000`) |
+| `LENS_TRUSTED_HOSTS` | -- | Comma-separated host names (no port) this server is reached by; a page served from this host may write only when it is an IP, `localhost`, or listed here |
+| `LENS_READ_ONLY` | -- | `1` refuses sidecar/XMP writes, Immich pulls and write-back with a 403 (advertised as `read_only` on `/health`) |
+| `LENS_URL_ALLOWED_HOSTS` | -- | Comma-separated `host` or `host:port` entries `POST /caption/url` may fetch even when they resolve to a private/LAN address, e.g. `immich.lan` or `immich.lan:2283` (a bare host allows any port; unset: only public addresses) |
+| `LENS_MAX_UPLOAD_MB` | `50` | Largest file a caption request may upload, per file (images on `/caption`, `/caption/batch`, `/caption/stream`; the manifest on `/caption/manifest[/stream]`); over it is a `413` |
+| `LENS_URL_FETCH` | `on` | `off` refuses every `POST /caption/url` fetch (clients upload bytes to `/caption` instead) |
+| `LENS_SOURCE_PATH` | `/data/images` | Host image folder mounted read-write at `/data/images` for the folder picker and `POST /caption/folder`; `.txt` sidecars are written next to the images |
+
+**Shared settings and sibling services.** Values that are the same for every Argus service on a host (`ARGUS_GPU_BROKER_URL`, `ARGUS_GPU_BROKER_TOKEN`, `CORTEX_*`, `HF_TOKEN`, `ARGUS_OCR_URL`, `ARGUS_PUPPET_URL`) can be written once in the suite settings file, `~/.config/argus/suite.env` (mode 600; `python -m argus_cortex.settings --init` creates it), instead of in each repo's `.env`. argus-cortex reads the environment first and the file second, so a value set for lens still wins, and `argus-lens serve` copies the file's values into its environment at startup for the variables only lens reads. Under Compose, add [`compose.suite.yaml`](../compose.suite.yaml) to mount the file read-only at `/etc/argus/suite.env` (`COMPOSE_FILE=docker-compose.yaml:compose.suite.yaml` in `.env`); it is a separate file because a host without a suite file could not start with the mount in place. Known limit ([argus-cortex#218](https://github.com/smk762/argus-cortex/issues/218)): the file is read only when it belongs to the user the process runs as, or to root. The lens image runs as root, so today the mounted file must be owned by root.
+
+Reconcile's two sibling services are found by [`argus_cortex.peers`](https://github.com/smk762/argus-cortex): lens's own variable first, then the suite-wide one.
+
+| Service | Lens's variable | Suite-wide |
+|---|---|---|
+| argus-retina OCR (`ocr`) | `LENS_OCR_URL` (or `--ocr-url`) | `ARGUS_OCR_URL` |
+| argus-puppet (`puppet`) | `LENS_POSE_URL` | `ARGUS_PUPPET_URL` |
+
+A blank value falls through to the next name, and `off` stops there: that service is not used by lens. A value that is not an absolute `http(s)` URL is refused with an error naming the variable, never read as "not configured". Lens itself is the peer `lens`: [`docker-compose.yaml`](../docker-compose.yaml) labels the container `argus.peer: lens`, `argus.service: argus-lens`, `argus.health: /health` and `argus.port: "8080"` for argus-iris's service directory.
+
+## GPU prerequisites
+
+```bash
+# Verify NVIDIA driver
+nvidia-smi
+
+# Install container toolkit (if not already)
+sudo apt install nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+```
+
+## Model caching
+
+The `docker-compose.yaml` bind-mounts `~/.cache/wd14_tagger`, `~/.cache/ram_plus` and `~/.cache/huggingface` from the host so models persist across container rebuilds. Models auto-download on first use if not already cached.
