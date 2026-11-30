@@ -28,13 +28,19 @@ from itertools import islice
 from typing import Any
 
 from argus_lens.exporters.dataset import (
+    CHANGE_TABLE,
     COLUMNS,
+    EMBEDDING_TABLE,
+    MATCH_FUNCTION,
     PRIMARY_KEYS,
     SCHEMA,
     SCHEMA_STATEMENTS,
     TABLES,
+    VECTOR_STATEMENTS,
     DatasetRows,
+    parse_vector,
     rows_to_results,
+    vector_literal,
 )
 from argus_lens.types import CaptionResult
 
@@ -97,9 +103,20 @@ def _function_sql() -> str:
 _ACCESS_STATEMENTS: tuple[str, ...] = (
     f"GRANT USAGE ON SCHEMA {SCHEMA} TO service_role",
     f"GRANT ALL ON ALL TABLES IN SCHEMA {SCHEMA} TO service_role",
-    *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in TABLES),
+    *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in (*TABLES, CHANGE_TABLE, EMBEDDING_TABLE)),
+    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) FROM PUBLIC",
+    f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) TO service_role",
     f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) TO service_role",
+    # Realtime only announces tables in its publication. ADD TABLE is not repeatable, hence the check.
+    f"""DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables
+                 WHERE pubname = 'supabase_realtime' AND schemaname = '{SCHEMA}' AND tablename = '{CHANGE_TABLE}') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE {SCHEMA}.{CHANGE_TABLE};
+  END IF;
+END
+$$""",
 )
 
 
@@ -118,6 +135,9 @@ def migration_sql() -> str:
     ]
     lines += [textwrap.dedent(statement).strip() + ";\n" for statement in SCHEMA_STATEMENTS]
     lines += [_function_sql() + ";\n"]
+    # On Supabase extensions live in their own schema, which is on the API roles' search path.
+    lines += ["CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;\n"]
+    lines += [textwrap.dedent(statement).strip() + ";\n" for statement in VECTOR_STATEMENTS]
     lines += [statement + ";" for statement in _ACCESS_STATEMENTS]
     return "\n".join(lines) + "\n"
 
@@ -154,12 +174,36 @@ def _write_query(client: Any, batch: Sequence[DatasetRows]) -> Any:
 
 def _page_query(client: Any, table: str, start: int, size: int) -> Any:
     """One page of *table*, ordered by its primary key so pages neither overlap nor skip."""
-    if table not in TABLES:
+    if table not in (*TABLES, EMBEDDING_TABLE):
         raise ValueError(f"Unknown table: {table!r}. Choose from: {', '.join(TABLES)}")
     query = client.schema(SCHEMA).table(table).select("*")
     for column in PRIMARY_KEYS[table]:
         query = query.order(column)
     return query.range(start, start + size - 1)
+
+
+def _embedding_query(client: Any, rows: Sequence[dict[str, Any]]) -> Any:
+    """The request that upserts embedding *rows*. One table, so one request is one transaction."""
+    key = ",".join(PRIMARY_KEYS[EMBEDDING_TABLE])
+    return client.schema(SCHEMA).table(EMBEDDING_TABLE).upsert(list(rows), on_conflict=key, returning="minimal")
+
+
+def _nearest_query(client: Any, query: Iterable[float], model: str, k: int) -> Any:
+    """The call of the search function for *query*."""
+    params = {"query_embedding": vector_literal(query), "match_model": model, "match_count": k}
+    return client.schema(SCHEMA).rpc(MATCH_FUNCTION, params)
+
+
+def _chunks(rows: Iterable[Any], size: int) -> Iterator[list[Any]]:
+    """*rows* in lists of up to *size*."""
+    rows = iter(rows)
+    while chunk := list(islice(rows, size)):
+        yield chunk
+
+
+def _parsed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Embedding rows with ``embedding`` as floats (the API returns pgvector's text form)."""
+    return [{**row, "embedding": parse_vector(row["embedding"])} for row in rows]
 
 
 def _delay(attempt: int, base_delay: float) -> float:
@@ -236,6 +280,22 @@ class SupabaseDatasetExporter:
             if len(page) < self._chunk:
                 return rows
 
+    def write_embeddings(self, rows: Iterable[dict[str, Any]]) -> int:
+        """Upsert embedding rows (from ``dataset.embedding_row``), ``chunk`` to a request; return how many."""
+        written = 0
+        for chunk in _chunks(rows, self._chunk):
+            self._send(lambda chunk=chunk: _embedding_query(self._client, chunk))
+            written += len(chunk)
+        return written
+
+    def read_embeddings(self) -> list[dict[str, Any]]:
+        """Every embedding row, ordered by key, with ``embedding`` as a list of floats."""
+        return _parsed(self.read_rows(EMBEDDING_TABLE))
+
+    def nearest(self, query: Iterable[float], model: str, k: int = 10) -> list[dict[str, Any]]:
+        """The *k* captions whose *model* embedding is closest to *query* (cosine distance), closest first."""
+        return self._send(lambda: _nearest_query(self._client, query, model, k)).data
+
     def read_results(self) -> Iterator[tuple[str, int, CaptionResult]]:
         """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
         yield from rows_to_results(self.read_rows("caption"), self.read_rows("caption_variant"))
@@ -295,6 +355,22 @@ class AsyncSupabaseDatasetExporter:
             rows.extend(response.data)
             if len(response.data) < self._chunk:
                 return rows
+
+    async def write_embeddings(self, rows: Iterable[dict[str, Any]]) -> int:
+        """Upsert embedding rows (from ``dataset.embedding_row``), ``chunk`` to a request; return how many."""
+        written = 0
+        for chunk in _chunks(rows, self._chunk):
+            await self._send(lambda chunk=chunk: _embedding_query(self._client, chunk))
+            written += len(chunk)
+        return written
+
+    async def read_embeddings(self) -> list[dict[str, Any]]:
+        """Every embedding row, ordered by key, with ``embedding`` as a list of floats."""
+        return _parsed(await self.read_rows(EMBEDDING_TABLE))
+
+    async def nearest(self, query: Iterable[float], model: str, k: int = 10) -> list[dict[str, Any]]:
+        """The *k* captions whose *model* embedding is closest to *query* (cosine distance), closest first."""
+        return (await self._send(lambda: _nearest_query(self._client, query, model, k))).data
 
     async def read_results(self) -> AsyncIterator[tuple[str, int, CaptionResult]]:
         """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
