@@ -119,7 +119,9 @@ search of the open issues first.
 - **Expected:** a reset to recreate the container where the running stack is, or to refuse.
 - **Fix here:** `make supabase-reset` passes the flag. A stop and start with the flag repaired it.
 - **Upstream:** known. [supabase/cli#4644](https://github.com/supabase/cli/issues/4644) describes it and was
-  closed for inactivity, not fixed. Candidate for a comment to reopen it.
+  closed for inactivity, not fixed.
+  [Reported again there](https://github.com/supabase/cli/issues/4644#issuecomment-7272162085) with a repro on
+  CLI 3.4.0.
 
 ## Python client: PostgREST
 
