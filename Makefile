@@ -2,7 +2,7 @@
 DIST := dist
 UV := uv
 
-.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-stop supabase-reset test-supabase
+.PHONY: help install dev lint fmt test build clean smoke check docs-cli supabase-start supabase-start-mcp supabase-stop supabase-reset test-supabase
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -53,7 +53,9 @@ check: lint test build  ## Full local CI: lint + test + build
 
 # The local Supabase stack for the dataset exporter's tests (#161). Local only; needs Docker and Node.
 SUPABASE := npx -y supabase@3.4.0
-SUPABASE_SKIP := imgproxy,postgres-meta,supavisor,vector,logflare
+SUPABASE_SKIP := imgproxy,postgres-meta,studio,supavisor,vector,logflare
+# The agent-query eval (eval/agent_query) also needs Studio and postgres-meta: Studio serves the MCP endpoint.
+SUPABASE_SKIP_MCP := imgproxy,supavisor,vector,logflare
 # argus-lightbox's committed synthetic fixture, when the sibling repo is checked out (else that test skips).
 LIGHTBOX_DATA ?= ../argus-lightbox/web/public/data
 
@@ -68,6 +70,9 @@ SUPABASE_NETWORK_FLAG := $(if $(SUPABASE_NETWORK),--network-id $(SUPABASE_NETWOR
 
 supabase-start:  ## Start the local Supabase stack (applies supabase/migrations)
 	$(SUPABASE) start -x $(SUPABASE_SKIP) $(SUPABASE_NETWORK_FLAG)
+
+supabase-start-mcp:  ## Start the local stack with Studio, which serves its MCP endpoint (for eval/agent_query)
+	$(SUPABASE) start -x $(SUPABASE_SKIP_MCP) $(SUPABASE_NETWORK_FLAG)
 
 # `db reset` recreates the database container, and without --network-id it goes back on the CLI's own network:
 # published on every interface again, and unreachable by the other services. Always reset through this target.
