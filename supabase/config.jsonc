@@ -7,7 +7,8 @@
     // `lens` is the dataset exporter's schema (argus_lens.exporters.dataset); PostgREST only serves listed schemas.
     "schemas": ["public", "graphql_public", "lens"]
   },
-  "studio": { "enabled": false },
+  // Studio stays enabled here because it serves the stack's MCP endpoint (/mcp), which the agent-query eval
+  // uses. `make supabase-start` skips it; `make supabase-start-mcp` starts it.
   "local_smtp": { "enabled": false },
   "analytics": { "enabled": false },
   "edge_runtime": { "enabled": false }

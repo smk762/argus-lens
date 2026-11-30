@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Caption embeddings in pgvector** (#161). Both dataset exporters gain `write_embeddings`, `read_embeddings` and
   `nearest` (exact cosine search through `lens.match_captions`), on a `lens.caption_embedding` table keyed by
   caption and model. lens stores vectors it is handed; it does not compute them.
+- **Agent-query eval** (#161, second part), in [eval/agent_query](eval/agent_query/README.md). One model answers 40
+  questions about a captioned dataset in three arms: SQL written from the schema alone, the local Supabase stack's
+  read-only MCP server, and the same server with docs written for agents (`COMMENT ON` plus a skill file). The
+  fixture is 200 CC0 photos and 240 lens captions. Each task's reference SQL is checked against a ground truth
+  computed from the fixture files before any model runs. The harness prints a price first, enforces a hard spending
+  cap, can resume, and reports success per arm against the run-to-run noise floor with a failure taxonomy. It works
+  with Claude, Gemini, or a local Ollama model. `make supabase-start-mcp`, `make eval-agent-load` and
+  `make eval-agent-check` set it up. Results for four models and the method are in the
+  [write-up](docs/supabase-writeup.md), with part 1 (the exporter) first.
 - **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
   the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
   coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows

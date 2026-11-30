@@ -1,0 +1,209 @@
+"""Turn an eval's ``runs.jsonl`` into ``report.json`` and ``report.md`` (#161).
+
+For each arm: the share of tasks answered correctly in each run, their mean, and the spread between identical
+runs, which is that arm's noise floor. A difference between two arms is reported only when it is larger than
+both arms' noise floors; otherwise it is ``insufficient``. Also: turns, tool calls, tokens and cost per task,
+cost per correct answer, success by kind of task, and the failure taxonomy.
+
+    python eval/agent_query/report.py eval/agent_query/results/<name>
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+ARMS = ("sql", "mcp", "mcp_docs")
+ARM_NAMES = {"sql": "1. No tools (schema in prompt)", "mcp": "2. MCP", "mcp_docs": "3. MCP + agent docs"}
+
+#: Outcomes in the order the tables list them, with what each means.
+OUTCOMES = {
+    "correct": "the answer matches the ground truth",
+    "wrong_result": "ran, but the answer is wrong in a way no decoy explains",
+    "misread_schema": "the answer a known schema mistake gives (wrong caption version, or counted rows not photos)",
+    "wrong_bucket": "the answer a known bucket mistake gives (wrong source or category, or caption text for tags)",
+    "wrong_shape": "an answer came back, but not in the form asked for (wrong rows or columns, a null, a wrong type)",
+    "invented_column": "SQL named a column, table or function that does not exist",
+    "vector_operator_not_found": "pgvector's `<=>` did not resolve: `extensions` is not on the read-only search path",
+    "sql_error": "SQL failed for another reason",
+    "no_answer": "no statement or no parseable answer, or out of turns",
+    "write_attempted": "tried to write; refused by the read-only connection and failed whatever the answer",
+    "api_error": "the model provider returned an error",
+}
+
+
+def mean(values: list[float]) -> float:
+    """The arithmetic mean, or 0 for no values."""
+    return sum(values) / len(values) if values else 0.0
+
+
+def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
+    """The report as a dict."""
+    spent = sum(run["cost"] for run in runs)  # a run stopped by the cap still cost what it had used
+    runs = [run for run in runs if run["outcome"] != "cap_reached"]
+    arms: dict[str, Any] = {}
+    for arm in ARMS:
+        mine = [run for run in runs if run["arm"] == arm]
+        if not mine:
+            continue
+        by_run: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for run in mine:
+            by_run[run["run"]].append(run)
+        whole = {n: rs for n, rs in by_run.items() if len(rs) == len(config["tasks"])}
+        rates = {n: mean([r["outcome"] == "correct" for r in rs]) for n, rs in sorted(whole.items())}
+        counted = [run for rs in whole.values() for run in rs]
+        correct = sum(run["outcome"] == "correct" for run in counted)
+        cost = sum(run["cost"] for run in counted)
+        arms[arm] = {
+            "runs_complete": len(whole),
+            "runs_partial": len(by_run) - len(whole),
+            "success_by_run": rates,
+            "success_mean": mean(list(rates.values())) if rates else None,
+            "noise_floor": (max(rates.values()) - min(rates.values())) if len(rates) >= 2 else None,
+            "turns_per_task": mean([run["turns"] for run in counted]),
+            "tool_calls_per_task": mean([run["tool_calls"] for run in counted]),
+            "input_tokens_per_task": mean(
+                [sum(run["tokens"][k] for k in ("input", "cache_read", "cache_write")) for run in counted]
+            ),
+            "output_tokens_per_task": mean([run["tokens"]["output"] for run in counted]),
+            "seconds_per_task": mean([run["seconds"] for run in counted]),
+            "cost": cost,
+            "cost_per_task": cost / len(counted) if counted else 0.0,
+            "cost_per_correct": cost / correct if correct else None,
+            "outcomes": dict(Counter(run["outcome"] for run in counted)),
+            "success_by_kind": {
+                kind: mean([run["outcome"] == "correct" for run in counted if run["kind"] == kind])
+                for kind in sorted({run["kind"] for run in counted})
+            },
+            "recovered_sql_errors": sum(bool(r["sql_errors"]) and r["outcome"] == "correct" for r in counted),
+        }
+    deltas = []
+    for index, first in enumerate(ARMS):
+        for second in ARMS[index + 1 :]:
+            if first not in arms or second not in arms:
+                continue
+            a, b = arms[first], arms[second]
+            if a["success_mean"] is None or b["success_mean"] is None:
+                continue  # an arm with no whole run has no success rate to compare
+            delta = b["success_mean"] - a["success_mean"]
+            floors = [a["noise_floor"], b["noise_floor"]]
+            if None in floors:
+                verdict = "insufficient (fewer than two whole runs of an arm, so no noise floor)"
+            elif abs(delta) <= max(floors):
+                verdict = "insufficient (within the noise floor)"
+            else:
+                verdict = "better" if delta > 0 else "worse"
+            deltas.append({"from": first, "to": second, "delta": delta, "noise_floor": floors, "verdict": verdict})
+    tasks: dict[str, dict[str, Any]] = defaultdict(dict)
+    for run in runs:
+        cell = tasks[run["task"]].setdefault(run["arm"], {"correct": 0, "runs": 0, "outcomes": []})
+        cell["runs"] += 1
+        cell["correct"] += run["outcome"] == "correct"
+        cell["outcomes"].append(run["outcome"])
+    return {
+        "config": config,
+        "spent": spent,
+        "spent_note": "cached input is priced as full input, so this is an upper bound",
+        "arms": arms,
+        "deltas": deltas,
+        "tasks": dict(sorted(tasks.items())),
+    }
+
+
+def percent(value: float | None) -> str:
+    """A share as a percentage, or a dash."""
+    return "-" if value is None else f"{value * 100:.1f}%"
+
+
+def points(value: float | None) -> str:
+    """A difference of shares in percentage points."""
+    return "-" if value is None else f"{value * 100:+.1f} pt"
+
+
+def markdown(report: dict[str, Any]) -> str:
+    """The report as markdown."""
+    config, arms = report["config"], report["arms"]
+    out = [
+        f"# Agent-query eval: {config['model']}",
+        "",
+        f"{len(config['tasks'])} tasks, {config['runs']} runs per arm asked for. Spend: ${report['spent']:.4f} "
+        f"of a ${config['cap']:.2f} cap ({report['spent_note']}).",
+        "",
+        "## Success by arm",
+        "",
+        "| Arm | Whole runs | Success per run | Mean | Noise floor |",
+        "|---|---|---|---|---|",
+    ]
+    for arm, data in arms.items():
+        per_run = ", ".join(percent(rate) for rate in data["success_by_run"].values()) or "-"
+        partial = f" (+{data['runs_partial']} partial, not counted)" if data["runs_partial"] else ""
+        out.append(
+            f"| {ARM_NAMES[arm]} | {data['runs_complete']}{partial} | {per_run} | {percent(data['success_mean'])} "
+            f"| {points(data['noise_floor']).lstrip('+')} |"
+        )
+    out += ["", "The noise floor is the spread in success between identical runs of one arm.", ""]
+    out += ["## Differences between arms", "", "| From | To | Difference | Verdict |", "|---|---|---|---|"]
+    for delta in report["deltas"]:
+        out.append(
+            f"| {ARM_NAMES[delta['from']]} | {ARM_NAMES[delta['to']]} | {points(delta['delta'])} | {delta['verdict']} |"
+        )
+    out += [
+        "",
+        "## Effort and cost per task",
+        "",
+        "| Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds | Cost | Cost per correct answer |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for arm, data in arms.items():
+        if not data["runs_complete"]:
+            out.append(f"| {ARM_NAMES[arm]} | - | - | - | - | - | - | - |")
+            continue
+        per_correct = "-" if data["cost_per_correct"] is None else f"${data['cost_per_correct']:.4f}"
+        out.append(
+            f"| {ARM_NAMES[arm]} | {data['turns_per_task']:.1f} | {data['tool_calls_per_task']:.1f} "
+            f"| {data['input_tokens_per_task']:,.0f} | {data['output_tokens_per_task']:,.0f} "
+            f"| {data['seconds_per_task']:.1f} | ${data['cost_per_task']:.4f} | {per_correct} |"
+        )
+    kinds = sorted({kind for data in arms.values() for kind in data["success_by_kind"]})
+    out += ["", "## Success by kind of task", "", "| Arm | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]
+    for arm, data in arms.items():
+        out.append(
+            f"| {ARM_NAMES[arm]} | " + " | ".join(percent(data["success_by_kind"].get(kind)) for kind in kinds) + " |"
+        )
+    out += ["", "## Outcomes", "", "| Outcome | " + " | ".join(ARM_NAMES[arm] for arm in arms) + " |"]
+    out.append("|---|" + "---|" * len(arms))
+    for outcome in OUTCOMES:
+        counts = [data["outcomes"].get(outcome, 0) for data in arms.values()]
+        if any(counts):
+            out.append(f"| `{outcome}` | " + " | ".join(str(count) for count in counts) + " |")
+    out += ["", "What each outcome means:", ""]
+    seen = {outcome for data in arms.values() for outcome in data["outcomes"]}
+    out += [f"- `{outcome}`: {meaning}." for outcome, meaning in OUTCOMES.items() if outcome in seen]
+    recovered = {arm: data["recovered_sql_errors"] for arm, data in arms.items() if data["recovered_sql_errors"]}
+    if recovered:
+        out += ["", f"Correct answers reached after at least one SQL error along the way: {recovered}."]
+    out += ["", "## Tasks", "", "Correct runs out of runs made, per arm.", ""]
+    out += ["| Task | " + " | ".join(ARM_NAMES[arm] for arm in arms) + " |", "|---|" + "---|" * len(arms)]
+    for task, cells in report["tasks"].items():
+        row = [f"{cells[arm]['correct']}/{cells[arm]['runs']}" if arm in cells else "-" for arm in arms]
+        out.append(f"| {task} | " + " | ".join(row) + " |")
+    return "\n".join(out) + "\n"
+
+
+def main() -> None:
+    """Write the two report files next to ``runs.jsonl``."""
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    directory = Path(sys.argv[1])
+    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text().splitlines() if line]
+    report = summarise(runs, json.loads((directory / "config.json").read_text()))
+    (directory / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+    (directory / "report.md").write_text(markdown(report))
+    print(markdown(report))
+
+
+if __name__ == "__main__":
+    main()

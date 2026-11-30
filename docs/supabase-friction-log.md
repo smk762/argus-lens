@@ -92,6 +92,23 @@ search of the open issues first.
 - **Expected:** the lock file is a reasonable thing to commit, but an edit to a tracked file should be
   announced. The default stack writes only under `supabase/.temp`.
 
+### 23. The stack's ports are published on every interface, with no setting to change it
+
+- **Happened:** `supabase start` publishes the API and the database on `0.0.0.0` (`0.0.0.0:54322->5432/tcp`).
+  The database has the stock `postgres` login. Docker's published ports bypass `ufw`, so a host firewall that
+  denies incoming traffic does not cover them: the stack is reachable from every network the host is on.
+- **Tried:** looked for a bind address in `supabase start --help` and the config reference; there is none.
+  `SUPABASE_SERVICES_HOSTNAME` changes only the host name in the URLs the CLI reports.
+- **Expected:** a local development stack to listen on `127.0.0.1` unless told otherwise, or a config key for
+  the address.
+- **Fix here:** a Docker network whose published ports bind to one address
+  (`-o com.docker.network.bridge.host_binding_ipv4=<address>`), passed with `--network-id`, and
+  `SUPABASE_SERVICES_HOSTNAME` set to the same address so the CLI's own URLs still work. `make supabase-start`
+  takes it as `SUPABASE_NETWORK`. Checked: the other addresses then refuse the connection and the tests pass.
+- **Upstream:** known. [supabase/cli#1397](https://github.com/supabase/cli/issues/1397) was closed in 2024 with
+  the custom-network workaround used here; later comments there say it does not work on Docker Desktop. To be
+  raised again with entry 35.
+
 ### 24. `db reset` does not keep the stack's network
 
 - **Tried:** `supabase db reset` on a stack that was started with `--network-id` (entry 23).
@@ -101,7 +118,10 @@ search of the open issues first.
   printed only `WARNING: PostgREST may not serve the reset schema yet`.
 - **Expected:** a reset to recreate the container where the running stack is, or to refuse.
 - **Fix here:** `make supabase-reset` passes the flag. A stop and start with the flag repaired it.
-- **Upstream:** candidate.
+- **Upstream:** known. [supabase/cli#4644](https://github.com/supabase/cli/issues/4644) describes it and was
+  closed for inactivity, not fixed.
+  [Reported again there](https://github.com/supabase/cli/issues/4644#issuecomment-7272162085) with a repro on
+  CLI 3.4.0.
 
 ## Python client: PostgREST
 
@@ -192,7 +212,9 @@ search of the open issues first.
   hint says `str`, so a type checker would catch it; at run time nothing does.
 - **Fix here:** not needed. The store never upserts: an object's key is the hash of its bytes, so a repeat upload
   is answered `409 Duplicate` and treated as success.
-- **Upstream:** candidate (accept a bool, or validate).
+- **Upstream:** already fixed on `main`, not yet released
+  ([supabase/supabase-py#1996](https://github.com/supabase/supabase-py/issues/1996)): `upsert` is a checked bool
+  there.
 
 ### 18. An upload without a content type is stored as `text/plain`
 
@@ -202,7 +224,8 @@ search of the open issues first.
   type list the upload succeeds and the image is served as text.
 - **Expected:** `application/octet-stream` as the default, or a required argument.
 - **Fix here:** `put` takes the content type and checks it against the bucket's list before sending.
-- **Upstream:** candidate (docs at least).
+- **Upstream:** not reported. The default is deliberate: the storage README on `main` states it, the
+  JavaScript client does the same, and supabase/storage-py#144 (2023) was closed as a docs fix.
 
 ### 19. `StorageApiError`: `code` is a name, `status` is the HTTP code, and both vary in type
 
@@ -220,7 +243,8 @@ search of the open issues first.
   builds a string and makes no request. Passed to `httpx.get` unawaited it fails with `Invalid type for url`.
   `storage.from_()` is a plain call in both. Every other storage method tried behaved the same in both.
 - **Expected:** methods that do no I/O to be plain in both, as the PostgREST builders are (entry 9).
-- **Upstream:** candidate.
+- **Upstream:** already fixed on `main`, not yet released: `get_public_url` is a plain method for both clients
+  there.
 
 ### 21. `empty_bucket` says "may take up to an hour"
 
@@ -249,7 +273,8 @@ search of the open issues first.
 - **Expected:** `SUBSCRIBED` to mean changes will be delivered from now on, or the docs to say that the
   `system` message is the real signal. `on_system` exists but the Postgres changes guide does not mention it.
 - **Fix here:** the subscriber never relies on the socket for completeness (entry 26).
-- **Upstream:** candidate.
+- **Upstream:** being addressed. `main` (not yet released) has a `replication_ready` channel option that asks
+  the server for a `system` message once changes can flow. Not reported.
 
 ### 26. Nothing is replayed after a reconnect
 
@@ -294,7 +319,8 @@ search of the open issues first.
   `sqlalchemy==2.*`, which now resolves to 2.1.9, where a bare `postgresql://` URL selects the psycopg 3 driver.
 - **Expected:** the quickstart to run after a plain install.
 - **Workaround:** write the URL as `postgresql+psycopg2://...`. Everything below was run that way.
-- **Upstream:** candidate (`supabase/vecs`: pin the driver in the URL it builds, or cap SQLAlchemy below 2.1).
+- **Upstream:** fix proposed in [supabase/vecs#123](https://github.com/supabase/vecs/pull/123), which names the
+  driver for a URL that names none.
 
 ### 31. What `vecs` is, next to this dataset
 
@@ -321,13 +347,79 @@ So it suits a stand-alone collection, and plain SQL suits rows that belong to an
 ### 33. The extension's schema decides how SQL must be written
 
 - **Happened:** on Supabase the convention is `CREATE EXTENSION vector WITH SCHEMA extensions`, and that schema
-  is on the roles' search path, so `vector` and `<=>` resolve in a migration. Inside a function with an empty
+  is on the `postgres` role's search path (though not the MCP read-only role's: entry 37), so `vector` and `<=>`
+  resolve in a migration. Inside a function with an empty
   `search_path` (the hardening the linter asks for) they do not: the function needs
   `SET search_path = extensions, public`, or `OPERATOR(extensions.<=>)` on every use.
 - **Expected:** this follows from Postgres, but the pgvector guide's examples use bare names and do not show a
   function with a pinned search path.
 - **Fix here:** the search function pins `extensions, public`, which also covers a plain Postgres where the
   extension is in `public`.
+
+## MCP: the local stack's server, read-only
+
+Used by the agent-query eval ([eval/agent_query](../eval/agent_query/README.md)).
+
+### 34. The local MCP endpoint is served by Studio, and nothing says so
+
+- **Tried:** `POST <API_URL>/mcp` on a stack started without Studio (`-x studio,postgres-meta`, as the exporter's
+  tests run it).
+- **Happened:** `503 {"message":"name resolution failed"}`. The gateway has the route but its upstream is the
+  Studio container. `supabase status` simply leaves `MCP_URL` out. With Studio and postgres-meta running, the
+  endpoint answers and `status` prints `MCP_URL`.
+- **Expected:** a message naming the missing service, or a line in `start --help` beside `-x studio`.
+- **Fix here:** `make supabase-start-mcp` starts the stack with both.
+
+### 35. The local MCP endpoint has no authentication and defaults to read-write as `postgres`
+
+- **Happened:** an `initialize`, `tools/list` and `tools/call execute_sql` with no key or token all succeed, and
+  SQL runs as `postgres`. Together with entry 23 (ports published on every interface) anyone who can reach the
+  API port can run SQL as the database owner without a password.
+- **Expected:** local development convenience, but it deserves a line in the CLI's output, as the stock database
+  password has.
+- **Good:** a browser cannot use it cross-site. A request with a foreign `Origin` is answered
+  `403 Cross-origin request blocked`.
+- **Upstream:** candidate, to report with entry 23.
+
+### 36. Read-only is the caller's choice, in the URL
+
+- **Tried:** `<MCP_URL>?read_only=true`, and `?read_only=true&features=database`.
+- **Happened:** it works on the local stack as the hosted docs describe. `apply_migration` disappears from the
+  tool list, and `execute_sql` runs as `supabase_read_only_user` in a read-only transaction: a `CREATE TABLE`
+  answers `cannot execute CREATE TABLE in a read-only transaction` and nothing is created. `features=database`
+  narrows the tools to `list_tables`, `list_extensions`, `list_migrations` and `execute_sql`.
+- **Note:** the same URL without the parameter is read-write, and a probe sent that way did create a table. The
+  eval's client adds the parameter itself on every request, so no caller can leave it off.
+
+### 37. In read-only mode pgvector's operators do not resolve
+
+- **Tried:** `SELECT a.embedding <=> b.embedding ...` through `execute_sql` with `read_only=true`.
+- **Happened:** `operator does not exist: extensions.vector <=> extensions.vector`. The same statement works
+  without `read_only`. The `postgres` role is configured with `search_path = "$user", public, extensions`;
+  `supabase_read_only_user` has no `search_path` setting, so it gets `"$user", public` and cannot see the
+  operators in `extensions`. `OPERATOR(extensions.<=>)` or `extensions.cosine_distance()` works.
+- **Expected:** the read-only role to see the same names as the role it stands in for. The error is misleading
+  too: it names exactly the types the operator is defined for.
+- **Cost in the eval:** the no-tools arm writes the documented `<=>` and has no second try, so it failed every
+  similarity question on the cloud models. With tools, the models hit the error and then qualified the operator.
+  See the [write-up](supabase-writeup.md).
+- **Upstream:** fix proposed in [supabase/postgres#2741](https://github.com/supabase/postgres/pull/2741), which
+  gives `supabase_read_only_user` the same `search_path` as `postgres`.
+
+### 38. `list_tables` looks only in `public` unless told otherwise
+
+- **Happened:** `list_tables` with no arguments returns `{"tables":[]}` for a database whose tables are all in
+  another schema. The tool's description does say so, and `schemas: []` lists every schema.
+- **Good:** `COMMENT ON` text for tables and columns comes back in the listing (table comments even in the
+  compact form), so documentation written into the database reaches an agent with no extra work.
+
+### 39. `execute_sql` wraps its rows in a notice
+
+- **Happened:** the result is a JSON string holding prose, then the rows as JSON between
+  `<untrusted-data-<uuid>>` tags, then more prose. The opening tag also appears once inside the first sentence,
+  so a parser has to take the tag that starts a line.
+- **Expected:** fine for a model, and a sensible defence. For a program, a `structuredContent` field with the
+  rows would save the parsing.
 
 ## Not Supabase
 

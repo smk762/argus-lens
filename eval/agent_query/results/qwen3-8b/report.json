@@ -1,0 +1,1365 @@
+{
+ "arms": {
+  "mcp": {
+   "cost": 0.0,
+   "cost_per_correct": 0.0,
+   "cost_per_task": 0.0,
+   "input_tokens_per_task": 13361.3,
+   "noise_floor": 0.09999999999999998,
+   "outcomes": {
+    "correct": 46,
+    "misread_schema": 7,
+    "no_answer": 8,
+    "wrong_bucket": 1,
+    "wrong_result": 54,
+    "wrong_shape": 4
+   },
+   "output_tokens_per_task": 2700.35,
+   "recovered_sql_errors": 12,
+   "runs_complete": 3,
+   "runs_partial": 0,
+   "seconds_per_task": 23.636166666666668,
+   "success_by_kind": {
+    "aggregate": 0.5294117647058824,
+    "facet": 0.4444444444444444,
+    "similarity": 0.0,
+    "text": 0.2916666666666667
+   },
+   "success_by_run": {
+    "1": 0.325,
+    "2": 0.425,
+    "3": 0.4
+   },
+   "success_mean": 0.3833333333333333,
+   "tool_calls_per_task": 3.308333333333333,
+   "turns_per_task": 4.308333333333334
+  },
+  "mcp_docs": {
+   "cost": 0.0,
+   "cost_per_correct": 0.0,
+   "cost_per_task": 0.0,
+   "input_tokens_per_task": 8160.366666666667,
+   "noise_floor": 0.09999999999999998,
+   "outcomes": {
+    "correct": 82,
+    "misread_schema": 3,
+    "no_answer": 5,
+    "wrong_bucket": 1,
+    "wrong_result": 24,
+    "wrong_shape": 5
+   },
+   "output_tokens_per_task": 2150.8416666666667,
+   "recovered_sql_errors": 11,
+   "runs_complete": 3,
+   "runs_partial": 0,
+   "seconds_per_task": 18.654,
+   "success_by_kind": {
+    "aggregate": 0.6666666666666666,
+    "facet": 0.8518518518518519,
+    "similarity": 0.4444444444444444,
+    "text": 0.7083333333333334
+   },
+   "success_by_run": {
+    "1": 0.725,
+    "2": 0.625,
+    "3": 0.7
+   },
+   "success_mean": 0.6833333333333332,
+   "tool_calls_per_task": 1.4333333333333333,
+   "turns_per_task": 2.433333333333333
+  },
+  "sql": {
+   "cost": 0.0,
+   "cost_per_correct": 0.0,
+   "cost_per_task": 0.0,
+   "input_tokens_per_task": 1017.1,
+   "noise_floor": 0.09999999999999998,
+   "outcomes": {
+    "correct": 68,
+    "invented_column": 6,
+    "sql_error": 10,
+    "vector_operator_not_found": 8,
+    "wrong_result": 21,
+    "wrong_shape": 7
+   },
+   "output_tokens_per_task": 1837.4166666666667,
+   "recovered_sql_errors": 0,
+   "runs_complete": 3,
+   "runs_partial": 0,
+   "seconds_per_task": 14.87275,
+   "success_by_kind": {
+    "aggregate": 0.6470588235294118,
+    "facet": 0.5925925925925926,
+    "similarity": 0.0,
+    "text": 0.7916666666666666
+   },
+   "success_by_run": {
+    "1": 0.525,
+    "2": 0.625,
+    "3": 0.55
+   },
+   "success_mean": 0.5666666666666668,
+   "tool_calls_per_task": 0.0,
+   "turns_per_task": 1.0
+  }
+ },
+ "config": {
+  "arms": [
+   "sql",
+   "mcp",
+   "mcp_docs"
+  ],
+  "cap": 1.0,
+  "context": 32768,
+  "max_result_chars": 10000,
+  "max_turns": 15,
+  "model": "qwen3:8b",
+  "price": {
+   "cache_read": 1.0,
+   "cache_write": 1.25,
+   "input": 0.0,
+   "output": 0.0,
+   "source": "local"
+  },
+  "provider": "ollama",
+  "runs": 3,
+  "tasks": [
+   "c01",
+   "c02",
+   "c03",
+   "c05",
+   "c06",
+   "c07",
+   "c08",
+   "c09",
+   "c10",
+   "c11",
+   "c12",
+   "c13",
+   "c14",
+   "c16",
+   "c17",
+   "c18",
+   "c19",
+   "f01",
+   "f02",
+   "f03",
+   "f04",
+   "f05",
+   "f06",
+   "f07",
+   "f08",
+   "f09",
+   "t01",
+   "t02",
+   "t03",
+   "t04",
+   "t05",
+   "t06",
+   "t07",
+   "t09",
+   "s01",
+   "s02",
+   "s03",
+   "s04",
+   "s05",
+   "s06"
+  ]
+ },
+ "deltas": [
+  {
+   "delta": -0.18333333333333346,
+   "from": "sql",
+   "noise_floor": [
+    0.09999999999999998,
+    0.09999999999999998
+   ],
+   "to": "mcp",
+   "verdict": "worse"
+  },
+  {
+   "delta": 0.11666666666666647,
+   "from": "sql",
+   "noise_floor": [
+    0.09999999999999998,
+    0.09999999999999998
+   ],
+   "to": "mcp_docs",
+   "verdict": "better"
+  },
+  {
+   "delta": 0.29999999999999993,
+   "from": "mcp",
+   "noise_floor": [
+    0.09999999999999998,
+    0.09999999999999998
+   ],
+   "to": "mcp_docs",
+   "verdict": "better"
+  }
+ ],
+ "spent": 0.0,
+ "spent_note": "cached input is priced as full input, so this is an upper bound",
+ "tasks": {
+  "c01": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c02": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c03": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c05": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "no_answer",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "c06": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c07": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c08": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "misread_schema"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_shape"
+    ],
+    "runs": 3
+   }
+  },
+  "c09": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_shape",
+     "wrong_shape",
+     "wrong_shape"
+    ],
+    "runs": 3
+   }
+  },
+  "c10": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c11": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "no_answer",
+     "correct",
+     "no_answer"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct",
+     "no_answer",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c12": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_shape",
+     "wrong_shape",
+     "wrong_shape"
+    ],
+    "runs": 3
+   }
+  },
+  "c13": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct",
+     "misread_schema",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "misread_schema",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c14": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "correct",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "c16": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c17": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c18": {
+   "mcp": {
+    "correct": 2,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "c19": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "correct",
+     "no_answer"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "f01": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 2,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "f02": {
+   "mcp": {
+    "correct": 2,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "f03": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "no_answer",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "f04": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "f05": {
+   "mcp": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "correct",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "f06": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "correct",
+     "invented_column"
+    ],
+    "runs": 3
+   }
+  },
+  "f07": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "no_answer",
+     "no_answer",
+     "no_answer"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 0,
+    "outcomes": [
+     "no_answer",
+     "no_answer",
+     "no_answer"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "f08": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 2,
+    "outcomes": [
+     "invented_column",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "f09": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "correct",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 1,
+    "outcomes": [
+     "invented_column",
+     "sql_error",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "s01": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "invented_column",
+     "sql_error",
+     "sql_error"
+    ],
+    "runs": 3
+   }
+  },
+  "s02": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_shape",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_shape",
+     "wrong_shape"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "invented_column",
+     "sql_error",
+     "invented_column"
+    ],
+    "runs": 3
+   }
+  },
+  "s03": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "vector_operator_not_found",
+     "vector_operator_not_found",
+     "vector_operator_not_found"
+    ],
+    "runs": 3
+   }
+  },
+  "s04": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "sql_error",
+     "vector_operator_not_found",
+     "vector_operator_not_found"
+    ],
+    "runs": 3
+   }
+  },
+  "s05": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "sql_error",
+     "sql_error",
+     "sql_error"
+    ],
+    "runs": 3
+   }
+  },
+  "s06": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "no_answer"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 0,
+    "outcomes": [
+     "vector_operator_not_found",
+     "vector_operator_not_found",
+     "vector_operator_not_found"
+    ],
+    "runs": 3
+   }
+  },
+  "t01": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "misread_schema",
+     "misread_schema",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct",
+     "misread_schema",
+     "misread_schema"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "t02": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "misread_schema",
+     "misread_schema",
+     "misread_schema"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "t03": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_shape",
+     "wrong_shape",
+     "wrong_shape"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 2,
+    "outcomes": [
+     "correct",
+     "correct",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "t04": {
+   "mcp": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_bucket",
+     "wrong_result",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_shape",
+     "correct",
+     "wrong_bucket"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "t05": {
+   "mcp": {
+    "correct": 2,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 2,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  },
+  "t06": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 1,
+    "outcomes": [
+     "wrong_result",
+     "correct",
+     "wrong_result"
+    ],
+    "runs": 3
+   }
+  },
+  "t07": {
+   "mcp": {
+    "correct": 0,
+    "outcomes": [
+     "wrong_result",
+     "wrong_result",
+     "wrong_result"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 1,
+    "outcomes": [
+     "sql_error",
+     "correct",
+     "sql_error"
+    ],
+    "runs": 3
+   }
+  },
+  "t09": {
+   "mcp": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   },
+   "mcp_docs": {
+    "correct": 1,
+    "outcomes": [
+     "correct",
+     "wrong_shape",
+     "wrong_shape"
+    ],
+    "runs": 3
+   },
+   "sql": {
+    "correct": 3,
+    "outcomes": [
+     "correct",
+     "correct",
+     "correct"
+    ],
+    "runs": 3
+   }
+  }
+ }
+}
