@@ -39,6 +39,8 @@ def test_fixture_is_whole_and_public(data: fixture_module.Fixture) -> None:
     assert len(data.caption) == len(data.caption_embedding) == 240
     assert {photo["licence"] for photo in data.photos} == {"CC0"}
     assert {asset["sha256"] for asset in data.asset} == {photo["sha256"] for photo in data.photos}
+    # Every photo records the hash of its public original too; they differ where quarry downscaled the file.
+    assert all(len(photo["source_sha256"]) == 64 for photo in data.photos)
     assert len({asset["name"] for asset in data.asset}) == 200  # tasks identify photos by name
     assert all(len(row["embedding"]) == 768 for row in data.caption_embedding)
     # No location survives in the fixture's EXIF.
@@ -233,16 +235,33 @@ def test_a_partial_run_and_a_capped_record_are_left_out_of_the_rates() -> None:
     assert "| 2. MCP | 0 (+1 partial, not counted) | - | - | - |" in report.markdown(summary)
 
 
-def test_comments_file_documents_every_table_and_column() -> None:
-    from argus_lens.exporters.dataset import CHANGE_TABLE, COLUMNS, EMBEDDING_TABLE
+def test_schema_comments_document_every_table_and_column() -> None:
+    from argus_lens.exporters.dataset import (
+        CHANGE_TABLE,
+        COLUMNS,
+        COMMENT_STATEMENTS,
+        EMBEDDING_TABLE,
+        VECTOR_COMMENT_STATEMENTS,
+    )
 
-    text = (EVAL / "agent_docs" / "comments.sql").read_text()
+    text = "\n".join((*COMMENT_STATEMENTS, *VECTOR_COMMENT_STATEMENTS))
     columns = {**COLUMNS, CHANGE_TABLE: ("seq", "asset_sha256", "version", "op")}
     columns[EMBEDDING_TABLE] = ("asset_sha256", "version", "model", "embedding")
     for table, names in columns.items():
         assert f"COMMENT ON TABLE lens.{table} IS" in text, table
         for name in names:
             assert f"COMMENT ON COLUMN lens.{table}.{name} IS" in text, f"{table}.{name}"
+    # The embeddings table is optional, so its comments must not be applied with the core schema.
+    assert not any(EMBEDDING_TABLE in statement.split(" IS ")[0] for statement in COMMENT_STATEMENTS)
+
+
+def test_removing_a_comment_keeps_its_target() -> None:
+    import re
+
+    from argus_lens.exporters.dataset import COMMENT_STATEMENTS
+
+    removed = re.sub(r" IS '.*$", " IS NULL", COMMENT_STATEMENTS[0], flags=re.DOTALL)
+    assert removed == "COMMENT ON SCHEMA lens IS NULL"
 
 
 @pytest.mark.skipif(not os.environ.get("LENS_TEST_MCP_URL"), reason="needs the local stack's MCP endpoint")

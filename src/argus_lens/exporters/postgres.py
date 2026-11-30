@@ -14,6 +14,7 @@ from typing import Any
 
 from argus_lens.exporters.dataset import (
     CHANGE_TABLE,
+    COMMENT_STATEMENTS,
     EMBEDDING_TABLE,
     JSON_COLUMNS,
     MATCH_FUNCTION,
@@ -21,6 +22,7 @@ from argus_lens.exporters.dataset import (
     SCHEMA,
     SCHEMA_STATEMENTS,
     TABLES,
+    VECTOR_COMMENT_STATEMENTS,
     VECTOR_STATEMENTS,
     DatasetRows,
     parse_vector,
@@ -69,9 +71,9 @@ class PostgresDatasetExporter:
         )
 
     def ensure_schema(self) -> None:
-        """Create the ``lens`` schema and its tables if they are missing. Safe to call again."""
+        """Create the ``lens`` schema, its tables and their comments if they are missing. Safe to call again."""
         with self._conn.transaction(), self._conn.cursor() as cur:
-            for statement in SCHEMA_STATEMENTS:
+            for statement in (*SCHEMA_STATEMENTS, *COMMENT_STATEMENTS):
                 cur.execute(statement)
 
     def write(self, rows: DatasetRows) -> None:
@@ -107,7 +109,7 @@ class PostgresDatasetExporter:
         """
         with self._conn.transaction(), self._conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
-            for statement in VECTOR_STATEMENTS:
+            for statement in (*VECTOR_STATEMENTS, *VECTOR_COMMENT_STATEMENTS):
                 cur.execute(statement)
 
     def write_embeddings(self, rows: Iterable[dict[str, Any]]) -> int:

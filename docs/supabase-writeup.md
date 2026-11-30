@@ -143,8 +143,8 @@ What the numbers say:
   similarity runs and recovered every time, at 6.4 turns against 4.2 for its other questions. Gemini recovered
   on 13 of 18. The skill file names the fix, and with it no run hit the error.
 - **A second cause is ours.** Opus avoided the operator by calling the schema's own search function,
-  `lens.match_captions`, which the read-only role may not execute. The exporter grants it to the service role
-  only.
+  `lens.match_captions`, which the read-only role could not execute: the exporter granted it to the service
+  role only. That grant has since been added.
 - **Three questions cannot be answered from the schema alone.** How the EXIF make is spelled, how a caption's
   target is stored, and where reconciliation records a dropped tag are facts about the data. Every model failed
   them in arm 1 and the cloud models got them right once they could look.
@@ -183,7 +183,8 @@ $0.60.
 
 ### What to do with it
 
-- Ship the column comments in the exporter's migration: they cost nothing and reach any MCP client through
-  `list_tables`.
-- Let read-only roles execute `lens.match_captions`.
+- **Done:** the table and column comments now ship with the exporter's schema, on both write paths. They cost
+  nothing and reach any MCP client through `list_tables`. The eval removes them for its plain MCP arm.
+- **Done:** Supabase's read-only role may now execute `lens.match_captions`. The skill file used in the runs
+  above is unchanged, so it still tells the agent to qualify the operator.
 - For a small local model, do not hand over MCP without docs.

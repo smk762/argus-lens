@@ -7,7 +7,8 @@ Arms:
 * ``mcp``: the local Supabase stack's MCP server, unmodified and read-only. The model explores and queries
   through its tools and gives a final answer.
 * ``mcp_docs``: the same, plus documentation written for agents: ``COMMENT ON`` every table and column (which
-  the MCP server shows in ``list_tables``) and the skill file in the system prompt.
+  the MCP server shows in ``list_tables``) and the skill file in the system prompt. The exporter's schema ships
+  those comments, so the harness removes them for the ``mcp`` arm and restores them when it ends.
 
 Everything the model runs goes through one read-only MCP connection (``mcp_client``): a write fails in
 Postgres, is recorded, and fails the run whatever its answer.
@@ -40,7 +41,12 @@ from mcp_client import WRITE_REFUSED, McpClient, McpError
 from providers import Chat, Price, ToolCall, Usage, chat_factory, price_of
 from tasks import TASKS, Task
 
-from argus_lens.exporters.dataset import SCHEMA_STATEMENTS, VECTOR_STATEMENTS
+from argus_lens.exporters.dataset import (
+    COMMENT_STATEMENTS,
+    SCHEMA_STATEMENTS,
+    VECTOR_COMMENT_STATEMENTS,
+    VECTOR_STATEMENTS,
+)
 
 HERE = Path(__file__).parent
 ARMS = ("sql", "mcp", "mcp_docs")
@@ -345,17 +351,16 @@ def run_one(task: Task, arm: str, run: int, make_chat: Any, mcp_url: str, budget
 
 
 def set_comments(db_url: str, *, present: bool) -> None:
-    """Apply ``agent_docs/comments.sql`` to the database, or remove every comment it sets."""
-    import psycopg  # noqa: PLC0415 - only the docs arm's setup needs a writing connection
+    """Apply the schema's comments (``dataset.COMMENT_STATEMENTS``) to the database, or remove every one.
 
-    lines = [
-        line.strip()
-        for line in (HERE / "agent_docs" / "comments.sql").read_text().splitlines()
-        if line.startswith("COMMENT ON")
-    ]
+    The exporter's schema ships them, so a loaded database has them. The plain MCP arm measures the server
+    without docs, so they are removed for it and put back when the eval ends.
+    """
+    import psycopg  # noqa: PLC0415 - only the arms' setup needs a writing connection
+
     with psycopg.connect(db_url, autocommit=True) as connection:
-        for line in lines:
-            connection.execute(line if present else re.sub(r" IS '.*$", " IS NULL", line))
+        for statement in (*COMMENT_STATEMENTS, *VECTOR_COMMENT_STATEMENTS):
+            connection.execute(statement if present else re.sub(r" IS '.*$", " IS NULL", statement, flags=re.DOTALL))
 
 
 def estimate(arms: list[str], runs: int, tasks: int, price: Price) -> float:
@@ -451,7 +456,7 @@ def main() -> None:
             with ThreadPoolExecutor(args.workers) as pool:
                 capped = "cap_reached" in list(pool.map(work, items))
     finally:
-        set_comments(args.db_url, present=False)
+        set_comments(args.db_url, present=True)
     print(f"spent ${budget.spent:.4f}{' (stopped at the cap; rerun with a higher --cap to finish)' if capped else ''}")
 
 

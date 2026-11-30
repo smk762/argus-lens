@@ -55,6 +55,11 @@ Notes:
 - **Location is never written.** EXIF keys containing `gps`, `latitude`, `longitude`, `altitude`, `location` or
   `geotag`, and the bare keys `lat`, `lon`, `lng`, `alt`, `city`, `state`, `country` and `sublocation`, are dropped
   at any depth before a row is built.
+- **Every table and column carries a `COMMENT ON`** saying what it holds and how to filter it (which version
+  is the first caption, which rows are tags and which prose). `psql`'s `\d+` shows them, and so does Supabase's
+  MCP server, so an agent querying the dataset reads them. In the [agent-query eval](supabase-writeup.md) they
+  and a short skill file raised a small model's success from 38% to 68% and cut a capable model's cost per
+  answer by 60%.
 - **`profile`** is the target profile the caption was made with. `CaptionResult` does not carry it, so it is `{}`
   unless the caller passes `profile=`.
 
@@ -181,6 +186,8 @@ exporter.nearest(query_vector, "my-model", k=10)   # [{"asset_sha256", "version"
 - **Models of different sizes share the table.** All vectors of one model must have the same length; a query of
   another length is an error.
 - **Values are stored in single precision**, so they come back rounded to float32.
+- **On Supabase the search function is callable by the secret key and by the MCP server's read-only role**
+  (`supabase_read_only_user`), which can already read every table. The publishable key cannot call it.
 
 On plain Postgres call `PostgresDatasetExporter.ensure_vector_schema()` once; it needs the pgvector extension to
 be installable. On Supabase the migration creates it. The `vecs` library was tried as an alternative and not

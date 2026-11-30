@@ -5,9 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Fixed
+- **The agent-query fixture loader can fetch every photo** (#161). 86 of the 200 fixture photos were downscaled by quarry before captioning, so their `sha256` matches no public URL and a load without local images stopped at the first one. `photos.json` now records `source_sha256`, the hash of the public original, and the loader checks a download against that.
+
 ## [Unreleased]
 
 ### Added
+- **The dataset schema documents itself** (#161). Every table and column of the `lens` schema now carries a `COMMENT ON`, created by both write paths and by the Supabase migration, so a person or an agent querying the dataset can read what each holds. On Supabase the MCP server's read-only role (`supabase_read_only_user`) may now call `lens.match_captions`. The agent-query eval takes its comments from the schema (`exporters.dataset.COMMENT_STATEMENTS`), removes them for its plain MCP arm and restores them afterwards. A local stack needs `make supabase-reset` to pick up the changed migration.
 - **Postgres dataset exporter** (#161, first part). `exporters.postgres.PostgresDatasetExporter` writes captions to a
   `lens` schema as a queryable dataset: `asset`, `caption`, one `caption_variant` row per variant and one
   `caption_fragment` row per bucketed fragment, with backend, lens version, refine model and headcount as columns.
