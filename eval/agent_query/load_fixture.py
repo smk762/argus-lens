@@ -5,8 +5,8 @@ Writes through the same client classes an application would use: thumbnails to S
 (``make supabase-reset``), so that the change feed holds exactly one ``write`` per caption; it refuses a database
 that already holds captions.
 
-The thumbnails are made from the original photos: from ``--images`` when the files are there (matched by
-sha256), otherwise downloaded from each photo's public URL and checked against its sha256.
+The thumbnails are made from the photos: from ``--images`` when the captioned files are there (matched by
+sha256), otherwise from each photo's public URL, checked against its ``source_sha256``.
 
 Needs the ``supabase`` extra. The stack's address and secret key come from ``--url`` / ``--key``, or from the
 ``API_URL`` / ``SECRET_KEY`` variables that ``supabase status -o env`` prints.
@@ -45,13 +45,17 @@ def local_images(root: Path | None) -> dict[str, Path]:
 
 
 def original(photo: dict, local: dict[str, Path]) -> bytes:
-    """The photo's original bytes: the local file when there is one, else its public URL (sha256 checked)."""
+    """Bytes to make the photo's thumbnail from: the captioned file when it is local, else the public original.
+
+    ``sha256`` is the file that was captioned. For a large photo that is quarry's downscaled copy, which no URL
+    serves, so a download is checked against ``source_sha256``, the hash of the public original.
+    """
     if photo["sha256"] in local:
         return local[photo["sha256"]].read_bytes()
-    with urllib.request.urlopen(photo["url"], timeout=60) as response:  # noqa: S310 - a fixed public https URL
+    with urllib.request.urlopen(photo["url"], timeout=120) as response:  # noqa: S310 - a fixed public https URL
         data = response.read()
-    if _sha256(data) != photo["sha256"]:
-        raise SystemExit(f"{photo['url']} no longer matches the fixture's sha256")
+    if _sha256(data) != photo["source_sha256"]:
+        raise SystemExit(f"{photo['url']} no longer matches the fixture's source_sha256")
     return data
 
 

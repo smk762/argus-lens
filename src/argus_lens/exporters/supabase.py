@@ -30,12 +30,14 @@ from typing import Any
 from argus_lens.exporters.dataset import (
     CHANGE_TABLE,
     COLUMNS,
+    COMMENT_STATEMENTS,
     EMBEDDING_TABLE,
     MATCH_FUNCTION,
     PRIMARY_KEYS,
     SCHEMA,
     SCHEMA_STATEMENTS,
     TABLES,
+    VECTOR_COMMENT_STATEMENTS,
     VECTOR_STATEMENTS,
     DatasetRows,
     parse_vector,
@@ -106,6 +108,16 @@ _ACCESS_STATEMENTS: tuple[str, ...] = (
     *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in (*TABLES, CHANGE_TABLE, EMBEDDING_TABLE)),
     f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) FROM PUBLIC",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) TO service_role",
+    # Supabase's MCP server runs read-only SQL as supabase_read_only_user. That role already reads every table
+    # (pg_read_all_data), so letting it call the search function exposes nothing new. The agent-query eval found
+    # an agent reaching for the function and being refused (#161).
+    f"""DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_read_only_user') THEN
+    GRANT EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) TO supabase_read_only_user;
+  END IF;
+END
+$$""",
     f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) TO service_role",
     # Realtime only announces tables in its publication. ADD TABLE is not repeatable, hence the check.
@@ -138,6 +150,8 @@ def migration_sql() -> str:
     # On Supabase extensions live in their own schema, which is on the API roles' search path.
     lines += ["CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;\n"]
     lines += [textwrap.dedent(statement).strip() + ";\n" for statement in VECTOR_STATEMENTS]
+    lines += [statement + ";" for statement in (*COMMENT_STATEMENTS, *VECTOR_COMMENT_STATEMENTS)]
+    lines += [""]
     lines += [statement + ";" for statement in _ACCESS_STATEMENTS]
     return "\n".join(lines) + "\n"
 

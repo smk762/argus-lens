@@ -208,6 +208,68 @@ VECTOR_STATEMENTS: tuple[str, ...] = (
 )
 
 
+# Documentation for whoever queries the dataset, a person or an agent, kept in the database as COMMENT ON so
+# that it travels with the schema: Supabase's MCP server returns it from ``list_tables``. One statement per
+# table and column (tests/test_agent_query_eval.py checks none is missing). The agent-query eval (#161)
+# measured what these are worth: see docs/supabase-writeup.md.
+COMMENT_STATEMENTS: tuple[str, ...] = (
+    f"""COMMENT ON SCHEMA {SCHEMA} IS 'Photos and the captions argus-lens wrote for them. A photo (asset) has one or more captions, numbered by version; variants, fragments and embeddings hang off a caption.'""",
+    f"""COMMENT ON TABLE {SCHEMA}.asset IS 'One row per photo. Refer to a photo by name (unique).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.sha256 IS 'sha256 of the image bytes; the photo''s identity and the join key (caption.asset_sha256).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.name IS 'File name people use for the photo. Unique.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.uri IS 'Where the original image came from.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.width IS 'Pixels.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.height IS 'Pixels.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.camera IS 'Camera model from EXIF; NULL when not recorded.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.taken_at IS 'Capture time from EXIF as ISO 8601 text (2016-05-01T10:20:30); NULL when not recorded.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.exif IS 'EXIF facts as jsonb, each key present only when recorded: camera, make, lens, taken_at, iso, f_number, exposure_time, focal_length, software. Never location.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.thumbnail_key IS 'Key of the thumbnail in the lens-thumbnails storage bucket (sha256 of the thumbnail bytes).'""",
+    f"""COMMENT ON TABLE {SCHEMA}.caption IS 'One row per caption of a photo. A photo can have several: filter on version (1 = first, highest = latest) or re-captioned photos are counted more than once.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.asset_sha256 IS 'The photo: asset.sha256.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.version IS 'Numbers the captions of one photo from 1. First caption = 1; latest = the highest version for that photo.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.final_caption IS 'The assembled caption, trimmed to a token budget. Drops many tags: to ask what a photo is tagged, use caption_fragment.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.selected_category IS 'Which category variant became final_caption: identity, wardrobe, pose_composition, setting, lighting or action.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.raw_tags IS 'The tagger''s unprocessed output, comma separated.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.raw_prose IS 'The prose model''s unprocessed description.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.backend IS 'The lens backend that produced the caption.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.lens_version IS 'The argus-lens version that produced the caption.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.refine_model IS 'The LLM that rewrote the caption, when refinement ran; else NULL.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.subject_count IS 'Headcount: how many people the caption found. NULL when none was reported.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.profile IS 'What the caption was made for, as jsonb: target_backend (sdxl, flux), target_category, target_style.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.removed_phrases IS 'jsonb array of strings: phrases assembly removed from the prose.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.compaction_notes IS 'jsonb array of strings: what assembly did to shorten or repair the caption.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption.metadata IS 'jsonb: monochrome (boolean), subjects (how the headcount was reached), tag_reconcile (added, dropped, notes), empty_categories, buckets (a copy of the fragments).'""",
+    f"""COMMENT ON TABLE {SCHEMA}.caption_variant IS 'Nine named rewrites per caption: one per category (identity, wardrobe, pose_composition, setting, lighting, action) plus training, training_prose and zeroshot.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_variant.asset_sha256 IS 'With version: the caption this variant belongs to.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_variant.version IS 'The caption''s version (see caption.version).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_variant.variant IS 'identity, wardrobe, pose_composition, setting, lighting, action, training, training_prose or zeroshot.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_variant.position IS 'Order of the variants within one caption.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_variant.caption IS 'The variant''s text.'""",
+    f"""COMMENT ON TABLE {SCHEMA}.caption_fragment IS 'The pieces of a caption, sorted into category buckets. One tag or one prose clause per row, so count photos with count(DISTINCT asset_sha256).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_fragment.asset_sha256 IS 'With version: the caption this fragment belongs to.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_fragment.version IS 'The caption''s version (see caption.version).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_fragment.source IS 'tags (from the tagger: one lowercase tag per row) or prose (from the prose model: one clause per row).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_fragment.category IS 'The bucket: identity, wardrobe, pose_composition, setting, lighting, action, or unclassified. Most tags are unclassified.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_fragment.position IS 'Order within one caption, source and category.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_fragment.fragment IS 'The tag or clause. "Tagged X" means source = ''tags'' AND fragment = ''X''.'""",
+    f"""COMMENT ON TABLE {SCHEMA}.caption_change IS 'Change feed: one row per caption write or delete, in commit order.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_change.seq IS 'Position in the feed; follows commit order.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_change.asset_sha256 IS 'With version: the caption that changed.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_change.version IS 'The caption''s version.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_change.op IS 'write or delete.'""",
+)
+
+# The same for the embeddings table and its search function, applied with VECTOR_STATEMENTS.
+VECTOR_COMMENT_STATEMENTS: tuple[str, ...] = (
+    f"""COMMENT ON TABLE {SCHEMA}.caption_embedding IS 'A pgvector embedding of each caption''s final text. Compare with cosine distance, written OPERATOR(extensions.<=>) because the extensions schema is not on a read-only search path.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_embedding.asset_sha256 IS 'With version: the caption that was embedded.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_embedding.version IS 'The caption''s version (see caption.version).'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_embedding.model IS 'The embedding model. Only compare vectors of the same model.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.caption_embedding.embedding IS 'pgvector vector (type extensions.vector).'""",
+    f"""COMMENT ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) IS 'Nearest captions to a query embedding by cosine distance (0 = same direction), for one model. Pass the query as pgvector text, e.g. (SELECT embedding::text FROM {SCHEMA}.{EMBEDDING_TABLE} WHERE ...). Returns asset_sha256, version, distance, nearest first.'""",
+)
+
+
 def vector_literal(vector: Iterable[float]) -> str:
     """*vector* in pgvector's text form, ``[1.0,2.5]``. Empty, or holding a NaN or an infinity, is refused."""
     values = [float(value) for value in vector]

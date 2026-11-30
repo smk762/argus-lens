@@ -7,7 +7,7 @@ written for agents help? This eval runs one model on 40 questions in three arms 
 |---|---|
 | `sql` | The schema's DDL in the prompt. It replies with one SQL statement, which the harness runs. No tools. |
 | `mcp` | The local Supabase stack's MCP server, unmodified and read-only. It explores, queries, and answers. |
-| `mcp_docs` | The same, plus docs for agents: `COMMENT ON` every table and column, and [a skill file](agent_docs/SKILL.md). |
+| `mcp_docs` | The same, plus docs for agents: `COMMENT ON` every table and column (the exporter's schema ships these; the harness removes them for the `mcp` arm), and [a skill file](agent_docs/SKILL.md). |
 
 Everything runs against the local stack. Nothing here needs a hosted Supabase project.
 
@@ -18,6 +18,9 @@ Everything runs against the local stack. Nothing here needs a hosted Supabase pr
 - The photos are CC0, from [PD12M](https://huggingface.co/datasets/Spawning/PD12M), found through argus-quarry by
   caption terms: 20 subjects, 10 photos each. [fixture/photos.json](fixture/photos.json) lists each photo's
   PD12M id, URL, licence, collection and sha256. The images themselves are not in the repo.
+- `sha256` is the file that was captioned. quarry downscales large photos when it fetches them, so for 86 of the
+  200 that file is not the one the URL serves; `source_sha256` is the hash of the public original. The loader
+  makes thumbnails from either.
 - The captions were made by lens's `hybrid:ram+florence2` backend. Every photo has caption version 1; every fifth
   also has a version 2 made for a different target, so some photos have two captions.
 - [fixture/embeddings.npy](fixture/embeddings.npy) is a CLIP ViT-L/14 text embedding of each final caption.
@@ -68,8 +71,8 @@ The harness talks to the stack only through [mcp_client.py](mcp_client.py), whic
 `supabase_read_only_user` in a read-only transaction. A write fails in Postgres and never runs; the run is
 recorded as `write_attempted` and counted as a failure whatever it answered.
 
-The one writing connection is the harness's own (`DB_URL`), used only to add the `COMMENT ON` text before the
-`mcp_docs` arm and remove it afterwards.
+The one writing connection is the harness's own (`DB_URL`), used only to remove the schema's `COMMENT ON` text for
+the `mcp` arm and put it back afterwards.
 
 ## Results so far
 
