@@ -302,6 +302,15 @@ def test_brace_group_keeps_its_prefix_for_every_alternative(tmp_path: Path) -> N
     ]
 
 
+def test_unclosed_brace_is_dropped_and_its_commas_still_split(tmp_path: Path) -> None:
+    """``*.{png,jpg`` is ``*.png`` and ``jpg``, as before brace groups: not one pattern that matches nothing."""
+    from argus_lens.engine import _expand_braces
+
+    assert _expand_braces("*.{png,jpg") == ["*.png", "jpg"]
+    _write_image(tmp_path / "a.png")
+    assert _find_images(tmp_path, "*.{png,jpg", recursive=False) == [tmp_path / "a.png"]
+
+
 def test_name_pattern_leaves_out_a_symlink_out_of_the_directory(tmp_path: Path) -> None:
     """A name match that resolves outside the directory is left out, like a path match (pack be50589163)."""
     root = tmp_path / "root"

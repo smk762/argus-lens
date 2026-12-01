@@ -14,7 +14,7 @@ its variants in a JSON column, in `public`. The dataset export is normalised for
 pip install "argus-lens[postgres]"   # psycopg only
 ```
 
-Any PostgreSQL 13+ works.
+Any PostgreSQL 14+ works (the change feed's `CREATE OR REPLACE TRIGGER` needs 14).
 
 ## Use
 

@@ -1,6 +1,7 @@
 """Postgres exporter: writes the caption dataset of ``exporters.dataset`` with psycopg (#161).
 
-Needs the ``postgres`` extra. Works on any PostgreSQL 13+; nothing here is specific to a hosting platform.
+Needs the ``postgres`` extra. Works on any PostgreSQL 14+ (the change feed's ``CREATE OR REPLACE TRIGGER`` needs
+14); nothing here is specific to a hosting platform.
 
 Each caption is written in one transaction and is idempotent per asset and caption version: writing the same
 asset and version again replaces that caption's rows, so a retried or repeated export never duplicates a variant

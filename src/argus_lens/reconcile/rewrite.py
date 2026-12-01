@@ -100,7 +100,11 @@ def hedge_claim(prose: str, claim: AttributeDispute) -> str:
 
 
 _AND_BEFORE = re.compile(r"\s+and\s+$", re.IGNORECASE)
-_AND_AFTER = re.compile(r"\s+and\b", re.IGNORECASE)
+# Not before a new noun phrase: "a man standing and a dog barking" must keep its "and" ("a man and a dog barking").
+_AND_AFTER = re.compile(
+    r"\s+and\b(?!\s+(?:a|an|the|this|that|his|her|their|its|my|our|your|one|two|three|another|some)\b)",
+    re.IGNORECASE,
+)
 _COMMA_BEFORE = re.compile(r",\s*$")
 _AUX_BEFORE = re.compile(r"\b(?:is|are|was|were)\s+$", re.IGNORECASE)
 _CLAUSE_END = re.compile(r"\s*(?:[.,;:!?]|$)")
