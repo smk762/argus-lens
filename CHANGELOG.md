@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **OCR text reads send `X-Argus-Priority`** (#185): the OCR verifier passes lens's class for the caption in hand
+  (`interactive` for one image, `batch` for a multi-image job) to `OcrClient.read(priority=)`, as the pose check
+  already does. argus-retina's OCR server doesn't rank by it yet. Requires `argus-cortex>=0.18.1`.
+
 ## [0.16.0] - 2026-12-01
 
 ### Added

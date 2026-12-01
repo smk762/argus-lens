@@ -1,9 +1,10 @@
 """The ``X-Argus-Priority`` lens sends with a sibling call made while it captions an image.
 
 Lens ranks its own GPU work by lease kind (``gpu-tenant.yaml``): one image someone is waiting on is ``interactive``,
-a multi-image job is ``batch``. A sibling it calls mid-caption (argus-puppet for the pose check) gets the same class,
-so a batch run's pose calls yield to someone's single image there too. ``ArgusLens._infer`` sets
-:data:`sibling_priority` for the duration of each caption; outside one it reads ``interactive``.
+a multi-image job is ``batch``. A sibling it calls mid-caption (argus-puppet for the pose check, the OCR server for
+text claims) gets the same class, so a batch run's pose and OCR calls can yield to someone's single image there too.
+``ArgusLens._infer`` sets :data:`sibling_priority` for the duration of each caption; outside one it reads
+``interactive``.
 """
 
 from __future__ import annotations
