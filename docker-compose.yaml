@@ -32,17 +32,16 @@ services:
       - ARGUS_REFINE_BASE_URL=${ARGUS_REFINE_BASE_URL:-}
       - ARGUS_REFINE_API_KEY=${ARGUS_REFINE_API_KEY:-}
       - ARGUS_REFINE_VARIANTS=${ARGUS_REFINE_VARIANTS:-}
-      # Share the GPU politely with ComfyUI etc. on the same host. With `lease`,
-      # every argus GPU service (argus-curator too) must name the same lock file
-      # on the same host directory, mounted below. Setting ARGUS_GPU_BROKER_URL
-      # (and ARGUS_GPU_BROKER_TOKEN) alone selects argus-iris, the broker: lens
-      # registers /app/gpu-tenant.yaml at startup, and `lease` below is the
-      # fallback when iris is down. Unset everything for no gating.
-      - ARGUS_GPU_COORDINATOR=${ARGUS_GPU_COORDINATOR:-}
+      # Share the GPU politely with ComfyUI etc. on the same host. Setting
+      # ARGUS_GPU_BROKER_URL (and ARGUS_GPU_BROKER_TOKEN), here or in the suite
+      # file, selects argus-iris, the broker: lens registers
+      # /app/gpu-tenant.yaml at startup and falls back to the host-wide lease
+      # below when iris is down. Every argus GPU service (argus-curator too)
+      # names the same lock file on the same host directory, mounted below.
+      # Unset, there is no gating.
       - ARGUS_GPU_LEASE_PATH=/run/argus-gpu/argus-gpu.lock
       - ARGUS_GPU_BROKER_URL=${ARGUS_GPU_BROKER_URL:-}
       - ARGUS_GPU_BROKER_TOKEN=${ARGUS_GPU_BROKER_TOKEN:-}
-      - ARGUS_GPU_BROKER_FALLBACK=${ARGUS_GPU_BROKER_FALLBACK:-lease}
       # Leave unset on the broker: iris owns idle eviction.
       - ARGUS_IDLE_UNLOAD_S=${ARGUS_IDLE_UNLOAD_S:-}
       # Bearer token for POST /admin/unload; lens hands it to the broker when it
@@ -76,6 +75,17 @@ services:
       - ~/.cache/ram_plus:/root/.cache/ram_plus
       # The host-wide GPU lease's lock directory, shared by every argus service.
       - ${ARGUS_GPU_LOCK_DIR:-/tmp/argus-gpu}:/run/argus-gpu
+      # The suite settings file, /etc/argus/suite.env (root, group argus, mode 640;
+      # `python -m argus_cortex.settings --container` prints the host steps). The
+      # directory, not the file: an edited or rotated file still reaches the
+      # container, and a host without one still starts (Docker creates the
+      # empty directory). A value set in `environment` above wins over the file;
+      # a blank one (`${NAME:-}`) falls through to it.
+      - /etc/argus:/etc/argus:ro
+    # The suite file's group (argus, gid 8120), so the file is readable whatever
+    # user the image runs as. Harmless for this image, which runs as root.
+    group_add:
+      - "8120"
     deploy:
       resources:
         reservations:
