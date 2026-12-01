@@ -1,8 +1,9 @@
 """VQA verifier over any OpenAI-compatible vision endpoint (Ollama, vLLM, ...).
 
 Routes a pointed question ("what colour is the dress?") to a served vision
-model and parses the one-word answer. Needs only ``httpx`` (a core dep), so it
-runs without torch and reuses infrastructure you already host.
+model and parses the one-word answer. The call goes through cortex's
+``RemoteBackend`` (``httpx``, a core dep), so it runs without torch and reuses
+infrastructure you already host.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import base64
 import io
 from typing import TYPE_CHECKING
 
-import httpx
+from argus_cortex.backends import RemoteBackend, RemoteProvider
 
 from argus_lens.reconcile.questions import answer_budget, build_question, parse_answer
 from argus_lens.reconcile.types import Verdict
@@ -31,41 +32,45 @@ def encode_data_url(image: Image.Image) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def chat_completion(
-    base_url: str,
-    model_id: str,
-    image_url: str,
-    prompt: str,
-    *,
-    api_key: str | None = None,
-    max_tokens: int = 10,
-    timeout: float = 30.0,
-) -> str:
-    """POST one image + prompt to ``{base_url}/chat/completions``; return the answer text.
+class VisionChat(RemoteBackend):
+    """One-image chat completions against an OpenAI-compatible server.
 
-    *image_url* is a ``data:`` URL from :func:`encode_data_url`, so a caller asking
-    several questions about one image encodes it once. Greedy (``temperature=0``).
-    A server that returns no, empty or null content yields ``""``.
+    The transport is cortex's :class:`argus_cortex.backends.RemoteBackend`, so
+    the reconcile verifier and the eval judge share its client, its retry rule
+    (a POST is re-sent only when it never reached the server) and its single
+    error type, :class:`argus_cortex.backends.BackendError`. The request shape
+    and the answer parsing are lens's.
     """
-    payload = {
-        "model": model_id,
-        "temperature": 0,
-        "max_tokens": max_tokens,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": image_url}},
-                ],
-            }
-        ],
-    }
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    resp = httpx.post(f"{base_url.rstrip('/')}/chat/completions", json=payload, headers=headers, timeout=timeout)
-    resp.raise_for_status()
-    choices = resp.json().get("choices") or [{}]
-    return (choices[0].get("message") or {}).get("content") or ""
+
+    name = "openai-compat"
+
+    def __init__(self, base_url: str = _DEFAULT_BASE_URL, *, api_key: str | None = None, timeout: float = 30.0) -> None:
+        """Address *base_url* (the ``/v1`` root); nothing connects until the first question."""
+        super().__init__(base_url, api_key=api_key, timeout=timeout, provider=RemoteProvider.OPENAI_COMPAT)
+
+    def ask(self, model_id: str, image_url: str, prompt: str, *, max_tokens: int = 10) -> str:
+        """POST one image + prompt to ``/chat/completions``; return the answer text.
+
+        *image_url* is a ``data:`` URL from :func:`encode_data_url`, so a caller asking
+        several questions about one image encodes it once. Greedy (``temperature=0``).
+        A server that returns no, empty or null content yields ``""``.
+        """
+        payload = {
+            "model": model_id,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": image_url}},
+                    ],
+                }
+            ],
+        }
+        choices = self.post_json("/chat/completions", payload).get("choices") or [{}]
+        return (choices[0].get("message") or {}).get("content") or ""
 
 
 class OpenAICompatVQAVerifier:
@@ -85,18 +90,11 @@ class OpenAICompatVQAVerifier:
         self.model_id = model_id
         self.api_key = api_key
         self.timeout = timeout
+        self._chat = VisionChat(self.base_url, api_key=api_key, timeout=timeout)
 
     def _ask(self, image: Image.Image, question: str, max_tokens: int = 10) -> str:
-        """POST a single-image chat completion and return the raw answer text."""
-        return chat_completion(
-            self.base_url,
-            self.model_id,
-            encode_data_url(image),
-            question,
-            api_key=self.api_key,
-            max_tokens=max_tokens,
-            timeout=self.timeout,
-        )
+        """Ask one question about *image* and return the raw answer text."""
+        return self._chat.ask(self.model_id, encode_data_url(image), question, max_tokens=max_tokens)
 
     def verify(self, image: Image.Image, dispute: AttributeDispute) -> Verdict:
         """Ask the model and map its answer onto the palette/pose vocabulary."""

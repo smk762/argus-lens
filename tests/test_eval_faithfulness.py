@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -146,37 +147,86 @@ def test_no_judge_means_no_faithfulness() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_openai_compat_judge_sends_one_request_per_claim_with_one_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+def _served(chat: openai_compat.VisionChat, handler) -> None:  # noqa: ANN001
+    """Answer *chat*'s requests from *handler* (cortex's ``_http`` injection point), with no network."""
+    chat._http = httpx.Client(base_url=chat.base_url, headers=chat.headers, transport=httpx.MockTransport(handler))
+
+
+def test_openai_compat_judge_sends_one_request_per_claim_with_one_encoding() -> None:
     """Each claim is one chat completion carrying the same image, the claim and the key."""
     requests: list[dict] = []
 
-    def fake_post(url: str, json: dict, headers: dict, timeout: float) -> httpx.Response:
-        requests.append({"url": url, "json": json, "headers": headers})
-        answer = "10" if "dragon" in json["messages"][0]["content"][0]["text"] else "90"
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": answer}}]}, request=httpx.Request("POST", url)
-        )
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append({"url": str(request.url), "json": body, "auth": request.headers.get("authorization")})
+        answer = "10" if "dragon" in body["messages"][0]["content"][0]["text"] else "90"
+        return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
 
-    monkeypatch.setattr(openai_compat.httpx, "post", fake_post)
     judge = OpenAICompatJudge(model_id="qwen-vl", base_url="http://judge:8000/v1/", api_key="sk-test")
+    _served(judge._chat, handler)
 
     assert judge.score_claims(_IMAGE, ["a dragon", "a woman"]) == [10.0, 90.0]
     assert [r["url"] for r in requests] == ["http://judge:8000/v1/chat/completions"] * 2
     assert requests[0]["json"]["model"] == "qwen-vl"
-    assert requests[0]["headers"] == {"Authorization": "Bearer sk-test"}
+    assert requests[0]["auth"] == "Bearer sk-test"
     images = {r["json"]["messages"][0]["content"][1]["image_url"]["url"] for r in requests}
     assert len(images) == 1
     assert images.pop().startswith("data:image/png;base64,")
 
 
-def test_chat_completion_tolerates_empty_choices(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_vision_chat_tolerates_empty_choices() -> None:
     """A server with no choices yields an empty answer, which parses to no score."""
-    monkeypatch.setattr(
-        openai_compat.httpx,
-        "post",
-        lambda url, **kw: httpx.Response(200, json={"choices": []}, request=httpx.Request("POST", url)),
-    )
-    assert openai_compat.chat_completion("http://j/v1", "m", "data:x", "q") == ""
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, lambda request: httpx.Response(200, json={"choices": []}))
+    assert chat.ask("m", "data:x", "q") == ""
+
+
+def test_the_judge_and_the_verifier_call_through_cortex_remote_backend() -> None:
+    """Both chat callers use one cortex ``RemoteBackend`` transport (#172)."""
+    from argus_cortex.backends import RemoteBackend
+
+    from argus_lens.reconcile.verifiers.openai_compat import OpenAICompatVQAVerifier
+
+    assert isinstance(OpenAICompatJudge(model_id="m")._chat, RemoteBackend)
+    assert isinstance(OpenAICompatVQAVerifier()._chat, RemoteBackend)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [httpx.Response(500, text="boom"), httpx.Response(401), httpx.Response(200, content=b"<html>not json</html>")],
+)
+def test_a_bad_reply_is_a_backend_error_and_is_sent_once(reply: httpx.Response) -> None:
+    """A bad status or body raises cortex's one error type, and the claim is never re-sent."""
+    from argus_cortex.backends import BackendError
+
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return reply
+
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, handler)
+    with pytest.raises(BackendError):
+        chat.ask("m", "data:x", "q")
+    assert len(calls) == 1
+
+
+def test_a_read_timeout_is_not_retried() -> None:
+    """A timeout after the request was sent may have run the inference, so it is not sent again."""
+    from argus_cortex.backends import BackendError
+
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, handler)
+    with pytest.raises(BackendError):
+        chat.ask("m", "data:x", "q")
+    assert len(calls) == 1
 
 
 # --------------------------------------------------------------------------- #

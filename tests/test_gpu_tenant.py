@@ -64,6 +64,17 @@ def test_manifest_validates_and_declares_every_lease_kind() -> None:
     assert resident.unload_path == "/admin/unload" and resident.admin_auth
 
 
+def test_sibling_priority_matches_each_lease_kind() -> None:
+    """The X-Argus-Priority lens sends a sibling mid-caption is the manifest's priority for that work's kind."""
+    from argus_lens.priority import PRIORITY_BY_LEASE_KIND, priority_for_lease_kind
+
+    manifest = load_tenant_manifest(MANIFEST)
+    assert set(PRIORITY_BY_LEASE_KIND) == {LEASE_KIND_CAPTION, LEASE_KIND_BATCH}
+    for kind in (LEASE_KIND_CAPTION, LEASE_KIND_BATCH):
+        assert priority_for_lease_kind(kind) == manifest.kind_for(kind).priority
+    assert priority_for_lease_kind("something-new") == "interactive"
+
+
 def test_single_caption_leases_as_interactive_kind() -> None:
     """caption() takes an interactive lease unless the caller says it is looping."""
     coord = _Recording()
@@ -83,15 +94,21 @@ def test_batch_and_stream_lease_as_batch_kind() -> None:
 
 
 def test_broker_coordinator_from_env(monkeypatch) -> None:
-    """ARGUS_GPU_COORDINATOR=broker builds cortex's broker client, tenant read from the manifest."""
+    """ARGUS_GPU_BROKER_URL alone builds cortex's broker client, the manifest found in the working directory."""
     pytest.importorskip("httpx")
     from argus_cortex.gpu_broker import BrokerCoordinator
 
-    monkeypatch.setenv("ARGUS_GPU_COORDINATOR", "broker")
+    monkeypatch.chdir(MANIFEST.parent)
     monkeypatch.setenv("ARGUS_GPU_BROKER_URL", "http://broker.invalid:8120")
-    monkeypatch.setenv("ARGUS_GPU_TENANT_MANIFEST", str(MANIFEST))
-    monkeypatch.delenv("ARGUS_GPU_TENANT", raising=False)
     coord = coordinator_from_env()
     assert isinstance(coord, BrokerCoordinator)
     assert coord.tenant == "argus-lens"
     assert coord.manifest is not None and coord.manifest.tenant == "argus-lens"
+
+
+def test_resident_names_no_host() -> None:
+    """The broker places the resident by its container, so the manifest carries no host of its own."""
+    resident = load_tenant_manifest(MANIFEST).residents[0]
+    assert resident.base_url is None
+    assert resident.container == "argus-lens"
+    assert resident.admin_auth is True

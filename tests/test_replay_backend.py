@@ -243,12 +243,72 @@ def test_engine_short_circuits_to_recorded_caption() -> None:
     assert result.metadata["replay"]["asset_sha256"] == sha
 
 
+def test_unload_and_close_wait_for_an_in_flight_replay_lookup() -> None:
+    """A replay lookup counts as in flight: unload() refuses and close() drains until it returns
+    (audit pack-argus-lens-dd13e68596)."""
+    data = _png_bytes()
+    backend = _backend_with({("sha256", hashlib.sha256(data).hexdigest()): _RECORDED_ROW})
+    entered, release = threading.Event(), threading.Event()
+    real_lookup = backend.lookup
+
+    def _slow_lookup(**kw: Any) -> Any:
+        entered.set()
+        assert release.wait(5)
+        return real_lookup(**kw)
+
+    backend.lookup = _slow_lookup  # type: ignore[method-assign]
+    engine = ArgusLens(backend=backend)
+    results: list[Any] = []
+    worker = threading.Thread(target=lambda: results.append(engine.caption(data)))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert engine.unload() is False  # the lookup is still running
+        closer = threading.Thread(target=engine.close)
+        closer.start()
+        closer.join(0.2)
+        assert closer.is_alive()  # close() drains rather than unloading under the lookup
+    finally:
+        release.set()
+        worker.join(5)
+    closer.join(5)
+    assert not closer.is_alive()
+    assert results and results[0].final_caption == _RECORDED_ROW[0]
+
+
 def test_engine_raises_replay_miss_for_unknown_asset() -> None:
     """An unknown asset surfaces as ReplayMiss from the engine."""
     backend = _backend_with({})  # empty tape
     engine = ArgusLens(backend=backend)
     with pytest.raises(ReplayMiss):
         engine.caption(_png_bytes())
+
+
+def test_engine_counts_a_replay_lookup_as_in_flight() -> None:
+    """unload() refuses while a replay lookup runs, and a closed engine refuses the lookup, as for live inference
+    (audit pack-argus-lens-2d75073a1a)."""
+    from argus_lens.engine import EngineClosed
+
+    data = _png_bytes()
+    backend = _backend_with({("sha256", hashlib.sha256(data).hexdigest()): _RECORDED_ROW})
+    engine = ArgusLens(backend=backend)
+    seen: dict[str, Any] = {}
+    real_lookup = backend.lookup
+
+    def _lookup(**kw: Any) -> Any:
+        seen["active"] = engine.active
+        seen["unloaded"] = engine.unload()  # what /admin/unload would do from another thread
+        return real_lookup(**kw)
+
+    backend.lookup = _lookup  # type: ignore[method-assign]
+    assert engine.caption(data).final_caption == _RECORDED_ROW[0]
+    assert seen == {"active": 1, "unloaded": False}
+    assert engine.active == 0
+
+    engine.close()
+    engine._loaded = True  # the lock-free fast path of _ensure_loaded: a lookup racing close() saw it loaded
+    with pytest.raises(EngineClosed):
+        engine.caption(data)
 
 
 def test_engine_pil_input_has_no_sha_and_misses() -> None:

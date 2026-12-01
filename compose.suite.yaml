@@ -1,0 +1,12 @@
+# No longer needed: docker-compose.yaml now mounts the suite settings directory itself (#178).
+#
+# Kept so a setup with COMPOSE_FILE=docker-compose.yaml:compose.suite.yaml still starts; it repeats the same mount,
+# which compose merges by target (group_add is left to docker-compose.yaml: compose appends lists, and a repeated
+# group is refused). The suite file is /etc/argus/suite.env, owned by root, group argus (gid 8120),
+# mode 640: `python -m argus_cortex.settings --container` prints the host steps, and
+# `python -m argus_cortex.settings --as 0:8120` checks the file against this image's user. The old single-file mount
+# of ~/.config/argus/suite.env is gone: a root image refuses a file that belongs to another user (argus-cortex#218).
+services:
+  argus-lens:
+    volumes:
+      - /etc/argus:/etc/argus:ro

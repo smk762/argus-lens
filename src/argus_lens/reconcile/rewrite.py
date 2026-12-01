@@ -17,8 +17,9 @@ from __future__ import annotations
 import re
 
 from argus_lens.assembly.subjects import hedge_prose_count, rewrite_prose_count
-from argus_lens.eval.metrics import _COLORS, _canon_color, _noun_variants
+from argus_lens.contradiction import noun_variants
 from argus_lens.reconcile.types import AttributeDispute
+from argus_lens.vocabulary import COLORS, canon_color
 
 # Split into clauses while KEEPING the delimiters, so the prose rejoins verbatim.
 _CLAUSE_SPLIT = re.compile(r"([.,;:!?]|\band\b|\bwith\b|\bbut\b|\bwhile\b)", re.IGNORECASE)
@@ -37,7 +38,7 @@ def _cased(replacement: str, original: str) -> str:
 
 def _clause_has_subject(words: list[str], subject: str) -> bool:
     """True when the tokenised *words* mention the subject noun (any form)."""
-    return bool(set(words) & _noun_variants(subject))
+    return bool(set(words) & noun_variants(subject))
 
 
 def _recolor_clause(clause: str, subject: str, correct: str, value: str) -> str:
@@ -46,8 +47,8 @@ def _recolor_clause(clause: str, subject: str, correct: str, value: str) -> str:
     lowered = [m.group(0).lower() for m in tokens]
     if not _clause_has_subject(lowered, subject):
         return clause
-    subject_idx = [i for i, w in enumerate(lowered) if w in _noun_variants(subject)]
-    wrong = [i for i, w in enumerate(lowered) if w in _COLORS and _canon_color(w) != correct]
+    subject_idx = [i for i, w in enumerate(lowered) if w in noun_variants(subject)]
+    wrong = [i for i, w in enumerate(lowered) if w in COLORS and canon_color(w) != correct]
     if not wrong:
         return clause
     # Nearest wrong colour to any subject occurrence (ties → the earlier token).
@@ -59,7 +60,7 @@ def _recolor_clause(clause: str, subject: str, correct: str, value: str) -> str:
 def apply_fix(prose: str, dispute: AttributeDispute, value: str) -> str:
     """Return *prose* rewritten so *dispute.subject* reads as *value*."""
     if dispute.kind == "color":
-        correct = _canon_color(value.lower())
+        correct = canon_color(value.lower())
         parts = _CLAUSE_SPLIT.split(prose)
         return "".join(_recolor_clause(part, dispute.subject, correct, value) for part in parts)
 
@@ -91,4 +92,50 @@ def hedge_claim(prose: str, claim: AttributeDispute) -> str:
     """
     if claim.kind == "count":
         return hedge_prose_count(prose)
+    if claim.kind == "posture":
+        for term in claim.prose_says:
+            prose = drop_posture_word(prose, term)
+        return prose
     return prose
+
+
+_AND_BEFORE = re.compile(r"\s+and\s+$", re.IGNORECASE)
+# Not before a new noun phrase: "a man standing and a dog barking" must keep its "and" ("a man and a dog barking").
+_AND_AFTER = re.compile(
+    r"\s+and\b(?!\s+(?:a|an|the|this|that|his|her|their|its|my|our|your|one|two|three|another|some)\b)",
+    re.IGNORECASE,
+)
+_COMMA_BEFORE = re.compile(r",\s*$")
+_AUX_BEFORE = re.compile(r"\b(?:is|are|was|were)\s+$", re.IGNORECASE)
+_CLAUSE_END = re.compile(r"\s*(?:[.,;:!?]|$)")
+
+
+def drop_posture_word(prose: str, term: str) -> str:
+    """Return *prose* without the posture word *term* (and a ``down``/``up`` after it), keeping the sentence.
+
+    "a woman sitting on a bench" -> "a woman on a bench"; "smiling and standing" -> "smiling"; "a woman, sitting,
+    reads" -> "a woman reads". Where the word is the clause's whole predicate ("she is lying down.") nothing short
+    of rewriting the sentence reads well, so that occurrence is kept. A sentence that started with the word gets its
+    next word capitalised.
+    """
+    word = re.compile(rf"\b{re.escape(term)}\b(?:\s+(?:down|up)\b)?", re.IGNORECASE)
+    out = prose
+    for m in reversed(list(word.finditer(prose))):  # right to left, so earlier offsets stay valid
+        start, end = m.start(), m.end()
+        before, after = out[:start], out[end:]
+        if _CLAUSE_END.match(after) and _AUX_BEFORE.search(before):
+            continue  # "she is lying." -> "she is." / "she." both read worse than the word
+        if (b := _AND_BEFORE.search(before)) is not None:
+            start = b.start()
+        elif (a := _AND_AFTER.match(after)) is not None:
+            end += a.end()
+        elif (b := _COMMA_BEFORE.search(before)) is not None and after.lstrip().startswith(","):
+            start = b.start()
+            end += after.index(",") + 1
+        head, tail = out[:start], out[end:]
+        if m.group(0)[:1].isupper() and (not head.strip() or head.rstrip().endswith((".", "!", "?"))):
+            tail = re.sub(r"^\s*([a-z])", lambda c: c.group(1).upper(), tail, count=1)
+        out = head + tail
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+([.,;:!?])", r"\1", out)
+    return out.strip()

@@ -66,6 +66,36 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             yield row
 
 
+def trim_torn_tail(path: Path) -> None:
+    """Cut a torn last line (no trailing newline) off *path* before appending to it.
+
+    A kill mid-append leaves a partial row; ``read_jsonl`` skips it, but the next append would be glued onto it,
+    making that new row unreadable too, so its image would be re-captioned on every run. The partial row was
+    never readable, so dropping it loses nothing: its image is simply captioned again.
+    """
+    if not path.exists():
+        return
+    with path.open("r+b") as fh:
+        end = fh.seek(0, os.SEEK_END)
+        if not end:
+            return  # empty: nothing torn (errors.jsonl of a run with no errors)
+        pos = end
+        while pos > 0:
+            step = min(64 * 1024, pos)
+            fh.seek(pos - step)
+            chunk = fh.read(step)
+            if pos == end and chunk.endswith(b"\n"):
+                return  # the common case: the last row is whole
+            newline = chunk.rfind(b"\n")
+            if newline >= 0:
+                fh.truncate(pos - step + newline + 1)
+                break
+            pos -= step
+        else:
+            fh.truncate(0)  # one torn row and nothing else
+    print(f"warning: dropped a torn last line from {path.name}", file=sys.stderr)
+
+
 def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
     """Atomically write *rows* to *path*; return the row count."""
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -283,6 +313,10 @@ def cmd_caption(args: argparse.Namespace) -> None:
         )
 
     raw_path = run / "raw.jsonl"
+    # Trim before reading: a last row cut just short of its newline still parses, so read first and it would
+    # count as done, then be cut from the file and never captioned.
+    trim_torn_tail(raw_path)
+    trim_torn_tail(run / "errors.jsonl")
     done = {r["sha256"] for r in read_jsonl(raw_path)}
     todo = [r for r in read_jsonl(run / "manifest.jsonl") if "duplicate_of" not in r and r["sha256"] not in done]
     if args.limit:

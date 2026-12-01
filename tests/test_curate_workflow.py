@@ -263,3 +263,55 @@ def test_forced_resume_is_recorded_in_run_json(library) -> None:
     (forced,) = config["forced_resumes"]
     assert forced["caption"]["wd14_threshold"] == 0.5
     assert forced["diffs"]["wd14_threshold"]["now"] == 0.5
+
+
+def test_resume_after_a_torn_append_recaptions_it_and_keeps_raw_jsonl_readable(library) -> None:
+    """A kill mid-append leaves a partial last row: resume drops it and captions that image again, rather than
+    gluing the next row onto it so both are unreadable (audit pack-argus-lens-8a321af269)."""
+    src, run = library
+    curate.main(["inventory", str(src), str(run)])
+    curate.main(["caption", str(run)])
+    raw = run / "raw.jsonl"
+    lines = raw.read_text().splitlines()
+    raw.write_text("\n".join(lines[:-1]) + "\n" + lines[-1][: len(lines[-1]) // 2])  # torn mid-row
+    curate.main(["caption", str(run)])
+    rows = [json.loads(line) for line in raw.read_text().splitlines()]  # every line parses
+    assert len(rows) == 4 and len({r["sha256"] for r in rows}) == 4
+    assert raw.read_text().endswith("\n")
+
+
+def test_trim_torn_tail(tmp_path) -> None:
+    """Whole files are left alone; a torn tail goes back to the last newline, a lone torn row to empty."""
+    path = tmp_path / "raw.jsonl"
+    path.write_bytes(b'{"a": 1}\n')
+    curate.trim_torn_tail(path)
+    assert path.read_bytes() == b'{"a": 1}\n'
+    path.write_bytes(b'{"a": 1}\n{"b": ')
+    curate.trim_torn_tail(path)
+    assert path.read_bytes() == b'{"a": 1}\n'
+    path.write_bytes(b'{"b": ')
+    curate.trim_torn_tail(path)
+    assert path.read_bytes() == b""
+    curate.trim_torn_tail(tmp_path / "missing.jsonl")  # nothing to trim
+
+
+def test_trim_torn_tail_is_silent_on_an_empty_file(tmp_path, capsys) -> None:
+    """An empty errors.jsonl (a run with no errors) has no torn line to report."""
+    path = tmp_path / "errors.jsonl"
+    path.touch()
+    curate.trim_torn_tail(path)
+    assert path.read_bytes() == b""
+    assert "torn" not in capsys.readouterr().err
+
+
+def test_resume_recaptions_a_whole_row_that_lost_only_its_newline(library) -> None:
+    """A last row cut just before its newline still parses. Resume trims it, so it must not also count as done:
+    the image would be gone from raw.jsonl and never captioned again (audit pack-argus-lens-a971097ff9)."""
+    src, run = library
+    curate.main(["inventory", str(src), str(run)])
+    curate.main(["caption", str(run)])
+    raw = run / "raw.jsonl"
+    raw.write_text(raw.read_text().rstrip("\n"))  # the last row is whole JSON, without its newline
+    curate.main(["caption", str(run)])
+    rows = [json.loads(line) for line in raw.read_text().splitlines()]
+    assert len(rows) == 4 and len({r["sha256"] for r in rows}) == 4

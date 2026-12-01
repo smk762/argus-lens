@@ -7,7 +7,122 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-01
+
+### Added
+- **The dataset schema documents itself** (#161). Every table and column of the `lens` schema now carries a `COMMENT ON`, created by both write paths and by the Supabase migration, so a person or an agent querying the dataset can read what each holds. On Supabase the MCP server's read-only role (`supabase_read_only_user`) may now call `lens.match_captions`. The agent-query eval takes its comments from the schema (`exporters.dataset.COMMENT_STATEMENTS`), removes them for its plain MCP arm and restores them afterwards. A local stack needs `make supabase-reset` to pick up the changed migration.
+- **Postgres dataset exporter** (#161, first part). `exporters.postgres.PostgresDatasetExporter` writes captions to a
+  `lens` schema as a queryable dataset: `asset`, `caption`, one `caption_variant` row per variant and one
+  `caption_fragment` row per bucketed fragment, with backend, lens version, refine model and headcount as columns.
+  EXIF is stored with location fields dropped. Writes are one transaction per caption and idempotent per asset and
+  caption version, and a re-read rebuilds each `CaptionResult` exactly. The rows are built by the dependency-free
+  `exporters.dataset`, so later write paths share one schema. New `postgres` extra (psycopg); the file exporters
+  are unchanged. See [docs/dataset-export.md](docs/dataset-export.md).
+- **Supabase dataset exporter** (#161). `exporters.supabase` writes the same rows through `supabase-py`, with
+  `SupabaseDatasetExporter` for the sync client and `AsyncSupabaseDatasetExporter` for the async one. A write is
+  one `rpc()` call to `lens.write_captions`, so a batch of captions is written in one transaction and one round
+  trip; a write that fails in transport is sent again and changes nothing when the server had already applied it.
+  Reads are paged. `migration_sql()` generates the project migration (tables, function, grants), and a local stack
+  (`make supabase-start`, `make test-supabase`) runs the tests. New `supabase` extra.
+- **Thumbnails in Supabase Storage** (#161). `exporters.supabase_storage` stores a thumbnail in a private bucket
+  under the sha256 of its bytes (`SupabaseThumbnailStore`, `AsyncSupabaseThumbnailStore`), and the asset row's
+  `thumbnail_key` names it. Uploads are safe to repeat and never overwrite.
+- **Caption change feed and Realtime subscriber** (#161). A trigger appends one row to `lens.caption_change` per
+  caption write or delete, with a `seq` in commit order. `exporters.supabase_realtime.CaptionChangeSubscriber`
+  yields each change exactly once, in order, across a dropped connection; `PostgresDatasetExporter.read_changes`
+  reads the same feed without Supabase. Caption writes are now serialised to keep the order.
+- **Caption embeddings in pgvector** (#161). Both dataset exporters gain `write_embeddings`, `read_embeddings` and
+  `nearest` (exact cosine search through `lens.match_captions`), on a `lens.caption_embedding` table keyed by
+  caption and model. lens stores vectors it is handed; it does not compute them.
+- **Agent-query eval** (#161, second part), in [eval/agent_query](eval/agent_query/README.md). One model answers 40
+  questions about a captioned dataset in three arms: SQL written from the schema alone, the local Supabase stack's
+  read-only MCP server, and the same server with docs written for agents (`COMMENT ON` plus a skill file). The
+  fixture is 200 CC0 photos and 240 lens captions. Each task's reference SQL is checked against a ground truth
+  computed from the fixture files before any model runs. The harness prints a price first, enforces a hard spending
+  cap, can resume, and reports success per arm against the run-to-run noise floor with a failure taxonomy. It works
+  with Claude, Gemini, or a local Ollama model. `make supabase-start-mcp`, `make eval-agent-load` and
+  `make eval-agent-check` set it up. Results for four models and the method are in the
+  [write-up](docs/supabase-writeup.md), with part 1 (the exporter) first.
+- **Zero-config argus-iris registration** (argus-cortex 0.15). `argus-lens serve` registers `gpu-tenant.yaml` with
+  the GPU broker at startup (a FastAPI lifespan around `argus_cortex.gpu.aregistered`, reusing the default engine's
+  coordinator), re-registers every five minutes, and sends `DELETE /tenants/argus-lens` on shutdown, so iris knows
+  the `lens-captioner` resident before the first caption and gets `ARGUS_ADMIN_TOKEN` for `/admin/unload` from the
+  registration. It never blocks startup and does nothing without `ARGUS_GPU_BROKER_URL`.
+- **`/health` is the suite's `ServiceHealth`** (argus-cortex#212), served by `argus_cortex.service.install_health`.
+  Every field it had is still there with the same name and meaning (`status`, `service`, `version`, `backend`,
+  `allowed_backends`, `source_root`, `read_only`, `immich`, `immich_write_back`, `gpu`, and the resident contract's
+  top-level `model_state`, `busy`, `idle_s`). New beside them: `service_version`, `started_at`, `wire` (empty: lens has
+  no versioned wire constant), `capabilities` (a map: `caption`, `immich`, `immich_write_back`), `checks` (empty),
+  `build` (`ARGUS_BUILD`) and `peer` (`ARGUS_PEER`). It still always answers `200`: there is no readiness gate, since
+  the model loads lazily and argus-iris treats a non-200 from a resident as a failure.
+- **Suite-wide names for reconcile's sibling services** (argus-cortex#209). The OCR server is `LENS_OCR_URL`, then
+  `ARGUS_OCR_URL`; argus-puppet is `LENS_POSE_URL`, then `ARGUS_PUPPET_URL`. Each is read from the environment and
+  then the suite settings file (`~/.config/argus/suite.env`), through `argus_cortex.peers`.
+- **Suite settings file.** `argus-lens serve` calls `argus_cortex.settings.apply()` at startup, so shared values kept
+  in the suite file (`HF_TOKEN`, `CORTEX_PG_URL`, a cloud key) reach the code that reads the environment; a variable
+  already set is never replaced. `compose.suite.yaml` is an opt-in override that mounts the file read-only at
+  `/etc/argus/suite.env` (`COMPOSE_FILE=docker-compose.yaml:compose.suite.yaml`). The lens image runs as root, so the
+  mounted file must be root-owned today (argus-cortex#218).
+- `docker-compose.yaml` labels the container for argus-iris's service directory (`argus.peer: lens`,
+  `argus.service: argus-lens`, `argus.health: /health`, `argus.port: "8080"`) and sets `ARGUS_PEER=lens`.
+
+### Changed
+- **Compose mounts the suite settings directory** (#178, argus-cortex ADR-0009). `docker-compose.yaml` mounts `/etc/argus` read-only and adds group `8120`, so the container reads `/etc/argus/suite.env` (owned by root, group `argus`, mode 640; `python -m argus_cortex.settings --container` prints the host steps). A host without the directory still starts. `compose.suite.yaml`, which mounted `~/.config/argus/suite.env` and needed a root-owned copy, is no longer needed: it now repeats the directory mount, so a `COMPOSE_FILE` that names it keeps working. The compose file and `.env.example` no longer set `ARGUS_GPU_COORDINATOR` or `ARGUS_GPU_BROKER_FALLBACK`: the broker URL selects the broker and the lease is its default fallback. To run the lease without a broker under Docker, set `ARGUS_GPU_COORDINATOR=lease` in the suite file; a value in `.env` no longer reaches the container.
+- **`.env.example` no longer sets `WD14_MODEL_DIR` or `HF_HOME` to a developer's home directory**: both lines are commented out, showing the default each falls back to when unset.
+- **`hf-inference` goes through cortex's `RemoteBackend` too** (#172). It posts the JPEG as the request body with `RemoteBackend.post_bytes`, so every lens model call except the official-SDK `openai` backend now shares cortex's retries and errors. A failed call raises `argus_cortex.backends.BackendError` instead of an `httpx` error, and a connection that could not be made is tried up to three times. Needs `argus-cortex>=0.18.0` (every extra's pin moves from `>=0.16.1,<0.17` to `>=0.18.0,<0.19`).
+- **The remaining JSON model calls go through cortex's `RemoteBackend`** (#172). The `openai-compat` and `nvidia-nim` caption backends, the caption refiner's rewriter and the RAM++ description writer each hold an `argus_cortex.backends.RemoteBackend` instead of building an `httpx` client. A failed call raises `argus_cortex.backends.BackendError` (the `httpx` error is its `__cause__`) instead of an `httpx` error. The caption backends and the description writer try a connection that could not be made up to three times; the rewriter still sends once and fails fast, because the refiner has its own retry loop and outage cooldown, and `metadata["refine"]["error"]` still names the underlying error (`ConnectError: ...`). The `openai` backend, which uses the official SDK, keeps its own client.
+- **The eval judge and the OpenAI-compatible reconcile verifier call through cortex's `RemoteBackend`** (#172). Both used one `httpx.post` helper (`chat_completion`); it is replaced by `reconcile.verifiers.openai_compat.VisionChat`, an `argus_cortex.backends.RemoteBackend`. A failed call now raises `argus_cortex.backends.BackendError` instead of an `httpx` error, a connection that could not be made is tried up to three times, and a request the server may have received is never sent twice. Each judge or verifier keeps one HTTP client instead of opening one per question.
+- **Lens's backend base classes subclass cortex's** (#172). `CaptionBackend` is now an `argus_cortex.backends.Backend` and `LocalBackend` an `argus_cortex.backends.LocalBackend`, so the suite has one backend contract and one `LocalBackend` family. Behaviour is unchanged: the device is still resolved late and never to `mps`, and `kind` keeps lens's `local` / `cloud` values. A local backend gains the `device` attribute cortex's contract names, resolved on each read.
+- **README rewritten as an overview** with a worked example (one CC0 photo, the models' output and the captions built from it). The reference sections moved, unchanged, to `docs/`: `install`, `usage`, `backends`, `reconciliation`, `refinement`, `evaluation`, `server`, `immich`, `gpu-sharing`, `replay` and `docker`. Links to the old README anchors (`#immich`, `#reconciliation-...`) now land on the overview.
+- **argus-cortex `>=0.16.1,<0.17`** (was `>=0.15,<0.16` on `dev`, `>=0.11,<0.12` in 0.15.0). Behaviour that changes
+  with it:
+  - **A suite-wide OCR or puppet URL now turns that reconcile check on.** With `LENS_OCR_URL` or `LENS_POSE_URL`
+    unset or blank, a `--reconcile` run uses `ARGUS_OCR_URL` / `ARGUS_PUPPET_URL` when one is set (environment or
+    suite file), where it used to run without that check. Set lens's variable to `off` to opt out. Blank no longer
+    means "off" when the suite-wide name is set.
+  - **A malformed OCR or puppet URL is an error** (`PeerRefused`, a `ValueError` naming the variable and never the
+    value) as soon as the verifier is built, including a malformed suite-wide URL when lens's own is unset. A
+    trailing slash is dropped.
+  - **cortex reads the suite file for its own variables**: `LENS_READ_ONLY` (through `env_flag`),
+    `ARGUS_ADMIN_TOKEN`, the `ARGUS_GPU_*` variables and `CORTEX_*` are found in `~/.config/argus/suite.env` or
+    `/etc/argus/suite.env` when the environment does not set them. With no suite file nothing changes.
+  - **`/health` is no longer in `/openapi.json`**, sends `Cache-Control: no-store`, and its key order changed.
+  - `.env.example` drops `ARGUS_GPU_BROKER_FALLBACK` (still read, default `lease` in `docker-compose.yaml`).
+- **argus-cortex 0.15** (from `>=0.11,<0.12`). `ARGUS_GPU_BROKER_URL` and `ARGUS_GPU_BROKER_TOKEN` are now
+  all the broker needs: the URL alone selects it and the manifest is found at `/app/gpu-tenant.yaml`.
+  `docker-compose.yaml` no longer defaults `ARGUS_GPU_COORDINATOR` to `none` (which would have overridden that) and
+  drops `ARGUS_GPU_TENANT_MANIFEST` / `ARGUS_GPU_TENANT`; `.env.example` drops them too. Set
+  `ARGUS_GPU_COORDINATOR=none` to ignore a broker URL.
+- `gpu-tenant.yaml`: the `lens-captioner` resident drops `base_url: http://morpheus:8100`. The broker places it on
+  the node whose agent reports the `argus-lens` container, at that node's host and the container's published port.
+
+- **`pose` verifier: posture words checked against argus-puppet's measured pose** (argus-puppet#1). With
+  `LENS_POSE_URL` set (and optionally `LENS_POSE_TIMEOUT_S`), reconcile sends posture to argus-puppet's
+  `POST /pose` ahead of the `--reconcile` verifier and reads the primary person's `labels.stance` (wire 1.1).
+  A `pose` dispute is corrected only when the tags and the measurement agree; a new `posture` claim (the
+  prose's one posture word, no posture tag) the measurement contradicts is dropped from the prose. Pose words
+  are never added. It abstains on several people, an `unknown` stance, a word puppet can't judge (`kneeling`,
+  `squatting`) and a 1.0 server. A failed read is a counted error and never rewrites or drops a word. The
+  call goes through `argus_cortex.net.fetch` to the configured host only, without redirects, retrying a 503
+  twice per `Retry-After`, with `X-Argus-Priority` following lens's own lease kind. `--reconcile pose`
+  checks posture alone.
+
 ### Fixed
+- **Dropping a contradicted posture word keeps an "and" that joins two noun phrases.** "A man standing and a dog barking nearby" became "a man a dog barking nearby"; it is now "A man and a dog barking nearby". "standing and smiling" still becomes "smiling".
+- **A glob with an unclosed brace finds images again.** `*.{png,jpg` matched nothing after brace groups arrived; the brace is dropped and its commas split, as before (`*.png` and `jpg`).
+- **Location fields inside a list are dropped from exported EXIF.** `drop_location` recursed into mappings only, so a GPS key in a list of regions reached the dataset. It now recurses through lists and tuples.
+- **An empty `errors.jsonl` no longer warns of a torn line** when `workflows/curate_index.py caption` resumes.
+- **The dataset exporter's docs say PostgreSQL 14+**, not 13+: the change feed uses `CREATE OR REPLACE TRIGGER`.
+- **The agent-query fixture loader can fetch every photo** (#161). 86 of the 200 fixture photos were downscaled by quarry before captioning, so their `sha256` matches no public URL and a load without local images stopped at the first one. `photos.json` now records `source_sha256`, the hash of the public original, and the loader checks a download against that.
+- **The Postgres dataset exporter lost writes made after a read.** `read_rows` left psycopg's implicit transaction
+  open, so a later `write()` on the same connection was a savepoint that was never committed.
+- **Replay lookups count as in flight.** `unload()` (and `POST /admin/unload`) refuses, and `close()` waits, while a
+  replay lookup runs, as they already did for live inference; before, the replay backend could be unloaded under a
+  running lookup, and a lookup starting during `close()` was not refused.
+- **`/immich/caption/stream` closes its Immich clients on any album-listing error**, not only on an HTTP error, like
+  `/immich/pull` does.
+- **`workflows/curate_index.py caption` trims a torn last row before building the resume set.** A last row that was
+  whole JSON but lost its newline counted as done and was then cut off, so its image was never captioned.
 - **Prose training captions kept losing poses and props.** Identity suppression let any four words sit
   between "with" and an identity noun, so "with her hands in her hair" and "with a hat over her eyes" were
   cut whole. Only modifiers may sit there now; "with a cane and a grey beard" loses the beard alone.

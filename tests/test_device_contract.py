@@ -175,3 +175,61 @@ def test_load_called_once_under_concurrent_first_use():
     assert not errors, f"worker errors: {errors}"
     assert backend.load_calls == 1
     assert backend.seen_device == "cpu"
+
+
+# ── cortex's common backend contract (#172) ─────────────────────────────────
+
+
+def test_lens_backends_are_cortex_backends():
+    """Lens's base classes specialise cortex's, so the suite has one backend contract."""
+    from argus_cortex import backends as cortex_backends
+
+    from argus_lens.backends.base import CloudBackend
+
+    assert issubclass(CaptionBackend, cortex_backends.Backend)
+    assert issubclass(CloudBackend, cortex_backends.Backend)
+    assert issubclass(LocalBackend, cortex_backends.LocalBackend)
+    assert not issubclass(CloudBackend, cortex_backends.LocalBackend)
+    for backend in (WD14Backend, Florence2Backend, BLIP2Backend):
+        assert issubclass(backend, cortex_backends.LocalBackend)
+
+
+def test_local_backend_device_is_resolved_on_read_not_in_load(monkeypatch):
+    """`device` (cortex's attribute) resolves late: `load` only remembers the intent."""
+
+    class _Local(LocalBackend):
+        """A local backend with no constructor of its own, so cortex's `__init__` runs."""
+
+        def caption_image(self, image: Image.Image) -> str:
+            """Return a fixed caption."""
+            return "a caption"
+
+    probes: list[str] = []
+
+    def _probe() -> str:
+        """Record a GPU probe and report CUDA."""
+        probes.append("probe")
+        return "cuda"
+
+    monkeypatch.setattr("argus_lens.retry.resolve_device", _probe)
+
+    backend = _Local()
+    backend.load("auto")
+    assert probes == []
+    assert backend.device == "cuda"
+    assert probes == ["probe"]
+
+    backend.load("cpu")
+    assert backend.device == "cpu"
+    backend.device = "cuda:1"
+    assert backend.resolve_device() == "cuda:1"
+
+
+def test_backend_kind_keeps_the_lens_values():
+    """Subclassing cortex doesn't change `kind`: clients read `local` and `cloud`."""
+    from argus_lens.backends.base import CloudBackend
+    from argus_lens.types import BackendKind
+
+    assert LocalBackend.kind is BackendKind.LOCAL
+    assert CloudBackend.kind is BackendKind.CLOUD
+    assert CloudBackend.kind.value == "cloud"

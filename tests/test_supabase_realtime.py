@@ -1,0 +1,481 @@
+"""The caption change subscriber over Supabase Realtime (#161). Async only: the sync client has no Realtime.
+
+The delivery rules (exactly once, in order, whatever the socket does) are tested everywhere against a fake
+client. The rest needs the local Supabase stack (``make supabase-start``) and skips without it; see
+``test_supabase_export`` for the variables. The stack tests reach the API through a small TCP proxy in this
+file, so a test can cut every connection the client holds and refuse new ones for a while.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+
+from argus_lens.exporters.dataset import result_to_rows
+from tests.test_dataset_export import _dataset
+
+pytest.importorskip("supabase", reason="the supabase extra is not installed")
+import httpx  # noqa: E402
+
+from argus_lens.exporters.supabase import AsyncSupabaseDatasetExporter  # noqa: E402
+from argus_lens.exporters.supabase_realtime import CaptionChange, CaptionChangeSubscriber  # noqa: E402
+from tests.test_supabase_export import KEY, URL, needs_stack  # noqa: E402
+
+# --- everywhere: a fake client whose feed table and socket the test drives ---
+
+
+def _row(seq: int, op: str = "write") -> dict[str, Any]:
+    """A feed row."""
+    return {"seq": seq, "asset_sha256": f"{seq:064x}", "version": 1, "op": op}
+
+
+class _FakeQuery:
+    """The feed table's query builder: records ``gt``/``order``/``limit`` and answers from ``client.rows``."""
+
+    def __init__(self, client: _FakeClient) -> None:
+        self.client, self.after, self.size, self.desc = client, 0, 10**6, False
+
+    def select(self, _columns: str) -> _FakeQuery:
+        """Any column list."""
+        return self
+
+    def gt(self, _column: str, value: int) -> _FakeQuery:
+        """Rows after *value*."""
+        self.after = value
+        return self
+
+    def order(self, _column: str, desc: bool = False) -> _FakeQuery:
+        """Ascending unless *desc*."""
+        self.desc = desc
+        return self
+
+    def limit(self, size: int) -> _FakeQuery:
+        """At most *size* rows."""
+        self.size = size
+        return self
+
+    async def execute(self) -> Any:
+        """Answer from the fake table, or fail in transport while the client is "down"."""
+        self.client.reads += 1
+        if self.client.down:
+            raise httpx.ConnectError("the API is unreachable")
+        rows = sorted((r for r in self.client.rows if r["seq"] > self.after), key=lambda r: r["seq"], reverse=self.desc)
+        return type("Response", (), {"data": rows[: self.size]})()
+
+
+class _FakeChannel:
+    """Stands in for a Realtime channel: keeps the callbacks so the test can fire them."""
+
+    def __init__(self) -> None:
+        self.on_event: Any = None
+        self.on_system_callback: Any = None
+        self.on_state: Any = None
+
+    def on_postgres_changes(self, event: str, *, schema: str, table: str, callback: Any) -> _FakeChannel:
+        """Only inserts into the feed table are listened for."""
+        assert (event, schema, table) == ("INSERT", "lens", "caption_change")
+        self.on_event = callback
+        return self
+
+    def on_system(self, callback: Any) -> _FakeChannel:
+        """Keep the system-message callback."""
+        self.on_system_callback = callback
+        return self
+
+    async def subscribe(self, callback: Any) -> _FakeChannel:
+        """Keep the state callback. Nothing is announced until the test says so."""
+        self.on_state = callback
+        return self
+
+    def event(self, seq: int, op: str = "write") -> None:
+        """Deliver an insert event for feed row *seq*."""
+        self.on_event({"data": {"record": _row(seq, op)}})
+
+
+class _FakeClient:
+    """Stands in for ``supabase.AsyncClient``: a feed table, one channel, and a read counter."""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self.rows = rows or []
+        self.reads, self.down, self.removed = 0, False, []
+        self.the_channel = _FakeChannel()
+
+    def schema(self, name: str) -> _FakeClient:
+        """Only the lens schema."""
+        assert name == "lens"
+        return self
+
+    def table(self, name: str) -> _FakeQuery:
+        """Only the feed table."""
+        assert name == "caption_change"
+        return _FakeQuery(self)
+
+    def channel(self, _name: str) -> _FakeChannel:
+        """The one channel."""
+        return self.the_channel
+
+    async def remove_channel(self, channel: _FakeChannel) -> None:
+        """Record that the channel was removed."""
+        self.removed.append(channel)
+
+
+async def _no_sleep(_seconds: float) -> None:
+    """A retry delay that does not wait."""
+
+
+class _Collector:
+    """Runs a subscriber in a task and collects what it yields."""
+
+    def __init__(self, subscriber: CaptionChangeSubscriber) -> None:
+        self.subscriber, self.seen = subscriber, []
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        async with contextlib.aclosing(self.subscriber.changes()) as changes:
+            async for change in changes:
+                self.seen.append(change)
+
+    async def until(self, count: int, timeout: float = 5.0) -> list[CaptionChange]:
+        """Wait until *count* changes were collected; fail with what was seen if they never arrive."""
+        try:
+            async with asyncio.timeout(timeout):
+                while len(self.seen) < count:
+                    if self.task.done():
+                        self.task.result()
+                    await asyncio.sleep(0.01)
+        except TimeoutError:
+            pytest.fail(f"expected {count} changes, saw {[c.seq for c in self.seen]}")
+        return self.seen
+
+    async def settle(self, seconds: float = 0.05) -> list[int]:
+        """Let the subscriber run a little; return the seqs seen so far."""
+        await asyncio.sleep(seconds)
+        return [change.seq for change in self.seen]
+
+    async def stop(self) -> None:
+        """Cancel the task and wait for the generator's clean-up."""
+        self.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self.task
+
+
+def _subscriber(client: Any, **kwargs: Any) -> CaptionChangeSubscriber:
+    """A subscriber with no retry waits and, unless overridden, a poll too long to matter in a test."""
+    kwargs.setdefault("poll_interval", 60)
+    return CaptionChangeSubscriber(client, sleep=_no_sleep, base_delay=0.01, **kwargs)
+
+
+def test_events_in_sequence_come_straight_from_the_socket() -> None:
+    """The next seq is yielded as it arrives, with no read of the table; an old or repeated one is dropped."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1), _row(2)])
+        collector = _Collector(_subscriber(client))
+        await collector.settle()
+        assert client.reads == 1 and collector.subscriber.cursor == 2  # it started at the end of the feed
+        for seq in (3, 4, 4, 2, 5):
+            client.the_channel.event(seq)
+        assert [c.seq for c in await collector.until(3)] == [3, 4, 5]
+        assert await collector.settle() == [3, 4, 5] and client.reads == 1
+        assert collector.seen[0] == CaptionChange(3, f"{3:064x}", 1, "write")
+        await collector.stop()
+        assert client.removed == [client.the_channel]
+
+    asyncio.run(scenario())
+
+
+def test_a_gap_in_the_socket_is_filled_from_the_table_in_order() -> None:
+    """An event that is not the next seq means rows were missed: they are read from the table, once, in order."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client))
+        await collector.settle()
+        client.rows += [_row(2), _row(3, "delete"), _row(4), _row(7)]  # 5 and 6 rolled back: never in the table
+        client.the_channel.event(4)  # 2 and 3 were never delivered
+        assert [(c.seq, c.op) for c in await collector.until(4)] == [
+            (2, "write"),
+            (3, "delete"),
+            (4, "write"),
+            (7, "write"),
+        ]
+        client.the_channel.event(7)  # the socket catches up with what the table already gave
+        client.the_channel.on_event({"data": {"unexpected": True}})  # unreadable: read the table, find nothing new
+        assert await collector.settle() == [2, 3, 4, 7]
+        await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def test_joining_and_the_postgres_confirmation_each_read_what_was_missed() -> None:
+    """Rows written before the server was really sending are picked up when it says it is, with no duplicates."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client))
+        await collector.settle()
+        client.rows.append(_row(2))
+        client.the_channel.on_state("SUBSCRIBED", None)
+        assert [c.seq for c in await collector.until(1)] == [2]
+        client.rows.append(_row(3))  # written after SUBSCRIBED, before the server was sending: never delivered
+        client.the_channel.on_system_callback(object())
+        assert [c.seq for c in await collector.until(2)] == [2, 3]
+        client.the_channel.on_state("CHANNEL_ERROR", RuntimeError("socket dropped"))
+        client.the_channel.on_state("SUBSCRIBED", None)
+        assert await collector.settle() == [2, 3]
+        await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_silent_socket_is_covered_by_the_poll_and_pages_are_read_whole() -> None:
+    """With no event at all, the poll still delivers every row; a page smaller than the backlog is no limit."""
+
+    async def scenario() -> None:
+        client = _FakeClient()
+        collector = _Collector(_subscriber(client, after=0, poll_interval=0.02, page=3))
+        client.rows += [_row(seq) for seq in range(1, 9)]
+        assert [c.seq for c in await collector.until(8)] == list(range(1, 9))
+        client.rows.append(_row(9))
+        assert [c.seq for c in await collector.until(9)][-1] == 9
+        await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def test_an_unreachable_api_loses_nothing_and_the_subscriber_keeps_going() -> None:
+    """A failed read leaves the cursor where it was; the rows are yielded once the API answers again."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client, poll_interval=0.05))
+        await collector.settle()
+        client.down = True
+        client.rows += [_row(2), _row(3)]
+        client.the_channel.on_state("CHANNEL_ERROR", RuntimeError("socket dropped"))
+        assert await collector.settle(0.1) == [] and not collector.task.done()
+        assert client.reads > 3  # it kept trying
+        client.down = False
+        assert [c.seq for c in await collector.until(2)] == [2, 3]
+        await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def test_resume_from_a_saved_cursor_and_bad_settings() -> None:
+    """``after`` picks the starting point; a saved cursor resumes without repeating or skipping."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(seq) for seq in range(1, 6)])
+        first = _Collector(_subscriber(client, after=0, poll_interval=0.02))
+        await first.until(5)
+        await first.stop()
+        saved = first.subscriber.cursor
+        assert saved == 5
+        client.rows += [_row(6), _row(7)]
+        second = _Collector(_subscriber(client, after=saved, poll_interval=0.02))
+        assert [c.seq for c in await second.until(2)] == [6, 7]
+        await second.stop()
+
+    asyncio.run(scenario())
+    for bad in ({"poll_interval": 0}, {"page": 0}, {"attempts": 0}):
+        with pytest.raises(ValueError, match="poll_interval"):
+            CaptionChangeSubscriber(object(), **bad)
+
+
+# --- the local stack, through a proxy that can cut the connection ---
+
+
+class _Proxy:
+    """A TCP proxy to the stack's API. ``cut()`` aborts every open connection and refuses new ones until ``restore()``."""
+
+    def __init__(self, target: str) -> None:
+        parts = urlsplit(target)
+        self.host, self.port = parts.hostname, parts.port
+        self.accepting = True
+        self.writers: set[asyncio.StreamWriter] = set()
+        self.server: asyncio.Server | None = None
+        self.websockets = 0
+
+    async def start(self) -> str:
+        """Listen on a free local port; return the URL to give the client."""
+        self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        return f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not self.accepting:
+            writer.transport.abort()
+            return
+        try:
+            up_reader, up_writer = await asyncio.open_connection(self.host, self.port)
+        except OSError:
+            writer.transport.abort()
+            return
+        self.writers |= {writer, up_writer}
+
+        async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter, count: bool) -> None:
+            try:
+                while data := await source.read(65536):
+                    if count and b"Upgrade: websocket" in data:
+                        self.websockets += 1
+                    sink.write(data)
+                    await sink.drain()
+            except (OSError, asyncio.CancelledError):
+                pass
+            finally:
+                sink.transport.abort()
+
+        await asyncio.gather(pump(reader, up_writer, True), pump(up_reader, writer, False))
+        self.writers -= {writer, up_writer}
+
+    def cut(self) -> None:
+        """Drop every connection now (a reset, not a clean close) and refuse new ones."""
+        self.accepting = False
+        for writer in list(self.writers):
+            writer.transport.abort()
+
+    def restore(self) -> None:
+        """Accept connections again."""
+        self.accepting = True
+
+    async def close(self) -> None:
+        """Stop listening and drop what is open."""
+        self.cut()
+        self.server.close()
+        await self.server.wait_closed()
+
+
+async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], version: int = 1) -> None:
+    """Write the captions at *indexes* of the test dataset, one request each."""
+    dataset = _dataset()
+    for index in indexes:
+        await exporter.write(result_to_rows(*dataset[index], version=version))
+
+
+@needs_stack
+def test_stack_every_change_arrives_once_across_a_dropped_connection() -> None:
+    """Connect, lose the socket while captions are written, reconnect: every change once, in order, none missed.
+
+    The poll interval is far longer than the test, so recovery can only come from the client reconnecting and
+    the subscriber reading the feed when the channel rejoins.
+    """
+    import supabase
+
+    async def scenario() -> None:
+        proxy = _Proxy(URL)
+        direct = await supabase.acreate_client(URL, KEY)  # writes never go through the proxy
+        through = await supabase.acreate_client(
+            await proxy.start(), KEY, options=supabase.AsyncClientOptions(realtime={"initial_backoff": 0.2})
+        )
+        exporter = AsyncSupabaseDatasetExporter(direct)
+        start = await CaptionChangeSubscriber(direct).latest_seq()
+        subscriber = CaptionChangeSubscriber(through, after=start, poll_interval=600, channel="lens-test-reconnect")
+        collector = _Collector(subscriber)
+        try:
+            await _write(exporter, [0, 1, 2])
+            await collector.until(3, timeout=20)  # connected and delivering
+            sockets_before = proxy.websockets
+
+            proxy.cut()
+            await _write(exporter, [3, 4, 5, 6])  # written while the subscriber has no connection at all
+            await _write(exporter, [0], version=2)
+            await direct.schema("lens").table("caption").delete().eq("version", 2).execute()
+            assert await collector.settle(1.0) == [c.seq for c in collector.seen[:3]]  # nothing can arrive
+            proxy.restore()
+
+            await collector.until(9, timeout=30)
+            assert proxy.websockets > sockets_before  # the client opened a new socket
+            await _write(exporter, [7, 8])  # and the stream is live again afterwards
+            await collector.until(11, timeout=20)
+            await collector.settle(1.5)  # leave time for a late duplicate from the socket
+
+            feed = (
+                await direct.schema("lens").table("caption_change").select("*").gt("seq", start).order("seq").execute()
+            ).data
+            assert [dataclass_row(c) for c in collector.seen] == feed  # exactly the feed: once each, in order
+            assert [c.op for c in collector.seen].count("delete") == 1
+            assert subscriber.cursor == feed[-1]["seq"]
+        finally:
+            await collector.stop()
+            await through.realtime.close()
+            await direct.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute()
+            await proxy.close()
+
+    asyncio.run(scenario())
+
+
+def dataclass_row(change: CaptionChange) -> dict[str, Any]:
+    """A change as the feed row it came from."""
+    return {"seq": change.seq, "asset_sha256": change.asset_sha256, "version": change.version, "op": change.op}
+
+
+@needs_stack
+def test_stack_a_write_before_the_server_is_sending_is_not_lost() -> None:
+    """Captions written the instant the channel reports SUBSCRIBED still arrive (the socket alone drops them)."""
+    import supabase
+
+    async def scenario() -> None:
+        client = await supabase.acreate_client(URL, KEY)
+        exporter = AsyncSupabaseDatasetExporter(client)
+        start = await CaptionChangeSubscriber(client).latest_seq()
+        collector = _Collector(
+            CaptionChangeSubscriber(client, after=start, poll_interval=600, channel="lens-test-early")
+        )
+        try:
+            await _write(exporter, [0, 1, 2])  # no waiting for the subscription at all
+            seen = await collector.until(3, timeout=20)
+            assert [c.seq for c in seen] == sorted({c.seq for c in seen})
+            assert await collector.settle(1.5) == [c.seq for c in seen[:3]]
+        finally:
+            await collector.stop()
+            await client.realtime.close()
+            await client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute()
+
+    asyncio.run(scenario())
+
+
+@needs_stack
+def test_stack_plain_postgres_writes_reach_the_feed_in_commit_order() -> None:
+    """The trigger records the plain path's writes too, and concurrent writers get seqs in commit order."""
+    import os
+
+    import supabase
+
+    pg_url = os.environ.get("LENS_TEST_PG_URL")
+    if not pg_url:
+        pytest.skip("also set LENS_TEST_PG_URL (the stack's database)")
+    import psycopg
+
+    from argus_lens.exporters.postgres import PostgresDatasetExporter
+
+    async def scenario() -> None:
+        client = await supabase.acreate_client(URL, KEY)
+        start = await CaptionChangeSubscriber(client).latest_seq()
+        collector = _Collector(
+            CaptionChangeSubscriber(client, after=start, poll_interval=600, channel="lens-test-plain")
+        )
+        try:
+            with PostgresDatasetExporter(pg_url) as plain:
+                plain.write_many(result_to_rows(*item) for item in _dataset()[:3])
+            # Writer A takes seq first and commits last. B must wait for A: it can never commit a higher seq
+            # while a lower one is still uncommitted, which is what lets a reader trust "everything after N".
+            with psycopg.connect(pg_url, autocommit=True) as a, psycopg.connect(pg_url, autocommit=True) as b:
+                sha = _dataset()[0][0].sha256
+                a.execute("BEGIN")
+                a.execute("UPDATE lens.caption SET raw_tags = raw_tags WHERE asset_sha256 = %s", (sha,))
+                b.execute("SET lock_timeout = '300ms'")
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    b.execute("UPDATE lens.caption SET raw_tags = raw_tags WHERE asset_sha256 <> %s", (sha,))
+                a.execute("COMMIT")
+            seen = await collector.until(4, timeout=20)
+            assert [c.seq for c in seen] == sorted(c.seq for c in seen) and len({c.seq for c in seen}) == 4
+        finally:
+            await collector.stop()
+            await client.realtime.close()
+            await client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute()
+
+    asyncio.run(scenario())

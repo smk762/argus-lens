@@ -6,8 +6,17 @@ services:
     container_name: ${LENS_CONTAINER_NAME:-argus-lens}
     ports:
       - "${ARGUS_PORT:-8080}:8080"
+    # How the suite finds this service (argus-cortex#212): argus-iris's node agents read these labels and build
+    # the service directory from them. `argus.peer` is the name callers ask for.
+    labels:
+      argus.peer: lens
+      argus.service: argus-lens
+      argus.health: /health
+      argus.port: "8080"
     environment:
       - ARGUS_BACKEND=${ARGUS_BACKEND:-hybrid}
+      # The argus.peer label above, repeated for the process: /health reports it as `peer`.
+      - ARGUS_PEER=lens
       # Cloud backends each read their own key variable.
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - REPLICATE_API_TOKEN=${REPLICATE_API_TOKEN:-}
@@ -23,20 +32,20 @@ services:
       - ARGUS_REFINE_BASE_URL=${ARGUS_REFINE_BASE_URL:-}
       - ARGUS_REFINE_API_KEY=${ARGUS_REFINE_API_KEY:-}
       - ARGUS_REFINE_VARIANTS=${ARGUS_REFINE_VARIANTS:-}
-      # Share the GPU politely with ComfyUI etc. on the same host. With `lease`,
-      # every argus GPU service (argus-curator too) must name the same lock file
-      # on the same host directory, mounted below. With `broker`, argus-iris
-      # grants the lease (and `lease` below is the fallback when it is down).
-      - ARGUS_GPU_COORDINATOR=${ARGUS_GPU_COORDINATOR:-none}
+      # Share the GPU politely with ComfyUI etc. on the same host. Setting
+      # ARGUS_GPU_BROKER_URL (and ARGUS_GPU_BROKER_TOKEN), here or in the suite
+      # file, selects argus-iris, the broker: lens registers
+      # /app/gpu-tenant.yaml at startup and falls back to the host-wide lease
+      # below when iris is down. Every argus GPU service (argus-curator too)
+      # names the same lock file on the same host directory, mounted below.
+      # Unset, there is no gating.
       - ARGUS_GPU_LEASE_PATH=/run/argus-gpu/argus-gpu.lock
       - ARGUS_GPU_BROKER_URL=${ARGUS_GPU_BROKER_URL:-}
       - ARGUS_GPU_BROKER_TOKEN=${ARGUS_GPU_BROKER_TOKEN:-}
-      - ARGUS_GPU_BROKER_FALLBACK=${ARGUS_GPU_BROKER_FALLBACK:-lease}
-      - ARGUS_GPU_TENANT_MANIFEST=${ARGUS_GPU_TENANT_MANIFEST:-/app/gpu-tenant.yaml}
-      - ARGUS_GPU_TENANT=${ARGUS_GPU_TENANT:-}
       # Leave unset on the broker: iris owns idle eviction.
       - ARGUS_IDLE_UNLOAD_S=${ARGUS_IDLE_UNLOAD_S:-}
-      # Bearer token for POST /admin/unload; the broker calls it to evict.
+      # Bearer token for POST /admin/unload; lens hands it to the broker when it
+      # registers, and the broker calls the route with it to evict.
       - ARGUS_ADMIN_TOKEN=${ARGUS_ADMIN_TOKEN:-}
       # Record live captions into the cortex lineage store (the replay tape).
       - LENS_RECORD_LINEAGE=${LENS_RECORD_LINEAGE:-}
@@ -66,6 +75,17 @@ services:
       - ~/.cache/ram_plus:/root/.cache/ram_plus
       # The host-wide GPU lease's lock directory, shared by every argus service.
       - ${ARGUS_GPU_LOCK_DIR:-/tmp/argus-gpu}:/run/argus-gpu
+      # The suite settings file, /etc/argus/suite.env (root, group argus, mode 640;
+      # `python -m argus_cortex.settings --container` prints the host steps). The
+      # directory, not the file: an edited or rotated file still reaches the
+      # container, and a host without one still starts (Docker creates the
+      # empty directory). A value set in `environment` above wins over the file;
+      # a blank one (`${NAME:-}`) falls through to it.
+      - /etc/argus:/etc/argus:ro
+    # The suite file's group (argus, gid 8120), so the file is readable whatever
+    # user the image runs as. Harmless for this image, which runs as root.
+    group_add:
+      - "8120"
     deploy:
       resources:
         reservations:

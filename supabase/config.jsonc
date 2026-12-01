@@ -1,0 +1,15 @@
+// Local Supabase stack for the dataset exporter's tests (#161). Local only: there is no hosted project.
+// Start it with `make supabase-start`. Everything not listed here keeps the CLI's default.
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "argus-lens",
+  "api": {
+    // `lens` is the dataset exporter's schema (argus_lens.exporters.dataset); PostgREST only serves listed schemas.
+    "schemas": ["public", "graphql_public", "lens"]
+  },
+  // Studio stays enabled here because it serves the stack's MCP endpoint (/mcp), which the agent-query eval
+  // uses. `make supabase-start` skips it; `make supabase-start-mcp` starts it.
+  "local_smtp": { "enabled": false },
+  "analytics": { "enabled": false },
+  "edge_runtime": { "enabled": false }
+}

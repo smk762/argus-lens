@@ -9,6 +9,8 @@ import math
 import os
 import threading
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ try:
     from argus_cortex.auth import bearer
     from argus_cortex.limits import BadInput, TooLarge, read_upload
     from argus_cortex.server import WriteGuard, cross_site_refuse, env_flag
+    from argus_cortex.service import install_health
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel
@@ -25,6 +28,7 @@ except ImportError as exc:
 
 import httpx
 import structlog
+from argus_cortex.gpu import aregistered
 from argus_cortex.net import FetchFailed, UrlRefused
 from argus_cortex.xmp import XmpError
 from PIL import Image
@@ -173,6 +177,52 @@ def _immich_album_assets(
                 detail=f"asset ids not found in album {album_id!r}: {sorted(missing)}",
             )
     return assets
+
+
+class _SharedClients:
+    """Immich clients a stream shares with its worker threads, closed once the stream and the last thread are done.
+
+    Cancelling an ``asyncio.to_thread`` task doesn't stop its thread. A stream that closed its clients in its
+    ``finally`` (a client disconnect) would close the pool under a download or write-back still running, which could
+    leave half an Immich update. The stream holds one reference until :meth:`release`; each :meth:`run` call holds
+    another while its thread runs. A thread that starts after everything was released refuses to run.
+    """
+
+    def __init__(self, *clients: Any) -> None:
+        self._clients = [c for c in clients if c is not None]
+        self._lock = threading.Lock()
+        self._users = 1  # the stream's own hold, given up by release()
+        self._closed = False
+
+    async def run(self, fn: Any, *args: Any) -> Any:
+        """Run ``fn(*args)`` in a worker thread that keeps the clients open until it returns."""
+
+        def _call() -> Any:
+            """Take a hold before touching the clients, refusing if they are already closed."""
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("the stream has ended; its Immich clients are closed")
+                self._users += 1
+            try:
+                return fn(*args)
+            finally:
+                self._release()
+
+        return await asyncio.to_thread(_call)
+
+    def release(self) -> None:
+        """Give up the stream's hold: the clients close now, or when the last running thread returns."""
+        self._release()
+
+    def _release(self) -> None:
+        """Drop one hold; the last one out closes every client."""
+        with self._lock:
+            self._users -= 1
+            if self._users or self._closed:
+                return
+            self._closed = True
+        for client in self._clients:
+            client.close()
 
 
 def _result_to_dict(result: CaptionResult) -> dict[str, Any]:
@@ -600,10 +650,22 @@ def create_app(
     second model onto its GPU; unset means any registered backend.
     """
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        """Keep lens registered with the argus-iris GPU broker while it serves.
+
+        Registration at startup, not at the first lease, lets the broker see the ``lens-captioner`` resident
+        (``gpu-tenant.yaml``) as soon as the model could load, and the broker learns lens's admin token for
+        ``/admin/unload``. A no-op unless ``ARGUS_GPU_BROKER_URL`` selects the broker; it never blocks startup.
+        """
+        async with aregistered(engine.coordinator):
+            yield
+
     app = FastAPI(
         title="Argus Lens",
         description="Structured image captioning API",
         version="0.1.0",
+        lifespan=lifespan,
     )
 
     if cors_origins is None and (env_origins := os.environ.get("LENS_CORS_ORIGINS")):
@@ -740,9 +802,12 @@ def create_app(
             "idle_s": min(idles) if idles else None,
         }
 
-    @app.get("/health")
-    async def health() -> dict[str, Any]:
-        """Service liveness/identity probe (mirrors argus-curator's /health shape).
+    def _immich_configured() -> bool:
+        """Whether both Immich variables are set (read per request, as the Immich endpoints do)."""
+        return bool(os.environ.get("IMMICH_URL") and os.environ.get("IMMICH_API_KEY"))
+
+    async def _health_fields() -> dict[str, Any]:
+        """Lens's own ``/health`` fields, beside cortex's ``ServiceHealth`` ones.
 
         Includes GPU residency + free VRAM so an external scheduler can
         attribute and reclaim this backend's memory (#37). The VRAM probe runs
@@ -750,9 +815,10 @@ def create_app(
 
         Write capabilities are advertised as booleans (#78) so a UI can gate
         controls before a refused write: ``read_only`` (sidecar/XMP writes,
-        Immich pulls and write-back are refused), ``immich`` (``IMMICH_URL`` and
-        ``IMMICH_API_KEY`` are set) and ``immich_write_back`` (Immich is
-        configured and the server is not read-only).
+        Immich pulls and write-back are refused; a ``ServiceHealth`` field),
+        ``immich`` (``IMMICH_URL`` and ``IMMICH_API_KEY`` are set) and
+        ``immich_write_back`` (Immich is configured and the server is not
+        read-only).
 
         ``backend`` names the default caption backend (what a request without
         ``backend`` uses) and ``allowed_backends`` the names a request may pick
@@ -760,22 +826,36 @@ def create_app(
         engine; ``gpu.resident`` lists every backend whose model is loaded,
         including ones a request switched to (#107).
         """
-        immich = bool(os.environ.get("IMMICH_URL") and os.environ.get("IMMICH_API_KEY"))
+        immich = _immich_configured()
         gpu = await asyncio.to_thread(engine.vram_status)
         gpu["resident"] = sorted(name for name, eng in list(engines.items()) if eng.loaded)
         return {
             **_resident_health(),
-            "status": "ok",
-            "service": "argus-lens",
-            "version": __version__,
             "backend": default_name,
             "allowed_backends": sorted(allowed) if allowed is not None else None,
             "source_root": str(Path(default_source).resolve()) if default_source else None,
-            "read_only": read_only,
             "immich": immich,
             "immich_write_back": immich and not read_only,
             "gpu": gpu,
         }
+
+    def _capabilities() -> dict[str, bool]:
+        """What this server can do now, as ``ServiceHealth.capabilities``: the same facts as the booleans above."""
+        immich = _immich_configured()
+        return {"caption": True, "immich": immich, "immich_write_back": immich and not read_only}
+
+    # GET /health is cortex's ServiceHealth (service, version, status, started_at, read_only, capabilities) with
+    # lens's own fields and the resident contract's model_state / busy / idle_s / gpu beside it, all top-level.
+    # No readiness and no checks: the model loads lazily, so an unloaded model is a normal state, and argus-iris
+    # reads this route and treats a non-200 as a failure. It always answers 200, as it did before the contract.
+    install_health(
+        app,
+        service="argus-lens",
+        version=__version__,
+        capabilities=_capabilities,
+        read_only=bool(read_only),
+        extra=_health_fields,
+    )
 
     @app.post("/admin/unload", dependencies=[Depends(_require_admin)])
     async def admin_unload() -> dict[str, Any]:
@@ -1350,6 +1430,8 @@ def create_app(
             finally:
                 tmp.unlink(missing_ok=True)
 
+        clients = _SharedClients(source)
+
         async def _ndjson() -> Any:
             """Yield a progress line per asset, then a final completion summary line."""
             downloaded = skipped = failed = 0
@@ -1358,7 +1440,7 @@ def create_app(
             async def _fetch(asset: dict[str, Any], target: Path) -> None:
                 """Download one asset under the concurrency cap, off the event loop."""
                 async with sem:
-                    await asyncio.to_thread(_download, asset, target)
+                    await clients.run(_download, asset, target)
 
             # Plan every asset first (duplicate/skip decisions are order-
             # dependent), then let downloads overlap under the semaphore while
@@ -1426,7 +1508,7 @@ def create_app(
                 for t in pending:
                     t.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
-                source.close()
+                clients.release()  # a download still running in its thread keeps the client open until it ends
 
         return StreamingResponse(
             _ndjson(),
@@ -1480,7 +1562,7 @@ def create_app(
                 assets = await asyncio.to_thread(_immich_album_assets, source, req.album_id, req.asset_ids)
             except _IMMICH_UPSTREAM_ERRORS as exc:
                 raise _immich_502(exc) from exc
-        except HTTPException:
+        except BaseException:  # the stream has not taken the clients yet: close them on any way out
             _close()
             raise
         total = len(assets)
@@ -1526,6 +1608,8 @@ def create_app(
                     outcome["error"] = f"write_back failed (caption computed; description may already be set): {exc}"
             return outcome
 
+        clients = _SharedClients(source, sink)
+
         async def _ndjson() -> Any:
             """Yield a progress line per asset, then a final completion summary line."""
             captioned = 0
@@ -1534,7 +1618,7 @@ def create_app(
                 for i, asset in enumerate(assets):
                     # Fetch + caption + write-back is blocking network/GPU work —
                     # run off the event loop so the stream flushes each line promptly.
-                    outcome = await asyncio.to_thread(_caption_one, asset)
+                    outcome = await clients.run(_caption_one, asset)
                     if "error" in outcome:
                         failed += 1
                     else:
@@ -1543,7 +1627,7 @@ def create_app(
                 logger.info("immich_caption_done", captioned=captioned, failed=failed)
                 yield json.dumps({"type": "complete", "total": total, "captioned": captioned, "failed": failed}) + "\n"
             finally:
-                _close()
+                clients.release()  # a caption still in its thread finishes its write-back before the clients close
 
         return StreamingResponse(
             _ndjson(),
