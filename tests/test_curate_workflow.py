@@ -295,6 +295,15 @@ def test_trim_torn_tail(tmp_path) -> None:
     curate.trim_torn_tail(tmp_path / "missing.jsonl")  # nothing to trim
 
 
+def test_trim_torn_tail_is_silent_on_an_empty_file(tmp_path, capsys) -> None:
+    """An empty errors.jsonl (a run with no errors) has no torn line to report."""
+    path = tmp_path / "errors.jsonl"
+    path.touch()
+    curate.trim_torn_tail(path)
+    assert path.read_bytes() == b""
+    assert "torn" not in capsys.readouterr().err
+
+
 def test_resume_recaptions_a_whole_row_that_lost_only_its_newline(library) -> None:
     """A last row cut just before its newline still parses. Resume trims it, so it must not also count as done:
     the image would be gone from raw.jsonl and never captioned again (audit pack-argus-lens-a971097ff9)."""

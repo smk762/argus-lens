@@ -222,7 +222,6 @@ def is_contradicted(claim: str, transcript: str) -> bool:
     return any(
         len(w) >= _NEAR_MISS_MIN_LEN and any(SequenceMatcher(None, w, r).ratio() >= _NEAR_MISS_RATIO for r in read)
         for w in words
-        if w not in _FUNCTION_WORDS  # as above: a long function word ("between") read is no evidence either
     )
 
 

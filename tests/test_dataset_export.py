@@ -145,6 +145,13 @@ def test_location_is_dropped_from_exif_at_any_depth() -> None:
     assert "gps" not in dumped and "51.5" not in dumped and "london" not in dumped
 
 
+def test_location_is_dropped_from_mappings_inside_lists() -> None:
+    """A GPS key in a list of regions is dropped too, and the list keeps its other fields and its type."""
+    exif = {"regions": [{"GPSLatitude": 1.5, "name": "face"}], "pair": ({"City": "London"}, 3)}
+    assert drop_location(exif) == {"regions": [{"name": "face"}], "pair": ({}, 3)}
+    assert exif["regions"][0]["GPSLatitude"] == 1.5  # the input is not modified
+
+
 def test_rows_do_not_alias_the_result() -> None:
     """Changing a row afterwards leaves the source result alone."""
     asset, result = _dataset()[0]

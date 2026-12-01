@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-01
+
 ### Added
 - **The dataset schema documents itself** (#161). Every table and column of the `lens` schema now carries a `COMMENT ON`, created by both write paths and by the Supabase migration, so a person or an agent querying the dataset can read what each holds. On Supabase the MCP server's read-only role (`supabase_read_only_user`) may now call `lens.match_captions`. The agent-query eval takes its comments from the schema (`exporters.dataset.COMMENT_STATEMENTS`), removes them for its plain MCP arm and restores them afterwards. A local stack needs `make supabase-reset` to pick up the changed migration.
 - **Postgres dataset exporter** (#161, first part). `exporters.postgres.PostgresDatasetExporter` writes captions to a
@@ -106,6 +108,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks posture alone.
 
 ### Fixed
+- **Dropping a contradicted posture word keeps an "and" that joins two noun phrases.** "A man standing and a dog barking nearby" became "a man a dog barking nearby"; it is now "A man and a dog barking nearby". "standing and smiling" still becomes "smiling".
+- **A glob with an unclosed brace finds images again.** `*.{png,jpg` matched nothing after brace groups arrived; the brace is dropped and its commas split, as before (`*.png` and `jpg`).
+- **Location fields inside a list are dropped from exported EXIF.** `drop_location` recursed into mappings only, so a GPS key in a list of regions reached the dataset. It now recurses through lists and tuples.
+- **An empty `errors.jsonl` no longer warns of a torn line** when `workflows/curate_index.py caption` resumes.
+- **The dataset exporter's docs say PostgreSQL 14+**, not 13+: the change feed uses `CREATE OR REPLACE TRIGGER`.
 - **The agent-query fixture loader can fetch every photo** (#161). 86 of the 200 fixture photos were downscaled by quarry before captioning, so their `sha256` matches no public URL and a load without local images stopped at the first one. `photos.json` now records `source_sha256`, the hash of the public original, and the loader checks a download against that.
 - **The Postgres dataset exporter lost writes made after a read.** `read_rows` left psycopg's implicit transaction
   open, so a later `write()` on the same connection was a savepoint that was never committed.

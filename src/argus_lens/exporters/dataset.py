@@ -306,8 +306,17 @@ def drop_location(exif: dict[str, Any]) -> dict[str, Any]:
         flat = str(key).lower().replace("_", "").replace("-", "").replace(" ", "").replace(":", "")
         if flat in _LOCATION_KEYS or any(part in flat for part in _LOCATION_KEY_PARTS):
             continue
-        kept[key] = drop_location(value) if isinstance(value, dict) else copy.deepcopy(value)
+        kept[key] = _without_location(value)
     return kept
+
+
+def _without_location(value: Any) -> Any:
+    """A copy of *value* with :func:`drop_location` applied to every mapping in it, inside lists and tuples too."""
+    if isinstance(value, dict):
+        return drop_location(value)
+    if isinstance(value, (list, tuple)):
+        return type(value)(_without_location(item) for item in value)
+    return copy.deepcopy(value)
 
 
 @dataclass(frozen=True)

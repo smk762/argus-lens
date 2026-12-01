@@ -77,6 +77,8 @@ def trim_torn_tail(path: Path) -> None:
         return
     with path.open("r+b") as fh:
         end = fh.seek(0, os.SEEK_END)
+        if not end:
+            return  # empty: nothing torn (errors.jsonl of a run with no errors)
         pos = end
         while pos > 0:
             step = min(64 * 1024, pos)

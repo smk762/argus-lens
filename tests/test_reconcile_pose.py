@@ -395,6 +395,8 @@ def test_posture_claims(tags: str, prose: str, claimed: tuple[str, ...] | None) 
         ("A woman sitting on a bench in a park.", "sitting", "A woman on a bench in a park."),
         ("A man is smiling and standing near a car.", "standing", "A man is smiling near a car."),
         ("A man is standing and smiling.", "standing", "A man is smiling."),
+        # A new noun phrase after "and" keeps it (release review of v0.16.0)
+        ("A man standing and a dog barking nearby.", "standing", "A man and a dog barking nearby."),
         ("Standing in a field, a man waves.", "standing", "In a field, a man waves."),
         ("A woman, sitting, reads.", "sitting", "A woman reads."),
         ("A man is standing up in a field.", "standing", "A man is in a field."),

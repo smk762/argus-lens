@@ -216,7 +216,9 @@ def _expand_braces(pattern: str) -> list[str]:
             if not depth:
                 break
     else:
-        return _expand_braces(pattern[:start] + pattern[start + 1 :])
+        # Unmatched: drop the brace, then split on the commas it was hiding ("*.{png,jpg" -> "*.png", "jpg").
+        unbraced = pattern[:start] + pattern[start + 1 :]
+        return [expanded for part in _split_top_level(unbraced) for expanded in _expand_braces(part)]
     prefix, body, suffix = pattern[:start], pattern[start + 1 : end], pattern[end + 1 :]
     return [
         expanded for alternative in _split_top_level(body) for expanded in _expand_braces(prefix + alternative + suffix)
