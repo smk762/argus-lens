@@ -152,6 +152,27 @@ def test_location_is_dropped_from_mappings_inside_lists() -> None:
     assert exif["regions"][0]["GPSLatitude"] == 1.5  # the input is not modified
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["IPTC:City", "XMP-photoshop:City", "XMP-photoshop:Country", "IPTC:Province-State", "Xmp.photoshop.City",
+     "Iptc.Application2.CountryName", "XMP:CountryCode", "IPTC:Sub-location"],
+)  # fmt: skip
+def test_a_namespaced_location_key_is_dropped(key: str) -> None:
+    """exiftool's group prefix or Exiv2's dotted path does not hide a city, state or country."""
+    assert drop_location({key: "London", "XMP-photoshop:Credit": "me"}) == {"XMP-photoshop:Credit": "me"}
+
+
+def test_no_comment_promises_a_unique_name() -> None:
+    """``asset.name`` has no UNIQUE constraint, so the comments an agent reads must not say it is unique."""
+    from argus_lens.exporters.dataset import COMMENT_STATEMENTS, SCHEMA_STATEMENTS
+
+    assert not any("UNIQUE" in statement and "name" in statement for statement in SCHEMA_STATEMENTS)
+    comments = [s for s in COMMENT_STATEMENTS if "lens.asset IS" in s or "lens.asset.name IS" in s]
+    assert len(comments) == 2
+    assert all("(unique)" not in s and "Unique." not in s for s in comments)
+    assert "sha256 is the identity" in comments[1]
+
+
 def test_rows_do_not_alias_the_result() -> None:
     """Changing a row afterwards leaves the source result alone."""
     asset, result = _dataset()[0]

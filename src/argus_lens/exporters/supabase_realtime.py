@@ -85,8 +85,11 @@ class CaptionChangeSubscriber:
         channel: str = DEFAULT_CHANNEL,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        if poll_interval <= 0 or page < 1 or attempts < 1:
-            raise ValueError("poll_interval must be > 0, and page and attempts >= 1")
+        if poll_interval <= 0:
+            raise ValueError(f"poll_interval must be > 0, not {poll_interval}")
+        for name, value in (("page", page), ("attempts", attempts)):
+            if value < 1:
+                raise ValueError(f"{name} must be >= 1, not {value}")
         self._client = client
         self._cursor = after
         self._poll_interval = poll_interval

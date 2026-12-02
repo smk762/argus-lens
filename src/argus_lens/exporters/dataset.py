@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -214,9 +215,9 @@ VECTOR_STATEMENTS: tuple[str, ...] = (
 # measured what these are worth: see docs/supabase-writeup.md.
 COMMENT_STATEMENTS: tuple[str, ...] = (
     f"""COMMENT ON SCHEMA {SCHEMA} IS 'Photos and the captions argus-lens wrote for them. A photo (asset) has one or more captions, numbered by version; variants, fragments and embeddings hang off a caption.'""",
-    f"""COMMENT ON TABLE {SCHEMA}.asset IS 'One row per photo. Refer to a photo by name (unique).'""",
+    f"""COMMENT ON TABLE {SCHEMA}.asset IS 'One row per photo, keyed by sha256. People refer to a photo by name, but two photos can share one.'""",
     f"""COMMENT ON COLUMN {SCHEMA}.asset.sha256 IS 'sha256 of the image bytes; the photo''s identity and the join key (caption.asset_sha256).'""",
-    f"""COMMENT ON COLUMN {SCHEMA}.asset.name IS 'File name people use for the photo. Unique.'""",
+    f"""COMMENT ON COLUMN {SCHEMA}.asset.name IS 'File name people use for the photo. Not unique: two different images can have the same name; sha256 is the identity.'""",
     f"""COMMENT ON COLUMN {SCHEMA}.asset.uri IS 'Where the original image came from.'""",
     f"""COMMENT ON COLUMN {SCHEMA}.asset.width IS 'Pixels.'""",
     f"""COMMENT ON COLUMN {SCHEMA}.asset.height IS 'Pixels.'""",
@@ -291,23 +292,38 @@ def embedding_row(asset_sha256: str, version: int, model: str, vector: Iterable[
 
 
 _LOCATION_KEY_PARTS = ("gps", "latitude", "longitude", "altitude", "location", "geotag", "geolocation")
-_LOCATION_KEYS = frozenset({"lat", "lon", "lng", "long", "alt", "city", "state", "country", "sublocation"})
+_LOCATION_KEYS = frozenset(
+    {
+        "lat", "lon", "lng", "long", "alt", "city", "state", "country", "sublocation",
+        "countryname", "countrycode", "provincestate", "province",
+    }
+)  # fmt: skip
+# What separates a namespace from a field name: exiftool's "IPTC:City", Exiv2's "Xmp.photoshop.City", a path.
+_KEY_SEPARATORS = re.compile(r"[:./]")
 
 
 def drop_location(exif: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of *exif* without any field that says where the photo was taken, at any depth.
 
     Dropped: a key containing ``gps``, ``latitude``, ``longitude``, ``altitude``, ``location`` or ``geotag`` (so
-    ``GPSInfo``, ``GPSLatitude``, ``gps_longitude``, ``LocationCreated``), and the bare keys ``lat``, ``lon``,
-    ``lng``, ``alt``, ``city``, ``state``, ``country`` and ``sublocation``.
+    ``GPSInfo``, ``GPSLatitude``, ``gps_longitude``, ``LocationCreated``), and a key whose field name is one of
+    ``lat``, ``lon``, ``lng``, ``alt``, ``city``, ``state``, ``country``, ``sublocation``, ``countryname``,
+    ``countrycode``, ``provincestate`` or ``province``, bare or after a namespace (``IPTC:City``,
+    ``Xmp.photoshop.City``, ``IPTC:Province-State``).
     """
     kept: dict[str, Any] = {}
     for key, value in exif.items():
-        flat = str(key).lower().replace("_", "").replace("-", "").replace(" ", "").replace(":", "")
-        if flat in _LOCATION_KEYS or any(part in flat for part in _LOCATION_KEY_PARTS):
+        flat = _flat_key(str(key))
+        field = _flat_key(_KEY_SEPARATORS.split(str(key))[-1])
+        if field in _LOCATION_KEYS or flat in _LOCATION_KEYS or any(part in flat for part in _LOCATION_KEY_PARTS):
             continue
         kept[key] = _without_location(value)
     return kept
+
+
+def _flat_key(key: str) -> str:
+    """*key* lowercased without separators, so ``GPS_Latitude`` and ``gps-latitude`` compare equal."""
+    return re.sub(r"[_\-\s:./]", "", key.lower())
 
 
 def _without_location(value: Any) -> Any:

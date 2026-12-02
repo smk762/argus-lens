@@ -668,9 +668,11 @@ def cmd_export(args: argparse.Namespace) -> None:
     if args.ids:
         wanted = {line.split("\t", 1)[0].strip() for line in Path(args.ids).read_text().splitlines() if line.strip()}
         rows = [r for r in rows if r["image_id"] in wanted]
+    names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
     if args.single_person:
         rows = [r for r in rows if not r["subjects"].get("multiple")]
     written = 0
+    kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
         caption = row["variants"].get(args.variant)
         if caption is None:
@@ -689,8 +691,35 @@ def cmd_export(args: argparse.Namespace) -> None:
             else:
                 os.symlink(src, image_out)
         (out_dir / f"{stem}.txt").write_text(caption, encoding="utf-8")
+        kept[row["name"]].add(stem)
         written += 1
-    print(f"exported {written} images to {dest} ({args.target}/{args.variant})")
+    pruned = _prune_export(dest, names_in_scope, kept)
+    note = f", removed {pruned} files an earlier export left that this selection excludes" if pruned else ""
+    print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
+
+
+# The stem export gives a file: <shoot_id>_<file stem>_<first 8 hex of the image_id>.
+_EXPORT_STEM = re.compile(r"_[0-9a-f]{8}$")
+
+
+def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int:
+    """Remove export's own image/.txt pairs under ``dest/<name>`` that this run did not write; return how many.
+
+    Kohya trains on every file in the folder, so an image a narrower re-export (``--single-person``, a smaller
+    ``--ids``) leaves out must go, not linger from the earlier run. Only files named the way export names them are
+    touched; anything else in the folder is left alone.
+    """
+    removed = 0
+    for name in names:
+        out_dir = dest / name
+        if not out_dir.is_dir():
+            continue
+        for path in out_dir.iterdir():
+            is_ours = path.suffix.lower() in IMAGE_EXTS | {".txt"} and _EXPORT_STEM.search(path.stem)
+            if is_ours and path.stem not in kept.get(name, set()) and (path.is_file() or path.is_symlink()):
+                path.unlink()
+                removed += 1
+    return removed
 
 
 # --------------------------------------------------------------------------- cli

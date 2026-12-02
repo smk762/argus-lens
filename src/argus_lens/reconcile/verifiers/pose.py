@@ -235,6 +235,8 @@ def judge(stance: str | None, dispute: AttributeDispute) -> str | None:
       dispute gets the stance's word only when the tags say it too, so a correction has two signals behind it.
     * **Keep the prose**: in a ``pose`` dispute that no correction backs, a stance that rules out every tag word
       returns a claimed word, so the default verifier can't rewrite the prose to a word the measurement contradicts.
+      It prefers a claimed word the stance does not rule out. When the stance rules out every claimed word too,
+      the prose still stands: rewriting it to a tag word the stance also rules out would be no better.
     * Anything else abstains.
     """
     rule = STANCE_RULES.get(stance or "")
@@ -251,7 +253,7 @@ def judge(stance: str | None, dispute: AttributeDispute) -> str | None:
             return rule.writes
     tags = {t.lower() for t in dispute.tags_say}
     if not dispute.is_claim and tags and tags <= rule.rules_out:
-        return sorted(claimed)[0]
+        return sorted(claimed - rule.rules_out or claimed)[0]
     return None
 
 
