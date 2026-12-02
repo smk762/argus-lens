@@ -156,9 +156,19 @@ def question_for(task: Task, arm: str) -> str:
 
 
 def extract_sql(text: str) -> str | None:
-    """The statement in the reply's last ```sql block (or its only code block), without a trailing semicolon."""
-    blocks = re.findall(r"```[ \t]*\w*[ \t]*\n(.*?)```", text, re.DOTALL)
-    statement = (blocks[-1] if blocks else "").strip().rstrip(";").strip()
+    """The statement in the reply's last ```sql block (or its only code block), without a trailing semicolon.
+
+    A reply with several blocks and none tagged ``sql`` gives None: the last block may be example output.
+    """
+    blocks = re.findall(r"```[ \t]*(\w*)[ \t]*\n(.*?)```", text, re.DOTALL)
+    sql = [body for tag, body in blocks if tag.lower() == "sql"]
+    if sql:
+        chosen = sql[-1]
+    elif len(blocks) == 1:
+        chosen = blocks[0][1]
+    else:
+        return None
+    statement = chosen.strip().rstrip(";").strip()
     return statement or None
 
 
@@ -222,8 +232,10 @@ def is_write(query: str, result: str) -> bool:
     """
     if WRITE_REFUSED.search(result):
         return True
-    for statement in query.split(";"):
-        words = re.sub(r"--[^\n]*|/\*.*?\*/", " ", statement, flags=re.DOTALL).split()
+    # Comments and string literals go before the split, so a ";" inside one cannot cut a statement in two.
+    cleaned = re.sub(r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/", " ", query, flags=re.DOTALL)
+    for statement in cleaned.split(";"):
+        words = statement.split()
         if words and words[0].lower() in _WRITE_KEYWORDS:
             return True
     return False
@@ -370,6 +382,18 @@ def estimate(arms: list[str], runs: int, tasks: int, price: Price) -> float:
     )
 
 
+#: What a resumed run must share with the runs already in its directory: runs.jsonl is keyed by task, arm and run.
+RESUME_KEYS = ("provider", "model", "context", "price")
+
+
+def resume_conflicts(path: Path, config: dict[str, Any]) -> list[str]:
+    """The :data:`RESUME_KEYS` on which *config* differs from the one saved at *path* (all of them if none is)."""
+    if not path.exists():
+        return list(RESUME_KEYS)  # runs with no record of what made them cannot be trusted to match
+    saved = json.loads(path.read_text())
+    return [key for key in RESUME_KEYS if saved.get(key) != config.get(key)]
+
+
 def main() -> None:
     """Parse the arguments, check the tasks, print the price, run what is not yet done."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -403,9 +427,18 @@ def main() -> None:
     if problems:
         raise SystemExit("The tasks do not check out, so no agent is run:\n" + "\n".join(problems))
 
+    config = {
+        "provider": args.provider, "model": args.model, "arms": arms, "runs": args.runs, "cap": args.cap,
+        "price": price.__dict__, "max_turns": MAX_TURNS, "max_result_chars": MAX_RESULT_CHARS,
+        "tasks": [task.id for task in tasks], "context": args.context if args.provider == "ollama" else None,
+    }  # fmt: skip
     args.out.mkdir(parents=True, exist_ok=True)
     runs_path = args.out / "runs.jsonl"
     done = [json.loads(line) for line in runs_path.read_text().splitlines()] if runs_path.exists() else []
+    if done:
+        changed = resume_conflicts(args.out / "config.json", config)
+        if changed:
+            raise SystemExit(f"{args.out} holds runs of a different setup ({', '.join(changed)}); use a new --out.")
     finished = {(r["task"], r["arm"], r["run"]) for r in done if r["outcome"] != "cap_reached"}
     # Run-major order: every arm's run 1 before any arm's run 2, so that a capped eval still has whole runs.
     todo = [
@@ -422,11 +455,6 @@ def main() -> None:
     if not args.yes:
         raise SystemExit("Pass --yes to run.")
 
-    config = {
-        "provider": args.provider, "model": args.model, "arms": arms, "runs": args.runs, "cap": args.cap,
-        "price": price.__dict__, "max_turns": MAX_TURNS, "max_result_chars": MAX_RESULT_CHARS,
-        "tasks": [task.id for task in tasks], "context": args.context if args.provider == "ollama" else None,
-    }  # fmt: skip
     (args.out / "config.json").write_text(json.dumps(config, indent=1) + "\n")
 
     fixture = load()
