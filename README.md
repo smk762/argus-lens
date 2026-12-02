@@ -143,6 +143,11 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 Details are in [HTTP server](https://github.com/smk762/argus-lens/blob/dev/docs/server.md) and
 [Backends and prompts](https://github.com/smk762/argus-lens/blob/dev/docs/backends.md#remote-code-trust_remote_code).
 
+## Decisions
+
+[Architecture decision records](https://github.com/smk762/argus-lens/blob/dev/docs/adr/README.md) say why lens is built
+the way it is, one decision per file.
+
 ## Part of the Argus suite
 
 ```
