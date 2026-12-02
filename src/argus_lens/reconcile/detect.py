@@ -87,7 +87,9 @@ _PERSON_SUBJECTS: frozenset[str] = frozenset(
 )
 # Words that sit between a subject and its posture word without changing who it is about:
 # "a man IS smiling AND standing", "a woman, sitting, reads", "she is QUIETLY sitting".
-_SUBJECT_GAP = frozenset({"is", "are", "was", "were", "be", "being", "been", "who", "that", "and", "also", "still", ","})
+_SUBJECT_GAP = frozenset(
+    {"is", "are", "was", "were", "be", "being", "been", "who", "that", "and", "also", "still", ","}
+)
 # Words between a sentence-opening posture phrase's comma and its subject: "Standing in a field, A YOUNG man waves."
 _SUBJECT_LEAD = frozenset({"a", "an", "the", "one", "this", "that", "her", "his", "their", "young", "old", "elderly"})
 _SENTENCE = re.compile(r"[^.!?]+")
@@ -116,8 +118,8 @@ def _always_about_a_person(prose: str, term: str) -> bool:
     """
     for sentence in _SENTENCE.findall(prose.lower()):
         tokens = _TOKEN.findall(sentence)
-        for i, token in enumerate(tokens):
-            if token == term and not _has_person_subject(tokens, i):
+        for i, word in enumerate(tokens):
+            if word == term and not _has_person_subject(tokens, i):
                 return False
     return True
 
