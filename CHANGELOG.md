@@ -7,12 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- **Reconciling runs after the caption's GPU lease is released** (#183): the pose check, OCR and VQA calls no longer
-  run while lens holds the GPU, so a sibling sharing it (argus-puppet, a local VQA model) can lease and answer
-  instead of failing every check after its retries. A verifier that runs a model on lens's GPU (`molmo`, `florence`
-  on CUDA) leases around each model call, with the caption's lease kind. Every caption that reconciles holds the
-  lease for less time.
+### Added
+- **`metadata.backends` records which models made a caption** (#188): `{tag, tag_model, prose, prose_model,
+  prompt_preset}` on every live caption, and so in the lineage store. A hybrid names both stages, and a prose-only
+  backend or a tagger alone leaves the other side `null`. Model ids come from the backend (`qwen3-vl:8b-instruct`, the
+  Florence-2/BLIP-2 checkpoint, the WD14 repo), and `prompt_preset` is the openai-compat preset name, or `"custom"`.
+  Base URLs, keys and custom prompt text are never recorded. For argus-lightbox's "Captioned by" line.
 
 ### Changed
 - **OCR text reads send `X-Argus-Priority`** (#185): the OCR verifier passes lens's class for the caption in hand
@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A posture word about something other than a person is no posture claim** (#182): "A dog sitting next to a
   woman" no longer has its correct "sitting" judged against puppet's measured woman and dropped. A claim needs every
   use of the word to have a person (or a pronoun) as its subject; a use lens can't place stays unchecked.
+- **Reconciling runs after the caption's GPU lease is released** (#183): the pose check, OCR and VQA calls no longer
+  run while lens holds the GPU, so a sibling sharing it (argus-puppet, a local VQA model) can lease and answer
+  instead of failing every check after its retries. A verifier that runs a model on lens's GPU (`molmo`, `florence`
+  on CUDA) leases around each model call, with the caption's lease kind. Every caption that reconciles holds the
+  lease for less time.
 
 ## [0.16.0] - 2026-12-01
 

@@ -33,6 +33,7 @@ Each row names the check that enforces it. A rule marked **UNENFORCED** or **Par
 | Lens grows its own XMP writer or GPU coordinator (use `argus_cortex.xmp` / `argus_cortex.gpu`) | `test_shared_modules` (source scan) |
 | **Wire schema** | |
 | A `CaptionResult` field or `caption_variants` key is renamed or dropped (argus-studio and lightbox read them) | `test_wire_schema` |
+| A `metadata.backends` key is renamed or dropped, or it records a base URL, an API key or custom prompt text | `test_wire_schema::test_metadata_backends_keys_are_stable`, `test_caption_provenance::test_metadata_never_carries_the_url_the_key_or_custom_prompt_text` |
 | A manifest major other than 1.x/2.x is accepted | `test_manifest_endpoint::test_manifest_rejects_unsupported_major_version` |
 | **Server safety** | |
 | A folder, manifest or immich path escapes the source root (absolute, `..` or symlink) | `test_folder_endpoints::test_caption_folder_rejects_path_outside_root`, `test_manifest_endpoint::test_manifest_symlink_out_of_the_root_is_refused` |

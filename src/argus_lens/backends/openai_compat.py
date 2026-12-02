@@ -171,6 +171,11 @@ class OpenAICompatBackend(CloudBackend):
         return self._model_id or os.environ.get("ARGUS_OPENAI_COMPAT_MODEL") or _DEFAULT_MODEL
 
     @property
+    def prompt_preset(self) -> str:
+        """The ``PROMPT_PRESETS`` name in use, or ``"custom"`` for literal text, which is never recorded (#188)."""
+        return self._prompt if self._prompt in PROMPT_PRESETS else "custom"
+
+    @property
     def user_prompt(self) -> str:
         """The user-turn text sent with each image (preset name resolved)."""
         return PROMPT_PRESETS.get(self._prompt, self._prompt)

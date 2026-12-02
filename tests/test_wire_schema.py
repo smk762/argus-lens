@@ -52,3 +52,17 @@ def test_every_result_carries_every_variant_key(tags: str, prose: str) -> None:
     result = compose_caption_result(trigger_word="ohwx", tags=tags, prose=prose, target_profile=CaptionTargetProfile())
     assert set(result.caption_variants) == VARIANT_KEYS
     assert list(dataclasses.asdict(result)) == CAPTION_RESULT_FIELDS
+
+
+# argus-lightbox's "Captioned by" line reads these (#188). Adding a key is fine; renaming or dropping one breaks it.
+BACKENDS_METADATA_KEYS = {"tag", "tag_model", "prose", "prose_model", "prompt_preset"}
+
+
+def test_metadata_backends_keys_are_stable() -> None:
+    """A live caption's ``metadata["backends"]`` carries every key lightbox reads."""
+    from PIL import Image
+
+    from tests.test_eval import _stub_engine
+
+    result = _stub_engine(tags="1girl", prose="A woman.").caption(Image.new("RGB", (8, 8)))
+    assert set(result.metadata["backends"]) == BACKENDS_METADATA_KEYS
