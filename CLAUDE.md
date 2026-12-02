@@ -77,6 +77,7 @@ Each row names the check that enforces it. A rule marked **UNENFORCED** or **Par
 - Versions come from git tags (`hatch-vcs`). Never hand-edit one; tag `vX.Y.Z` to release.
 - Use `structlog`. Ruff line length is 120. `interrogate` requires 80% docstring coverage in CI. Python ≥ 3.11.
 - `make dev` / `make check`. One test: `uv run --no-sync pytest tests/test_assembly.py::test_name -q`.
+- **Why the rules above exist** is in [docs/adr/](docs/adr/README.md), one ADR per decision. Check it before reversing one, and write a new ADR (superseding the old) when a PR changes a decision.
 
 ## Branches
 
