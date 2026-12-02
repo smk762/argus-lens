@@ -282,8 +282,8 @@ def test_resume_from_a_saved_cursor_and_bad_settings() -> None:
         await second.stop()
 
     asyncio.run(scenario())
-    for bad in ({"poll_interval": 0}, {"page": 0}, {"attempts": 0}):
-        with pytest.raises(ValueError, match="poll_interval"):
+    for bad, name in (({"poll_interval": 0}, "poll_interval"), ({"page": 0}, "page"), ({"attempts": 0}, "attempts")):
+        with pytest.raises(ValueError, match=rf"^{name} must"):  # each bad setting is named for itself
             CaptionChangeSubscriber(object(), **bad)
 
 
