@@ -14,10 +14,11 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from argus_lens.backends._download import prefetch_hf_snapshot
 from argus_lens.backends.florence2 import default_model_id, load_florence
 from argus_lens.gpu.capacity import estimate_footprint_mb
 from argus_lens.reconcile.color_sample import Box, dominant_color_name
-from argus_lens.reconcile.gpu_lease import model_lease
+from argus_lens.reconcile.gpu_lease import Prefetch, model_lease
 from argus_lens.reconcile.types import Verdict
 from argus_lens.remote_code import ENV_VAR, RemoteCodeRefused, resolve_trust_remote_code
 
@@ -64,6 +65,11 @@ class FlorenceGroundingVerifier:
         self._processor = None
         self._load_lock = threading.Lock()
         self._cold_start_lock = threading.Lock()  # single-flights a cold load's lease (model_lease)
+        self._prefetch = Prefetch(self.prefetch)
+
+    def prefetch(self) -> None:
+        """Fetch the Florence-2 weights into the HF cache, outside the GPU lease (#191)."""
+        prefetch_hf_snapshot(self.model_id)
 
     def _ground(self, image: Image.Image, phrase: str) -> list[Box]:
         """Return bounding boxes for *phrase* via Florence phrase-grounding."""
@@ -85,8 +91,11 @@ class FlorenceGroundingVerifier:
         """Run one Florence task on *image* and return the raw decoded text.
 
         On CUDA this takes its own GPU lease, because reconciling runs outside the
-        caption's (#183). The lease is sized for a load only while the model is cold.
+        caption's (#183). The lease is sized for a load only while the model is cold. The weights are
+        downloaded first, with no lease held (#191).
         """
+        if self._model is None:
+            self._prefetch.ensure()
         with model_lease(
             self.device,
             caller=self.name,
