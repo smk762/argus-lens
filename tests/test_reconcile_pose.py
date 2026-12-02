@@ -381,6 +381,15 @@ def test_a_pose_image_goes_nowhere_but_lens_pose_url(monkeypatch: pytest.MonkeyP
         ("room, sofa", "A cosy sitting room with a sofa.", None),  # a thing, not a posture
         ("desk", "A standing desk by the window.", None),
         ("1girl", "A woman smiling at the camera.", None),
+        # The word must be about a person: puppet measures the woman, not the dog (#182)
+        ("1girl, dog", "A dog sitting next to a woman.", None),
+        ("1girl, dog", "A woman sitting next to a dog sitting on the grass.", None),  # one use is the dog's
+        ("1girl, cat", "Sitting on a sofa, the cat sleeps beside a woman.", None),
+        ("1girl, dress", "A woman in a red dress sitting on a bench.", None),  # can't tell: unchecked, kept
+        ("1boy", "A man is smiling and standing near a car.", ("standing",)),
+        ("1girl", "A woman, sitting, reads.", ("sitting",)),
+        ("1girl", "She is quietly sitting on the steps.", ("sitting",)),
+        ("1girl", "Kneeling in the sand, a young woman builds a castle.", ("kneeling",)),
     ],
 )
 def test_posture_claims(tags: str, prose: str, claimed: tuple[str, ...] | None) -> None:
