@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Reconciling runs after the caption's GPU lease is released** (#183): the pose check, OCR and VQA calls no longer
+  run while lens holds the GPU, so a sibling sharing it (argus-puppet, a local VQA model) can lease and answer
+  instead of failing every check after its retries. A verifier that runs a model on lens's GPU (`molmo`, `florence`
+  on CUDA) leases around each model call, with the caption's lease kind. Every caption that reconciles holds the
+  lease for less time.
+
 ### Changed
 - **OCR text reads send `X-Argus-Priority`** (#185): the OCR verifier passes lens's class for the caption in hand
   (`interactive` for one image, `batch` for a multi-image job) to `OcrClient.read(priority=)`, as the pose check

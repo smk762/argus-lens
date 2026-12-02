@@ -1,0 +1,150 @@
+"""Reconciling runs outside the caption's GPU lease; a local GPU verifier leases around its own model call (#183)."""
+
+from __future__ import annotations
+
+import contextlib
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from argus_lens.backends.hybrid import HybridPipeline
+from argus_lens.engine import ArgusLens
+from argus_lens.reconcile.gpu_lease import gpu_lease, verifier_lease
+from argus_lens.reconcile.types import AttributeDispute, Verdict
+from tests.test_eval import _StubProse, _StubTag
+
+_IMG = Image.new("RGB", (8, 8))
+
+
+class _Coordinator:
+    """Records each lease's arguments and whether a lease is held."""
+
+    name = "rec"
+
+    def __init__(self) -> None:
+        self.held = 0
+        self.leases: list[dict[str, Any]] = []
+
+    @contextlib.contextmanager
+    def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
+        self.leases.append({"caller": caller, "min_vram_mb": min_vram_mb, **kwargs})
+        self.held += 1
+        try:
+            yield
+        finally:
+            self.held -= 1
+
+
+class _SiblingVerifier:
+    """Stands in for an HTTP verifier (puppet, OCR, VQA): records whether lens held a lease when it was asked."""
+
+    name = "sibling"
+
+    def __init__(self, coordinator: _Coordinator) -> None:
+        self.coordinator = coordinator
+        self.held_when_asked: list[int] = []
+
+    def verify(self, image: Image.Image, dispute: AttributeDispute) -> Verdict:  # noqa: D102
+        self.held_when_asked.append(self.coordinator.held)
+        return Verdict(subject=dispute.subject, value=None, source=self.name)
+
+
+class _LocalGpuVerifier:
+    """Stands in for Molmo/Florence on CUDA: its model call takes the engine's lease."""
+
+    name = "local-gpu"
+
+    def __init__(self, coordinator: _Coordinator, device: str = "cuda") -> None:
+        self.coordinator = coordinator
+        self.device = device
+        self.held_in_call: list[int] = []
+
+    def verify(self, image: Image.Image, dispute: AttributeDispute) -> Verdict:  # noqa: D102
+        with gpu_lease(self.device, caller=self.name, min_vram_mb=1234):
+            self.held_in_call.append(self.coordinator.held)
+        return Verdict(subject=dispute.subject, value=None, source=self.name)
+
+
+def _engine(verifier_for, tags: str = "1girl, red_dress", prose: str = "A woman in a blue dress."):  # noqa: ANN001, ANN202
+    """A GPU-leased hybrid engine whose tags and prose disagree on colour, so the verifier is asked."""
+    coordinator = _Coordinator()
+    pipeline = HybridPipeline(tag_backend=_StubTag(tags), prose_backend=_StubProse(prose))
+    pipeline.requires_gpu = True  # a local backend: the caption takes a lease
+    verifier = verifier_for(coordinator)
+    return ArgusLens(backend=pipeline, coordinator=coordinator, verifier=verifier), coordinator, verifier
+
+
+def test_a_sibling_call_runs_with_no_lease_held() -> None:
+    """The caption's lease is released before the reconciler calls a sibling, so a GPU-sharing sibling can lease."""
+    engine, coordinator, verifier = _engine(_SiblingVerifier)
+    engine.caption(_IMG)
+    assert [lease["caller"] for lease in coordinator.leases] == ["hybrid"]  # the caption leased...
+    assert verifier.held_when_asked == [0]  # ...and had let go when the sibling was asked
+
+
+@pytest.mark.parametrize(("batch", "kind"), [(False, "caption"), (True, "caption-batch")])
+def test_a_local_gpu_verifier_leases_with_the_captions_kind(batch: bool, kind: str) -> None:
+    """A model call on lens's GPU takes its own lease, of the caption's kind, after the caption's is released."""
+    engine, coordinator, verifier = _engine(_LocalGpuVerifier)
+    engine.caption_batch([_IMG]) if batch else engine.caption(_IMG)
+    assert verifier.held_in_call == [1]  # its own lease, not the caption's still held
+    (caption, verify) = coordinator.leases
+    assert (caption["caller"], caption["kind"]) == ("hybrid", kind)
+    assert verify == {"caller": "local-gpu", "min_vram_mb": 1234, "kind": kind}
+
+
+def test_a_cpu_verifier_takes_no_lease() -> None:
+    """Florence on its default CPU device leases nothing."""
+    engine, coordinator, verifier = _engine(lambda c: _LocalGpuVerifier(c, device="cpu"))
+    engine.caption(_IMG)
+    assert verifier.held_in_call == [0]
+    assert [lease["caller"] for lease in coordinator.leases] == ["hybrid"]
+
+
+def test_gpu_lease_outside_a_caption_holds_nothing() -> None:
+    """With no engine captioning, there is no coordinator to lease from: the call just runs."""
+    assert verifier_lease.get() is None
+    with gpu_lease("cuda", caller="x", min_vram_mb=1):
+        pass
+
+
+def test_florence_leases_a_load_then_nothing_while_resident(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Florence on CUDA asks for its footprint while cold and 0 once resident, since its weights already count."""
+    from argus_lens.reconcile.verifiers import florence
+
+    class _Inputs(dict):
+        def to(self, device: str) -> _Inputs:  # noqa: D102
+            return self
+
+    class _Processor:
+        def __call__(self, **_: Any) -> _Inputs:
+            return _Inputs(input_ids=None, pixel_values=None)
+
+        def batch_decode(self, generated: Any, **_: Any) -> list[str]:  # noqa: D102
+            return ["text"]
+
+        def post_process_generation(self, text: str, **_: Any) -> dict:  # noqa: D102
+            return {"<OCR>": "HELLO"}
+
+    class _Model:
+        def to(self, device: str) -> _Model:  # noqa: D102
+            return self
+
+        def generate(self, **_: Any) -> str:  # noqa: D102
+            return "ids"
+
+    monkeypatch.setattr(florence, "load_florence", lambda *a, **k: (_Processor(), _Model()))
+    coordinator = _Coordinator()
+    verifier = florence.FlorenceGroundingVerifier(device="cuda", trust_remote_code=False)
+    claim = AttributeDispute(kind="text", subject="text", tags_say=(), prose_says=("HELLO",))
+    token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
+    try:
+        assert verifier.verify(_IMG, claim).value == "HELLO"
+        verifier.verify(_IMG, claim)
+    finally:
+        verifier_lease.reset(token)
+    assert [(lease["caller"], lease["min_vram_mb"]) for lease in coordinator.leases] == [
+        ("florence", 2500),
+        ("florence", 0),
+    ]
