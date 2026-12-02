@@ -615,6 +615,10 @@ class ArgusLens:
         model mid-inference) and stamps idleness at both boundaries. The lease
         serialises heavy GPU work against other tenants; cloud backends (no GPU
         footprint) bypass it. *kind* names the work for the broker (#118).
+
+        Reconciling runs after the lease is released, still marked busy (#183):
+        a sibling it calls (argus-puppet, retina OCR, a VQA host) may share the
+        GPU and need a lease of its own to answer.
         """
         from argus_lens.gpu import resolve_min_vram_mb  # noqa: PLC0415
 
@@ -650,13 +654,9 @@ class ArgusLens:
                     if use_lease
                     else contextlib.nullcontext()
                 )
-                # A sibling the reconciler calls (argus-puppet) gets this work's priority class.
-                priority = sibling_priority.set(priority_for_lease_kind(kind))
-                try:
-                    with lease:
-                        return self._infer_locked(pil)
-                finally:
-                    sibling_priority.reset(priority)
+                with lease:
+                    tags, prose = self._infer_locked(pil)
+            return self._reconcile(pil, tags, prose, kind)
         finally:
             with self._load_lock:
                 self._active -= 1
@@ -694,17 +694,37 @@ class ArgusLens:
             on_retry=_on_retry,
         )
 
-        # Reconcile prose colour/pose claims that contradict the tags (#36).
-        if self._reconciler is not None and tags and prose:
-            outcome = self._reconciler.reconcile(pil, tags, prose)
-            if outcome.changes:
-                logger.info("reconciled_prose", changes=[c.__dict__ for c in outcome.changes])
-            if outcome.errors:
-                # A GPU verifier may have OOM'd; free the cache before the next image.
-                clear_gpu_cache()
-            prose = outcome.prose
-
         return tags, prose
+
+    def _reconcile(self, pil: Image.Image, tags: str, prose: str, kind: str) -> tuple[str, str]:
+        """Fix prose colour/pose/count/text claims the tags or the image contradict (#36), outside the lease.
+
+        A sibling the reconciler calls (argus-puppet, retina OCR) gets this work's
+        priority class. A verifier that runs a model on lens's GPU (Molmo, Florence
+        on CUDA) leases it around each model call, with this caption's *kind*
+        (:mod:`argus_lens.reconcile.gpu_lease`, #183).
+        """
+        if self._reconciler is None or not tags or not prose:
+            return tags, prose
+        from argus_lens.reconcile.gpu_lease import verifier_lease  # noqa: PLC0415 - optional feature
+
+        def lease(caller: str, min_vram_mb: int) -> contextlib.AbstractContextManager[object]:
+            """Lease the GPU for one verifier model call, as this caption's kind."""
+            return self._coordinator.lease(caller=caller, min_vram_mb=min_vram_mb, kind=kind)
+
+        priority = sibling_priority.set(priority_for_lease_kind(kind))
+        leasing = verifier_lease.set(lease)
+        try:
+            outcome = self._reconciler.reconcile(pil, tags, prose)
+        finally:
+            verifier_lease.reset(leasing)
+            sibling_priority.reset(priority)
+        if outcome.changes:
+            logger.info("reconciled_prose", changes=[c.__dict__ for c in outcome.changes])
+        if outcome.errors:
+            # A GPU verifier may have OOM'd; free the cache before the next image.
+            clear_gpu_cache()
+        return tags, outcome.prose
 
     def _replay_lookup(self, asset: ImageAsset, name: str | None = None) -> CaptionResult:
         """Return the recorded caption for *asset* from the cortex lineage store (#45).

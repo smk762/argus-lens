@@ -18,6 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OCR text reads send `X-Argus-Priority`** (#185): the OCR verifier passes lens's class for the caption in hand
   (`interactive` for one image, `batch` for a multi-image job) to `OcrClient.read(priority=)`, as the pose check
   already does. argus-retina's OCR server doesn't rank by it yet. Requires `argus-cortex>=0.18.1`.
+- **The `openai-compat` reconcile verifier asks once** (#184): a VQA host it can't connect to no longer costs three
+  connect timeouts per dispute mid-caption; the failure is a counted reconcile error and the prose stands.
+  `VisionChat.ask` takes `attempts=`; the offline faithfulness judge keeps three tries.
+
+### Fixed
+- **A posture word about something other than a person is no posture claim** (#182): "A dog sitting next to a
+  woman" no longer has its correct "sitting" judged against puppet's measured woman and dropped. A claim needs every
+  use of the word to have a person (or a pronoun) as its subject; a use lens can't place stays unchecked.
+- **Reconciling runs after the caption's GPU lease is released** (#183): the pose check, OCR and VQA calls no longer
+  run while lens holds the GPU, so a sibling sharing it (argus-puppet, a local VQA model) can lease and answer
+  instead of failing every check after its retries. A verifier that runs a model on lens's GPU (`molmo`, `florence`
+  on CUDA) leases around each model call, with the caption's lease kind. Every caption that reconciles holds the
+  lease for less time.
 
 ## [0.16.0] - 2026-12-01
 
