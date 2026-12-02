@@ -12,6 +12,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from argus_lens.reconcile.gpu_lease import model_lease
 from argus_lens.reconcile.questions import answer_budget, build_question, parse_answer
 from argus_lens.reconcile.types import Verdict
 from argus_lens.remote_code import ENV_VAR, RemoteCodeRefused, resolve_trust_remote_code
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
     from PIL import Image
 
     from argus_lens.reconcile.types import AttributeDispute
+
+# Molmo-7B-D in its checkpoint dtype (bf16), the size of a cold load's lease; the broker learns the real p95.
+MOLMO_FOOTPRINT_MB = 16000
 
 
 class MolmoVerifier:
@@ -52,20 +56,32 @@ class MolmoVerifier:
         self._model = None
         self._processor = None
         self._load_lock = threading.Lock()
+        self._cold_start_lock = threading.Lock()  # single-flights a cold load's lease (model_lease)
 
     def _answer(self, image: Image.Image, question: str, max_new_tokens: int = 20) -> str:
         """Return Molmo's free-text answer to *question* about *image*."""
         if self._answer_fn is not None:
             return self._answer_fn(image, question)
-        self._ensure_model()
-        import torch  # noqa: PLC0415
+        # Reconciling runs outside the caption's lease (#183), so the model call takes its own.
+        with model_lease(
+            self.device,
+            caller=self.name,
+            footprint_mb=MOLMO_FOOTPRINT_MB,
+            is_loaded=lambda: self._model is not None,
+            cold_start_lock=self._cold_start_lock,
+        ):
+            self._ensure_model()
+            import torch  # noqa: PLC0415
 
-        inputs = self._processor.process(images=[image], text=question)
-        inputs = {k: v.to(self._model.device).unsqueeze(0) for k, v in inputs.items()}
-        with torch.no_grad():
-            out = self._model.generate_from_batch(
-                inputs, max_new_tokens=max_new_tokens, stop_strings="<|endoftext|>", tokenizer=self._processor.tokenizer
-            )
+            inputs = self._processor.process(images=[image], text=question)
+            inputs = {k: v.to(self._model.device).unsqueeze(0) for k, v in inputs.items()}
+            with torch.no_grad():
+                out = self._model.generate_from_batch(
+                    inputs,
+                    max_new_tokens=max_new_tokens,
+                    stop_strings="<|endoftext|>",
+                    tokenizer=self._processor.tokenizer,
+                )
         tokens = out[0, inputs["input_ids"].size(1) :]
         return self._processor.tokenizer.decode(tokens, skip_special_tokens=True)
 

@@ -54,6 +54,9 @@ def test_constructor_defaults_and_overrides(tmp_path):
     assert custom._repo_id == "org/custom-ram"
     assert custom._threshold == 0.6
     assert custom._model_dir == tmp_path
+    # metadata.backends records the checkpoint repo (#188)
+    assert default.model_name == DEFAULT_MODEL_ID
+    assert custom.model_name == "org/custom-ram"
 
 
 def test_availability_tracks_torch(monkeypatch):

@@ -44,6 +44,22 @@ class CaptionBackend(cortex_backends.Backend, ABC):
     emits_tags: bool = False
     requires_gpu: bool = False
 
+    @property
+    def model_name(self) -> str | None:
+        """The model id this backend runs, recorded in ``metadata["backends"]`` (#188).
+
+        A backend with a ``model_id`` (the cloud backends) reports it. A local one
+        overrides this with its checkpoint; ``None`` means it has no choice of model.
+        Never a URL or a key: callers record it as is.
+        """
+        model = getattr(self, "model_id", None)
+        return model if isinstance(model, str) and model else None
+
+    @property
+    def prompt_preset(self) -> str | None:
+        """The named prompt preset this backend sends, or ``"custom"`` for literal text; ``None`` if it has none."""
+        return None
+
     @abstractmethod
     def load(self, device: str = "auto") -> None:
         """Load model weights / initialise client.

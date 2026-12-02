@@ -97,6 +97,11 @@ class WD14Backend(LocalBackend):
         self.threshold = threshold
         self._registry = registry or get_default_registry()
 
+    @property
+    def model_name(self) -> str:
+        """The WD14 model repo, e.g. ``SmilingWolf/wd-eva02-large-tagger-v3`` (#188)."""
+        return self._repo
+
     def _search_dirs(self) -> list[Path]:
         """Return candidate model directories in search-priority order."""
         dirs: list[Path] = []

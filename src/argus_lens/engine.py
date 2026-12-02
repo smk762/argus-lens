@@ -615,6 +615,10 @@ class ArgusLens:
         model mid-inference) and stamps idleness at both boundaries. The lease
         serialises heavy GPU work against other tenants; cloud backends (no GPU
         footprint) bypass it. *kind* names the work for the broker (#118).
+
+        Reconciling runs after the lease is released, still marked busy (#183):
+        a sibling it calls (argus-puppet, retina OCR, a VQA host) may share the
+        GPU and need a lease of its own to answer.
         """
         from argus_lens.gpu import resolve_min_vram_mb  # noqa: PLC0415
 
@@ -650,13 +654,9 @@ class ArgusLens:
                     if use_lease
                     else contextlib.nullcontext()
                 )
-                # A sibling the reconciler calls (argus-puppet) gets this work's priority class.
-                priority = sibling_priority.set(priority_for_lease_kind(kind))
-                try:
-                    with lease:
-                        return self._infer_locked(pil)
-                finally:
-                    sibling_priority.reset(priority)
+                with lease:
+                    tags, prose = self._infer_locked(pil)
+            return self._reconcile(pil, tags, prose, kind)
         finally:
             with self._load_lock:
                 self._active -= 1
@@ -673,7 +673,7 @@ class ArgusLens:
                 return self._backend.caption_image_split(pil)
             raw = self._backend.caption_image(pil)
             # Taggers feed the tag side; anime-style custom backends are treated as taggers too.
-            if getattr(self._backend, "emits_tags", False) or self._backend.style == "anime":
+            if self._emits_tags(self._backend):
                 return raw, ""
             return "", raw
 
@@ -694,17 +694,37 @@ class ArgusLens:
             on_retry=_on_retry,
         )
 
-        # Reconcile prose colour/pose claims that contradict the tags (#36).
-        if self._reconciler is not None and tags and prose:
-            outcome = self._reconciler.reconcile(pil, tags, prose)
-            if outcome.changes:
-                logger.info("reconciled_prose", changes=[c.__dict__ for c in outcome.changes])
-            if outcome.errors:
-                # A GPU verifier may have OOM'd; free the cache before the next image.
-                clear_gpu_cache()
-            prose = outcome.prose
-
         return tags, prose
+
+    def _reconcile(self, pil: Image.Image, tags: str, prose: str, kind: str) -> tuple[str, str]:
+        """Fix prose colour/pose/count/text claims the tags or the image contradict (#36), outside the lease.
+
+        A sibling the reconciler calls (argus-puppet, retina OCR) gets this work's
+        priority class. A verifier that runs a model on lens's GPU (Molmo, Florence
+        on CUDA) leases it around each model call, with this caption's *kind*
+        (:mod:`argus_lens.reconcile.gpu_lease`, #183).
+        """
+        if self._reconciler is None or not tags or not prose:
+            return tags, prose
+        from argus_lens.reconcile.gpu_lease import verifier_lease  # noqa: PLC0415 - optional feature
+
+        def lease(caller: str, min_vram_mb: int) -> contextlib.AbstractContextManager[object]:
+            """Lease the GPU for one verifier model call, as this caption's kind."""
+            return self._coordinator.lease(caller=caller, min_vram_mb=min_vram_mb, kind=kind)
+
+        priority = sibling_priority.set(priority_for_lease_kind(kind))
+        leasing = verifier_lease.set(lease)
+        try:
+            outcome = self._reconciler.reconcile(pil, tags, prose)
+        finally:
+            verifier_lease.reset(leasing)
+            sibling_priority.reset(priority)
+        if outcome.changes:
+            logger.info("reconciled_prose", changes=[c.__dict__ for c in outcome.changes])
+        if outcome.errors:
+            # A GPU verifier may have OOM'd; free the cache before the next image.
+            clear_gpu_cache()
+        return tags, outcome.prose
 
     def _replay_lookup(self, asset: ImageAsset, name: str | None = None) -> CaptionResult:
         """Return the recorded caption for *asset* from the cortex lineage store (#45).
@@ -800,6 +820,33 @@ class ArgusLens:
             )
             return self._finish(result, profile, trigger_word, pil, asset, asset.name)
 
+    def _emits_tags(self, backend: CaptionBackend) -> bool:
+        """Whether a standalone *backend*'s output is the tag side (as :meth:`_infer_locked` routes it)."""
+        return bool(getattr(backend, "emits_tags", False)) or backend.style == "anime"
+
+    def _backends_metadata(self) -> dict[str, str | None]:
+        """Which models made this caption: ``metadata["backends"]`` (#188).
+
+        ``tag`` and ``prose`` name the stages (``None`` for a side nothing produced);
+        ``tag_model`` / ``prose_model`` their model ids where they take one, and
+        ``prompt_preset`` the prose stage's named prompt (``"custom"`` for literal text).
+        Never a base URL or a key: a URL can name a private host.
+        """
+        backend = self._backend
+        if isinstance(backend, HybridPipeline):
+            tag, prose = backend.tag_backend, backend.prose_backend
+        elif self._emits_tags(backend):
+            tag, prose = backend, None
+        else:
+            tag, prose = None, backend
+        return {
+            "tag": tag.name if tag is not None else None,
+            "tag_model": tag.model_name if tag is not None else None,
+            "prose": prose.name if prose is not None else None,
+            "prose_model": prose.model_name if prose is not None else None,
+            "prompt_preset": prose.prompt_preset if prose is not None else None,
+        }
+
     def _refine(self, result: CaptionResult, profile: Any, trigger_word: str, pil: Image.Image) -> CaptionResult:
         """Apply the optional LLM refiner (validated, falls back to *result*)."""
         if self._refiner is None:
@@ -815,7 +862,8 @@ class ArgusLens:
         asset: ImageAsset,
         name: str,
     ) -> CaptionResult:
-        """Refine a live caption, then record it in the lineage store when a recorder is set."""
+        """Stamp which models made a live caption, refine it, then record it when a recorder is set."""
+        result.metadata["backends"] = self._backends_metadata()
         result = self._refine(result, profile, trigger_word, pil)
         if self._recorder is not None:
             with self._record_lock:

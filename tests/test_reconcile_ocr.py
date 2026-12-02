@@ -11,6 +11,7 @@ import pytest
 from argus_cortex.moderation import OcrCheckFailed, OcrLine, OcrResult
 from PIL import Image
 
+from argus_lens.priority import sibling_priority
 from argus_lens.reconcile import Reconciler, build_verifier
 from argus_lens.reconcile.text_claims import detect_text_claims, is_confirmed, is_contradicted
 from argus_lens.reconcile.types import AttributeDispute, Verdict
@@ -37,9 +38,11 @@ class _FakeClient:
         self.lines = lines or []
         self.error = error
         self.sent: list[bytes] = []
+        self.priorities: list[str | None] = []
 
-    def read(self, data: bytes, filename: str = "image") -> OcrResult:
+    def read(self, data: bytes, filename: str = "image", *, priority: str | None = None) -> OcrResult:
         self.sent.append(data)
+        self.priorities.append(priority)
         if self.error is not None:
             raise self.error
         return OcrResult(lines=[OcrLine(text=t, score=0.9, bbox=[0, 0, 1, 1]) for t in self.lines])
@@ -72,6 +75,19 @@ def test_ocr_reads_text_claims_in_reading_order() -> None:
     verdict = OcrVerifier(client=client).verify(_IMG, _TEXT)
     assert (verdict.value, verdict.source) == ("PRIX NOBEL Monsieur Henri Becquerel", "ocr")
     assert Image.open(io.BytesIO(client.sent[0])).format == "PNG"
+    assert client.priorities == ["interactive"]
+
+
+@pytest.mark.parametrize(("lens_class", "sent"), [("batch", "batch"), ("urgent", "interactive")])
+def test_ocr_sends_lens_priority_for_the_caption_in_hand(lens_class: str, sent: str) -> None:
+    """X-Argus-Priority follows lens's class (#185); a class cortex would refuse goes as interactive, not an error."""
+    client = _FakeClient(["PRIX NOBEL"])
+    token = sibling_priority.set(lens_class)
+    try:
+        OcrVerifier(client=client).verify(_IMG, _TEXT)
+    finally:
+        sibling_priority.reset(token)
+    assert client.priorities == [sent]
 
 
 @pytest.mark.parametrize(
@@ -115,10 +131,13 @@ def test_ocr_needs_a_url(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _RetinaStub(BaseHTTPRequestHandler):
-    """argus-retina-ocr's wire shape: POST /infer -> one image's text lines."""
+    """argus-retina-ocr's wire shape: POST /infer -> one image's text lines. Records each X-Argus-Priority."""
+
+    priorities: list[str | None] = []
 
     def do_POST(self) -> None:  # noqa: N802 - http.server API
         self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).priorities.append(self.headers.get("X-Argus-Priority"))
         lines = [
             {"class": "text", "score": 0.97, "box": [10, 10, 200, 20], "text": "THE N.Y.PUBLIC"},
             {"class": "text", "score": 0.95, "box": [10, 40, 200, 20], "text": "LIBRARY"},
@@ -136,6 +155,7 @@ class _RetinaStub(BaseHTTPRequestHandler):
 
 def test_ocr_over_the_wire_confirms_a_run_together_quote() -> None:
     """The real OcrClient against retina's wire shape; "N.Y.PUBLIC" still confirms "N.Y. PUBLIC LIBRARY"."""
+    _RetinaStub.priorities = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _RetinaStub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -145,6 +165,7 @@ def test_ocr_over_the_wire_confirms_a_run_together_quote() -> None:
     finally:
         server.shutdown()
     assert res.prose == prose and res.changes == [] and res.errors == 0
+    assert _RetinaStub.priorities == ["interactive"]
 
 
 def test_unreachable_ocr_server_is_an_error_not_a_drop() -> None:

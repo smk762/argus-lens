@@ -63,7 +63,7 @@ Custom `CategoryConfig`s replace the six category keys with their own names. `tr
 
 ## Metadata
 
-Assembly always writes the first six keys. `refine` appears when refinement ran, and `replay` appears only on replayed results.
+Assembly always writes the first six keys. Every live caption also carries `backends`. `refine` appears when refinement ran, and `replay` appears only on replayed results.
 
 | Key | Shape | Meaning |
 |---|---|---|
@@ -73,6 +73,7 @@ Assembly always writes the first six keys. `refine` appears when refinement ran,
 | `monochrome` | `bool` | Whether the image is black-and-white or toned, from a check of the pixels' colour spread. |
 | `reconciled_tags` | `str` | The tags assembly actually used, after reconciliation, comma-separated. |
 | `tag_reconcile` | `{"dropped": [str], "added": [str], "notes": [str]}` | How the tags were settled: `girl` dropped beside `woman`, `beard` changed to `mustache`, bare `black`/`white` folded into `monochrome` on a monochrome image, and so on. |
+| `backends` | `{tag, tag_model, prose, prose_model, prompt_preset}` | Which models made the caption (#188). `tag` and `prose` name the stages that produced each side: both for a hybrid (`"wd14"`, `"openai-compat"`), and `null` for a side nothing produced (`tag` for a prose-only backend, `prose` for a tagger alone). `tag_model` and `prose_model` are the stage's model id where it takes one: the `model_id` of a cloud or OpenAI-compatible backend (`"qwen3-vl:8b-instruct"`), the Florence-2 or BLIP-2 checkpoint, or the WD14 or RAM++ model repo. Otherwise they are `null`. `prompt_preset` is the prose stage's `PROMPT_PRESETS` name (openai-compat), `"custom"` for a literal prompt, and `null` for a backend without one. A base URL, an API key or custom prompt text is never recorded. Replayed results carry what was recorded, so recordings made before `backends` existed have none. |
 | `refine` | `{rewriter, model, accepted, rejected, attempts, error?}` or `{rewriter, model, skipped}` | The LLM refinement outcome. `accepted` lists the variants that were replaced by a validated rewrite. `rejected` maps each variant that kept its deterministic caption to the problems found (e.g. `"over token budget (64 > 60)"`). `attempts` counts rewrite rounds. `error` is set when the rewriter failed (e.g. a bad response). `skipped: "unavailable"` means the endpoint was unreachable shortly before, so no attempt was made. |
 | `replay` | `{source, asset_sha256, asset_uri, caption_version, recorded_backend, recorded_profile}` | Only on results from the `replay` backend: which cortex lineage recording was served. `source` is `"cortex-lineage"`. Replay returns the recorded `metadata` as is, plus this key. |
 

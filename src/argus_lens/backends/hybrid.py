@@ -36,6 +36,16 @@ class HybridPipeline(CaptionBackend):
         self._prose = prose_backend
         self.requires_gpu = tag_backend.requires_gpu or prose_backend.requires_gpu
 
+    @property
+    def tag_backend(self) -> CaptionBackend:
+        """The stage whose output is the tags."""
+        return self._tag
+
+    @property
+    def prose_backend(self) -> CaptionBackend:
+        """The stage whose output is the prose."""
+        return self._prose
+
     def load(self, device: str = "auto") -> None:
         """Forward the device to both sub-backends; if the prose stage fails, the tag stage is unloaded again."""
         self._tag.load(device)

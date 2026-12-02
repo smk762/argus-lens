@@ -26,6 +26,11 @@ class BLIP2Backend(LocalBackend):
         self._model_id = model_id
         self._registry = registry or get_default_registry()
 
+    @property
+    def model_name(self) -> str:
+        """The BLIP-2 checkpoint (#188)."""
+        return self._model_id
+
     def _cache_key(self, device: str) -> str:
         """Return the registry cache key for this model/device pair."""
         return f"blip2:{self._model_id}:{device}"

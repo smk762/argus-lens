@@ -15,7 +15,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from argus_lens.backends.florence2 import default_model_id, load_florence
+from argus_lens.gpu.capacity import estimate_footprint_mb
 from argus_lens.reconcile.color_sample import Box, dominant_color_name
+from argus_lens.reconcile.gpu_lease import model_lease
 from argus_lens.reconcile.types import Verdict
 from argus_lens.remote_code import ENV_VAR, RemoteCodeRefused, resolve_trust_remote_code
 
@@ -61,22 +63,13 @@ class FlorenceGroundingVerifier:
         self._model = None
         self._processor = None
         self._load_lock = threading.Lock()
+        self._cold_start_lock = threading.Lock()  # single-flights a cold load's lease (model_lease)
 
     def _ground(self, image: Image.Image, phrase: str) -> list[Box]:
         """Return bounding boxes for *phrase* via Florence phrase-grounding."""
         if self._ground_fn is not None:
             return self._ground_fn(image, phrase)
-        self._ensure_model()
-        prompt = f"{_TASK}{phrase}"
-        inputs = self._processor(text=prompt, images=image, return_tensors="pt").to(self.device)
-        generated = self._model.generate(
-            input_ids=inputs["input_ids"],
-            pixel_values=inputs["pixel_values"],
-            max_new_tokens=256,
-            do_sample=False,
-            num_beams=3,
-        )
-        text = self._processor.batch_decode(generated, skip_special_tokens=False)[0]
+        text = self._generate(image, f"{_TASK}{phrase}", max_new_tokens=256)
         parsed = self._processor.post_process_generation(text, task=_TASK, image_size=(image.width, image.height))
         return [tuple(b) for b in parsed.get(_TASK, {}).get("bboxes", [])]
 
@@ -84,18 +77,33 @@ class FlorenceGroundingVerifier:
         """Return the text Florence's ``<OCR>`` task reads in *image*."""
         if self._ocr_fn is not None:
             return self._ocr_fn(image)
-        self._ensure_model()
-        inputs = self._processor(text=_OCR_TASK, images=image, return_tensors="pt").to(self.device)
-        generated = self._model.generate(
-            input_ids=inputs["input_ids"],
-            pixel_values=inputs["pixel_values"],
-            max_new_tokens=512,
-            do_sample=False,
-            num_beams=3,
-        )
-        text = self._processor.batch_decode(generated, skip_special_tokens=False)[0]
+        text = self._generate(image, _OCR_TASK, max_new_tokens=512)
         parsed = self._processor.post_process_generation(text, task=_OCR_TASK, image_size=(image.width, image.height))
         return str(parsed.get(_OCR_TASK, ""))
+
+    def _generate(self, image: Image.Image, prompt: str, *, max_new_tokens: int) -> str:
+        """Run one Florence task on *image* and return the raw decoded text.
+
+        On CUDA this takes its own GPU lease, because reconciling runs outside the
+        caption's (#183). The lease is sized for a load only while the model is cold.
+        """
+        with model_lease(
+            self.device,
+            caller=self.name,
+            footprint_mb=estimate_footprint_mb("florence2"),
+            is_loaded=lambda: self._model is not None,
+            cold_start_lock=self._cold_start_lock,
+        ):
+            self._ensure_model()
+            inputs = self._processor(text=prompt, images=image, return_tensors="pt").to(self.device)
+            generated = self._model.generate(
+                input_ids=inputs["input_ids"],
+                pixel_values=inputs["pixel_values"],
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                num_beams=3,
+            )
+        return self._processor.batch_decode(generated, skip_special_tokens=False)[0]
 
     def _ensure_model(self) -> None:
         """Lazily load the Florence model/processor (needs the ``torch`` extra).
