@@ -81,6 +81,9 @@ def from_rows(shape: str, rows: list[dict[str, Any]]) -> Any:
         return normalise(shape, [row[0] for row in cells])
     if any(len(row) < 2 for row in cells):
         raise BadAnswer("expected two columns")
+    keys = [_text(row[0]) for row in cells]
+    if len(set(keys)) != len(keys):  # a dict would keep the last row of each key and hide the malformed answer
+        raise BadAnswer(f"a key appears in more than one row: {sorted({k for k in keys if keys.count(k) > 1})}")
     return normalise(shape, {str(row[0]): row[1] for row in cells})
 
 

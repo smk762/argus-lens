@@ -284,15 +284,16 @@ class SupabaseDatasetExporter:
         """Every row of *table* as dicts, ordered by its primary key.
 
         Read a page at a time: the API caps a response (1000 rows by default) without saying so, and an
-        unpaged select of a larger table would come back short.
+        unpaged select of a larger table would come back short. The cap applies to a page too, so a page shorter
+        than ``chunk`` does not mean the table is done: only an empty page ends the read.
         """
         rows: list[dict[str, Any]] = []
         while True:
             start = len(rows)
             page = self._send(lambda start=start: _page_query(self._client, table, start, self._chunk)).data
-            rows.extend(page)
-            if len(page) < self._chunk:
+            if not page:
                 return rows
+            rows.extend(page)
 
     def write_embeddings(self, rows: Iterable[dict[str, Any]]) -> int:
         """Upsert embedding rows (from ``dataset.embedding_row``), ``chunk`` to a request; return how many."""
@@ -361,14 +362,14 @@ class AsyncSupabaseDatasetExporter:
         return written
 
     async def read_rows(self, table: str) -> list[dict[str, Any]]:
-        """Every row of *table* as dicts, ordered by its primary key, read a page at a time."""
+        """Every row of *table* as dicts, ordered by its primary key, read a page at a time until one is empty."""
         rows: list[dict[str, Any]] = []
         while True:
             start = len(rows)
             response = await self._send(lambda start=start: _page_query(self._client, table, start, self._chunk))
-            rows.extend(response.data)
-            if len(response.data) < self._chunk:
+            if not response.data:
                 return rows
+            rows.extend(response.data)
 
     async def write_embeddings(self, rows: Iterable[dict[str, Any]]) -> int:
         """Upsert embedding rows (from ``dataset.embedding_row``), ``chunk`` to a request; return how many."""

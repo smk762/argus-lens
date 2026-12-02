@@ -122,8 +122,7 @@ class AnthropicChat(Chat):
         self._client = anthropic.Anthropic()
         self._messages: list[dict[str, Any]] = []
         self._tools = [
-            {"name": tool["name"], "description": tool["description"], "input_schema": tool["inputSchema"]}
-            for tool in tools
+            {"name": tool["name"], **_description(tool), "input_schema": tool["inputSchema"]} for tool in tools
         ]
 
     def _send(self) -> Turn:
@@ -185,7 +184,7 @@ class OpenAIChat(Chat):
                 "type": "function",
                 "function": {
                     "name": tool["name"],
-                    "description": tool["description"],
+                    **_description(tool),
                     "parameters": {k: v for k, v in tool["inputSchema"].items() if k != "$schema"},
                 },
             }
@@ -206,13 +205,15 @@ class OpenAIChat(Chat):
             ToolCall(call.id, call.function.name, _arguments(call.function.arguments))
             for call in choice.message.tool_calls or []
         ]
-        usage = response.usage
+        usage = response.usage  # optional: some OpenAI-compatible servers send none, or null fields
+        prompt = getattr(usage, "prompt_tokens", 0) or 0
+        total = getattr(usage, "total_tokens", 0) or prompt
         cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
         return Turn(
             text=choice.message.content or "",
             calls=calls,
             # completion_tokens can leave out reasoning tokens that are billed as output; total - prompt has them.
-            usage=Usage(usage.prompt_tokens - cached, usage.total_tokens - usage.prompt_tokens, cached, 0),
+            usage=Usage(prompt - cached, total - prompt, cached, 0),
             stopped=choice.finish_reason or "",
         )
 
@@ -241,7 +242,7 @@ class OllamaChat(Chat):
                 "type": "function",
                 "function": {
                     "name": tool["name"],
-                    "description": tool["description"],
+                    **_description(tool),
                     "parameters": {k: v for k, v in tool["inputSchema"].items() if k != "$schema"},
                 },
             }
@@ -280,6 +281,11 @@ class OllamaChat(Chat):
         for call, text, _ in results:
             self._messages.append({"role": "tool", "tool_name": call.name, "content": text})
         return self._send()
+
+
+def _description(tool: dict[str, Any]) -> dict[str, str]:
+    """The tool's ``description`` as a one-key dict, or nothing: MCP makes it optional."""
+    return {"description": tool["description"]} if tool.get("description") else {}
 
 
 def _arguments(raw: Any) -> dict[str, Any]:

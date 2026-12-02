@@ -118,9 +118,9 @@ LANGUAGE sql STABLE SET search_path = extensions, public AS $$
 $$;
 
 COMMENT ON SCHEMA lens IS 'Photos and the captions argus-lens wrote for them. A photo (asset) has one or more captions, numbered by version; variants, fragments and embeddings hang off a caption.';
-COMMENT ON TABLE lens.asset IS 'One row per photo. Refer to a photo by name (unique).';
+COMMENT ON TABLE lens.asset IS 'One row per photo, keyed by sha256. People refer to a photo by name, but two photos can share one.';
 COMMENT ON COLUMN lens.asset.sha256 IS 'sha256 of the image bytes; the photo''s identity and the join key (caption.asset_sha256).';
-COMMENT ON COLUMN lens.asset.name IS 'File name people use for the photo. Unique.';
+COMMENT ON COLUMN lens.asset.name IS 'File name people use for the photo. Not unique: two different images can have the same name; sha256 is the identity.';
 COMMENT ON COLUMN lens.asset.uri IS 'Where the original image came from.';
 COMMENT ON COLUMN lens.asset.width IS 'Pixels.';
 COMMENT ON COLUMN lens.asset.height IS 'Pixels.';

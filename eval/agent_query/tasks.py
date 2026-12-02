@@ -199,7 +199,7 @@ def _mean_version_distance(f: Fixture) -> float:
 
 def _contains(text: str, needle: str) -> bool:
     """Case-insensitive substring test."""
-    return needle in text.lower()
+    return needle.casefold() in text.casefold()
 
 
 #: The photos the lookup and similarity questions name. Chosen so that no ranking near the top is a near-tie.

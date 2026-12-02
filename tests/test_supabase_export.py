@@ -234,6 +234,35 @@ def test_an_api_error_is_not_retried(flavour: str) -> None:
     assert client.sent == [("write_captions", "rpc")]
 
 
+class _CappedClient(_FakeClient):
+    """A table of *total* rows served like PostgREST: a range is answered with at most *cap* rows."""
+
+    def __init__(self, *, is_async: bool, total: int, cap: int) -> None:
+        super().__init__(is_async=is_async)
+        self.rows = [{"sha256": f"{n:064x}"} for n in range(total)]
+        self.cap = cap
+
+    def table(self, name: str) -> _FakeQuery:
+        """A query that answers its ``range`` from :attr:`rows`, capped."""
+        query = _FakeQuery(self, name)
+        client = self
+
+        def _execute() -> Any:
+            client.sent.append((name, "select"))
+            start, end = next(args for call, args, _ in query.calls if call == "range")
+            return type("Response", (), {"data": client.rows[start : min(end + 1, start + client.cap)]})()
+
+        query._execute = _execute  # type: ignore[method-assign]
+        return query
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_a_page_cut_short_by_the_server_cap_does_not_end_the_read(flavour: str) -> None:
+    """With ``chunk`` above the server's max-rows, a 1000-row page is not the last one."""
+    client = _CappedClient(is_async=flavour == "async", total=2500, cap=1000)
+    assert len(_Exporter(flavour, client, chunk=5000).read_rows("asset")) == 2500
+
+
 def test_bad_settings_and_unknown_tables_are_refused() -> None:
     """Zero attempts, chunk or batch is a mistake, and a table name outside the schema never reaches the API."""
     with pytest.raises(ValueError, match="attempts, chunk and batch"):

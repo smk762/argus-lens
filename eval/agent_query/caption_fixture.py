@@ -23,6 +23,7 @@ Every photo gets caption version 1 (SDXL budget, the topic's category). Every fi
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import sqlite3
 from pathlib import Path
@@ -95,8 +96,15 @@ def load_photos(selection: Path, quarry_db: Path, images: Path) -> list[dict[str
         list(chosen),
     ).fetchall()
     photos = []
+    shas: dict[str, str] = {}
     for url, filename, sha256, category in rows:
-        matches = list((images / category).rglob(Path(filename).name))
+        if url in shas:  # quarry can hold more than one complete row for a URL (a re-fetch)
+            if shas[url] != sha256:
+                raise SystemExit(f"{url} was fetched more than once with different contents")
+            continue
+        shas[url] = sha256
+        # Escaped: a name such as "portrait [1].jpg" is a file name, not a glob pattern.
+        matches = list((images / category).rglob(glob.escape(Path(filename).name)))
         if len(matches) != 1:
             raise SystemExit(f"Expected one file for {filename}, found {len(matches)}")
         item = chosen[url]

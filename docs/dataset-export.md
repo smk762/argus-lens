@@ -53,8 +53,10 @@ Notes:
   `metadata.refine.model` and the EXIF fields, lifted into columns for filters and aggregates. They are `NULL` when
   the source has no value.
 - **Location is never written.** EXIF keys containing `gps`, `latitude`, `longitude`, `altitude`, `location` or
-  `geotag`, and the bare keys `lat`, `lon`, `lng`, `alt`, `city`, `state`, `country` and `sublocation`, are dropped
-  at any depth before a row is built.
+  `geotag`, and keys whose field name is `lat`, `lon`, `lng`, `alt`, `city`, `state`, `country`, `sublocation`,
+  `countryname`, `countrycode`, `provincestate` or `province`, bare or namespaced (`IPTC:City`,
+  `Xmp.photoshop.City`), are dropped at any depth before a row is built.
+- **`asset.name` is not unique.** Two different images can share a file name; `sha256` is the identity.
 - **Every table and column carries a `COMMENT ON`** saying what it holds and how to filter it (which version
   is the first caption, which rows are tags and which prose). `psql`'s `\d+` shows them, and so does Supabase's
   MCP server, so an agent querying the dataset reads them. In the [agent-query eval](supabase-writeup.md) they

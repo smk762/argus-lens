@@ -315,3 +315,26 @@ def test_resume_recaptions_a_whole_row_that_lost_only_its_newline(library) -> No
     curate.main(["caption", str(run)])
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
     assert len(rows) == 4 and len({r["sha256"] for r in rows}) == 4
+
+
+def test_a_narrower_re_export_removes_what_it_now_excludes(tmp_path) -> None:
+    """Kohya trains on the whole folder, so a pair the new filters drop must not linger from the last export."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    solo = json.loads((run / "captions.sdxl.jsonl").read_text())
+    group = {
+        **solo,
+        "image_id": "1234567890abcdef",
+        "rel_path": "alice/pics/s1/IMG_2.jpg",
+        "subjects": {"multiple": True},
+    }
+    Image.new("RGB", (8, 8)).save(image.parent / "IMG_2.jpg")
+    (run / "captions.sdxl.jsonl").write_text(json.dumps(solo) + "\n" + json.dumps(group) + "\n")
+    dest = tmp_path / "dataset"
+    keep = dest / "alice" / "notes.txt"  # not export's: left alone
+    curate.main(["export", str(run), str(dest)])
+    keep.write_text("mine")
+    assert len(list(dest.rglob("*.txt"))) == 3
+    curate.main(["export", str(run), str(dest), "--single-person"])
+    assert sorted(p.name for p in (dest / "alice").iterdir()) == [
+        "notes.txt", "s1_IMG_1_abcdef01.jpg", "s1_IMG_1_abcdef01.txt"
+    ]  # fmt: skip

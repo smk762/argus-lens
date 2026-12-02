@@ -32,6 +32,7 @@ class ReplicateBackend(CloudBackend):
         """Store credentials; defer importing the replicate SDK to :meth:`load`."""
         super().__init__(api_key=api_key, model_id=model_id, system_prompt=system_prompt, **kwargs)
         self._client: Any = None
+        self._run_ref: str | None = None
 
     @property
     def model_id(self) -> str:
@@ -49,6 +50,7 @@ class ReplicateBackend(CloudBackend):
         except ImportError as exc:
             raise ImportError("pip install argus-lens[replicate]") from exc
         self._client = replicate.Client(api_token=self.resolve_api_key())
+        self._run_ref = None
 
     def caption_image(self, image: Image.Image) -> str:
         """Run a Replicate prediction on the JPEG-encoded image and return its text output."""
@@ -60,7 +62,7 @@ class ReplicateBackend(CloudBackend):
         buf.seek(0)
 
         output = self._client.run(
-            self.model_id,
+            self._versioned_ref(),
             input={
                 "image": buf,
                 "prompt": self.system_prompt,
@@ -69,9 +71,23 @@ class ReplicateBackend(CloudBackend):
 
         return _output_text(output)
 
+    def _versioned_ref(self) -> str:
+        """``model_id`` as ``owner/name:version``, resolving a bare reference to its latest version once.
+
+        Replicate runs a version-less ``owner/name`` only for its official models; a community model such as the
+        default needs the version, so it is looked up rather than left to fail on every prediction.
+        """
+        if ":" in self.model_id:
+            return self.model_id
+        if self._run_ref is None:
+            version = getattr(self._client.models.get(self.model_id), "latest_version", None)
+            self._run_ref = f"{self.model_id}:{version.id}" if version is not None else self.model_id
+        return self._run_ref
+
     def unload(self) -> None:
         """Drop the SDK client."""
         self._client = None
+        self._run_ref = None
 
 
 def _output_text(output: Any) -> str:
