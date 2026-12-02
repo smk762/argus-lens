@@ -673,7 +673,7 @@ class ArgusLens:
                 return self._backend.caption_image_split(pil)
             raw = self._backend.caption_image(pil)
             # Taggers feed the tag side; anime-style custom backends are treated as taggers too.
-            if getattr(self._backend, "emits_tags", False) or self._backend.style == "anime":
+            if self._emits_tags(self._backend):
                 return raw, ""
             return "", raw
 
@@ -800,6 +800,33 @@ class ArgusLens:
             )
             return self._finish(result, profile, trigger_word, pil, asset, asset.name)
 
+    def _emits_tags(self, backend: CaptionBackend) -> bool:
+        """Whether a standalone *backend*'s output is the tag side (as :meth:`_infer_locked` routes it)."""
+        return bool(getattr(backend, "emits_tags", False)) or backend.style == "anime"
+
+    def _backends_metadata(self) -> dict[str, str | None]:
+        """Which models made this caption: ``metadata["backends"]`` (#188).
+
+        ``tag`` and ``prose`` name the stages (``None`` for a side nothing produced);
+        ``tag_model`` / ``prose_model`` their model ids where they take one, and
+        ``prompt_preset`` the prose stage's named prompt (``"custom"`` for literal text).
+        Never a base URL or a key: a URL can name a private host.
+        """
+        backend = self._backend
+        if isinstance(backend, HybridPipeline):
+            tag, prose = backend.tag_backend, backend.prose_backend
+        elif self._emits_tags(backend):
+            tag, prose = backend, None
+        else:
+            tag, prose = None, backend
+        return {
+            "tag": tag.name if tag is not None else None,
+            "tag_model": tag.model_name if tag is not None else None,
+            "prose": prose.name if prose is not None else None,
+            "prose_model": prose.model_name if prose is not None else None,
+            "prompt_preset": prose.prompt_preset if prose is not None else None,
+        }
+
     def _refine(self, result: CaptionResult, profile: Any, trigger_word: str, pil: Image.Image) -> CaptionResult:
         """Apply the optional LLM refiner (validated, falls back to *result*)."""
         if self._refiner is None:
@@ -815,7 +842,8 @@ class ArgusLens:
         asset: ImageAsset,
         name: str,
     ) -> CaptionResult:
-        """Refine a live caption, then record it in the lineage store when a recorder is set."""
+        """Stamp which models made a live caption, refine it, then record it when a recorder is set."""
+        result.metadata["backends"] = self._backends_metadata()
         result = self._refine(result, profile, trigger_word, pil)
         if self._recorder is not None:
             with self._record_lock:

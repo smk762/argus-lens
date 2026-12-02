@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`metadata.backends` records which models made a caption** (#188): `{tag, tag_model, prose, prose_model,
+  prompt_preset}` on every live caption, and so in the lineage store. A hybrid names both stages, and a prose-only
+  backend or a tagger alone leaves the other side `null`. Model ids come from the backend (`qwen3-vl:8b-instruct`, the
+  Florence-2/BLIP-2 checkpoint, the WD14 repo), and `prompt_preset` is the openai-compat preset name, or `"custom"`.
+  Base URLs, keys and custom prompt text are never recorded. For argus-lightbox's "Captioned by" line.
+
 ### Changed
 - **OCR text reads send `X-Argus-Priority`** (#185): the OCR verifier passes lens's class for the caption in hand
   (`interactive` for one image, `batch` for a multi-image job) to `OcrClient.read(priority=)`, as the pose check
