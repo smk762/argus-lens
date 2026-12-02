@@ -229,6 +229,44 @@ def test_a_read_timeout_is_not_retried() -> None:
     assert len(calls) == 1
 
 
+def _unreachable(calls: list[httpx.Request]):  # noqa: ANN202
+    """A handler that records each request and fails it before it reaches the server."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise httpx.ConnectError("blackholed", request=request)
+
+    return handler
+
+
+def test_ask_retries_a_connect_error_up_to_its_attempts() -> None:
+    """A request that never reached the server is re-sent, as many times as *attempts* allows."""
+    from argus_cortex.backends import BackendError
+
+    calls: list[httpx.Request] = []
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, _unreachable(calls))
+    with pytest.raises(BackendError):
+        chat.ask("m", "data:x", "q", attempts=2)
+    assert len(calls) == 2
+
+
+def test_the_reconcile_verifier_tries_an_unreachable_host_once() -> None:
+    """Mid-caption, a blackholed VQA host costs one connect timeout per dispute, not three (#184)."""
+    from argus_cortex.backends import BackendError
+
+    from argus_lens.reconcile.types import AttributeDispute
+    from argus_lens.reconcile.verifiers.openai_compat import OpenAICompatVQAVerifier
+
+    calls: list[httpx.Request] = []
+    verifier = OpenAICompatVQAVerifier(base_url="http://vqa/v1")
+    _served(verifier._chat, _unreachable(calls))
+    dispute = AttributeDispute(kind="color", subject="dress", tags_say=("red",), prose_says=("blue",))
+    with pytest.raises(BackendError):
+        verifier.verify(_IMAGE, dispute)
+    assert len(calls) == 1
+
+
 # --------------------------------------------------------------------------- #
 # Runner, report and gate
 # --------------------------------------------------------------------------- #
