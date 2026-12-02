@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from argus_lens.backends.florence2 import default_model_id, load_florence
 from argus_lens.gpu.capacity import estimate_footprint_mb
 from argus_lens.reconcile.color_sample import Box, dominant_color_name
-from argus_lens.reconcile.gpu_lease import gpu_lease
+from argus_lens.reconcile.gpu_lease import model_lease
 from argus_lens.reconcile.types import Verdict
 from argus_lens.remote_code import ENV_VAR, RemoteCodeRefused, resolve_trust_remote_code
 
@@ -63,6 +63,7 @@ class FlorenceGroundingVerifier:
         self._model = None
         self._processor = None
         self._load_lock = threading.Lock()
+        self._cold_start_lock = threading.Lock()  # single-flights a cold load's lease (model_lease)
 
     def _ground(self, image: Image.Image, phrase: str) -> list[Box]:
         """Return bounding boxes for *phrase* via Florence phrase-grounding."""
@@ -86,8 +87,13 @@ class FlorenceGroundingVerifier:
         On CUDA this takes its own GPU lease, because reconciling runs outside the
         caption's (#183). The lease is sized for a load only while the model is cold.
         """
-        load_mb = 0 if self._model is not None else estimate_footprint_mb("florence2")
-        with gpu_lease(self.device, caller=self.name, min_vram_mb=load_mb):
+        with model_lease(
+            self.device,
+            caller=self.name,
+            footprint_mb=estimate_footprint_mb("florence2"),
+            is_loaded=lambda: self._model is not None,
+            cold_start_lock=self._cold_start_lock,
+        ):
             self._ensure_model()
             inputs = self._processor(text=prompt, images=image, return_tensors="pt").to(self.device)
             generated = self._model.generate(

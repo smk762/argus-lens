@@ -126,8 +126,18 @@ def _always_about_a_person(prose: str, term: str) -> bool:
 
 def _has_person_subject(tokens: list[str], i: int) -> bool:
     """Whether the posture word at ``tokens[i]`` is about a person."""
+    # Another participle is skipped only when a gap word joins it to the posture word ("smiling AND standing"):
+    # a bare "-ing" word right before it is a noun as often as not ("a duckling standing", "a building standing").
     j = i - 1
-    while j >= 0 and (tokens[j] in _SUBJECT_GAP or tokens[j].endswith(("ly", "ing"))):
+    joined = False
+    while j >= 0:
+        word = tokens[j]
+        if word in _SUBJECT_GAP:
+            joined = True
+        elif word.endswith("ing") and joined:
+            joined = False
+        elif not word.endswith("ly"):
+            break
         j -= 1
     if j >= 0:
         return tokens[j] in _PERSON_SUBJECTS

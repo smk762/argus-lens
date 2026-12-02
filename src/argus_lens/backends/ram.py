@@ -92,6 +92,11 @@ class RamBackend(LocalBackend):
         self._vocab_packs = [Path(p).expanduser().resolve() for p in vocab_packs]
         self._builtin_vocab = builtin_vocab
 
+    @property
+    def model_name(self) -> str:
+        """The RAM++ checkpoint repo, e.g. ``xinyu1205/recognize-anything-plus-model`` (#188)."""
+        return self._repo_id
+
     # -- availability -----------------------------------------------------
 
     def is_available(self) -> bool:

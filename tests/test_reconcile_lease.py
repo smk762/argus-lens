@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 from typing import Any
 
 import pytest
@@ -10,7 +11,7 @@ from PIL import Image
 
 from argus_lens.backends.hybrid import HybridPipeline
 from argus_lens.engine import ArgusLens
-from argus_lens.reconcile.gpu_lease import gpu_lease, verifier_lease
+from argus_lens.reconcile.gpu_lease import gpu_lease, model_lease, on_gpu, verifier_lease
 from argus_lens.reconcile.types import AttributeDispute, Verdict
 from tests.test_eval import _StubProse, _StubTag
 
@@ -148,3 +149,51 @@ def test_florence_leases_a_load_then_nothing_while_resident(monkeypatch: pytest.
         ("florence", 2500),
         ("florence", 0),
     ]
+
+
+@pytest.mark.parametrize(
+    ("device", "leases"),
+    [("cuda", True), ("cuda:1", True), ("0", True), ("auto", True), ("cpu", False), ("mps", False)],
+)
+def test_a_device_that_can_place_weights_on_a_gpu_leases(device: str, leases: bool) -> None:
+    """Molmo passes its device as a ``device_map``: ``auto`` or a bare index lands on the GPU too, so it leases."""
+    assert on_gpu(device) is leases
+
+
+def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None:
+    """Calls that arrive while the model is cold queue behind the loader and then ask for no room.
+
+    Asking each for the footprint would wait for free VRAM the first call's weights now fill.
+    """
+    coordinator = _Coordinator()
+    loaded = threading.Event()
+    in_lease = threading.Event()
+    release = threading.Event()
+    cold_start_lock = threading.Lock()
+
+    def call(first: bool) -> None:
+        token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
+        try:
+            with model_lease(
+                "cuda",
+                caller="molmo",
+                footprint_mb=16000,
+                is_loaded=loaded.is_set,
+                cold_start_lock=cold_start_lock,
+            ):
+                if first:
+                    in_lease.set()
+                    release.wait(5)
+                    loaded.set()  # the load finished under the lease
+        finally:
+            verifier_lease.reset(token)
+
+    loader = threading.Thread(target=call, args=(True,))
+    loader.start()
+    assert in_lease.wait(5)
+    follower = threading.Thread(target=call, args=(False,))
+    follower.start()
+    release.set()
+    loader.join(5)
+    follower.join(5)
+    assert [lease["min_vram_mb"] for lease in coordinator.leases] == [16000, 0]

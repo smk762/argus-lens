@@ -390,6 +390,9 @@ def test_a_pose_image_goes_nowhere_but_lens_pose_url(monkeypatch: pytest.MonkeyP
         ("1girl", "A woman, sitting, reads.", ("sitting",)),
         ("1girl", "She is quietly sitting on the steps.", ("sitting",)),
         ("1girl", "Kneeling in the sand, a young woman builds a castle.", ("kneeling",)),
+        # A bare "-ing" word right before the posture word is a noun, not a participle to skip past
+        ("1boy, bird", "A man feeding a duckling standing on a rock.", None),
+        ("1boy", "A man is smiling, laughing and standing.", ("standing",)),
     ],
 )
 def test_posture_claims(tags: str, prose: str, claimed: tuple[str, ...] | None) -> None:
