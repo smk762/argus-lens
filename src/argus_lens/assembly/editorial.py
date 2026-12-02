@@ -46,7 +46,7 @@ _META_SENTENCE = re.compile(
 )
 # Phrases that mark a whole sentence as mood commentary wherever they appear.
 _MOOD_MARKER = re.compile(
-    r"\b(?:evokes?|evoking|conveys?|conveying|exudes?|exuding|sense of|feeling of|atmosphere|ambian[cs]e"
+    r"\b(?:evokes?|evoking|conveys?|conveying|exudes?|exuding|sense of|feeling of|atmosphere|ambi[ae]nce"
     r"|the viewer|draws? the eye|invites? the viewer|adds? to the (?:charm|beauty|atmosphere|appeal))\b",
     re.I,
 )

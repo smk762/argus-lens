@@ -410,3 +410,56 @@ def test_prose_training_keeps_one_word_descriptor_clauses() -> None:
     assert removed == []
     _, removed = assemble_prose_training_variant("", "She has green eyes, and stands in a field.", token_budget=200)
     assert "She" in removed  # the bare subject excision leaves behind still goes
+
+
+# --- audit fixes: object "her", modal hedges, labels, line joining, hyphenated identity nouns ---
+
+
+def test_a_fragment_ending_on_object_her_keeps_it() -> None:
+    """ "her" is an object pronoun as often as a possessive: "a man embracing her" is whole."""
+    assert repair_fragment("a man embracing her") == "a man embracing her"
+    assert repair_fragment("a dog beside her") == "a dog beside her"
+
+
+@pytest.mark.parametrize(
+    ("prose", "expected"),
+    [
+        ("They could be soldiers.", "They are soldiers."),
+        ("It might be a dog.", "It is a dog."),
+        ("The glass may be empty.", "The glass is empty."),
+        ("The trees may be pines.", "The trees may be pines."),  # number unclear: the hedge stays, "is" never
+    ],
+)
+def test_a_modal_hedge_agrees_with_its_subject(prose: str, expected: str) -> None:
+    assert clean_prose(prose)[0] == expected
+
+
+def test_a_sentence_before_a_colon_is_not_a_label() -> None:
+    """Only a short label goes; a sentence with a colon in it keeps its subject."""
+    assert (
+        clean_prose("A woman holds a sign reading: Welcome home.")[0] == "A woman holds a sign reading: Welcome home."
+    )
+    assert clean_prose("Hair color: brown.\nSetting: a park.")[0] == "brown. a park."
+
+
+@pytest.mark.parametrize(
+    ("prose", "expected"),
+    [
+        ("A woman standing\nin a field.", "A woman standing in a field."),  # hard-wrapped: one sentence
+        ('She said "hi."\nThen she left.', 'She said "hi." Then she left.'),  # closing quote after the stop
+        ("The image shows:\n- a red dress\n- a hat", "The image shows. a red dress. a hat."),  # ":" becomes "."
+        ("A dog,\nA cat", "A dog. A cat."),
+    ],
+)
+def test_lines_join_without_corrupting_sentences(prose: str, expected: str) -> None:
+    assert clean_prose(prose)[0] == expected
+
+
+@pytest.mark.parametrize(
+    "prose",
+    ["A woman wearing a dress with skin-tight sleeves.", "A girl with a hair-tie on her wrist."],
+)
+def test_a_hyphenated_compound_is_not_an_identity_noun(prose: str) -> None:
+    """ "skin-tight" and "hair-tie" are clothing, not skin and hair: nothing is cut out of them."""
+    caption, _ = assemble_prose_training_variant("", prose, token_budget=200)
+    assert caption == prose

@@ -411,3 +411,64 @@ def test_load_photos_takes_file_names_literally_and_a_refetched_url_once(tmp_pat
     db.close()
     photos = caption_fixture.load_photos(selection, db_path, images)
     assert [photo["path"] for photo in photos] == [str(images / "people" / "portrait [1].jpg")]
+
+
+# --- audit fixes: SQL extraction, write detection, resuming ---
+
+
+def test_the_last_sql_block_wins_over_a_later_block_of_another_language() -> None:
+    reply = "```sql\nSELECT 1;\n```\nIt returns:\n```text\n 1\n```"
+    assert run_eval.extract_sql(reply) == "SELECT 1"
+    assert run_eval.extract_sql("```python\nx = 1\n```\n```text\n1\n```") is None  # several, none sql
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "/* note; */ DELETE FROM lens.asset",
+        "SELECT 'a;b'; DROP TABLE lens.asset",
+        "-- x;\nUPDATE lens.asset SET name = 'x'",
+    ],
+)
+def test_a_semicolon_in_a_comment_or_string_cannot_hide_a_write(query: str) -> None:
+    assert run_eval.is_write(query, "syntax error at or near")
+
+
+def test_a_semicolon_in_a_string_does_not_invent_a_write() -> None:
+    assert not run_eval.is_write("SELECT 'x; delete me' AS note", "")
+
+
+def test_resuming_with_another_model_is_refused(tmp_path: Path) -> None:
+    config = {"provider": "anthropic", "model": "a", "context": None, "price": {"input": 1.0}, "runs": 3}
+    saved = tmp_path / "config.json"
+    assert run_eval.resume_conflicts(saved, config) == list(run_eval.RESUME_KEYS)  # runs with no config: refuse
+    saved.write_text(json.dumps(config | {"runs": 1}))
+    assert run_eval.resume_conflicts(saved, config) == []  # more runs of the same setup: fine
+    assert run_eval.resume_conflicts(saved, config | {"model": "b"}) == ["model"]
+
+
+def test_main_refuses_to_resume_another_models_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An --out holding model a's runs is not resumed with model b: its runs would count as b's."""
+    out = tmp_path / "out"
+    out.mkdir()
+    price = Price(1.0, 2.0)
+    saved = {"provider": "anthropic", "model": "model-a", "context": None, "price": price.__dict__}
+    (out / "config.json").write_text(json.dumps(saved))
+    done = {"task": tasks_module.TASKS[0].id, "arm": "sql", "run": 1, "outcome": "correct", "cost": 0.01}
+    (out / "runs.jsonl").write_text(json.dumps(done) + "\n")
+
+    class _Checker:
+        def __init__(self, url: str) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(run_eval, "McpClient", _Checker)
+    monkeypatch.setattr(run_eval, "check", lambda client: [])
+    monkeypatch.setattr(run_eval, "price_of", lambda provider, model: price)
+    argv = ["run_eval", "--provider", "anthropic", "--model", "model-b", "--cap", "1", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--mcp-url", "http://stack/mcp", "--db-url", "postgresql://stack"])
+    with pytest.raises(SystemExit, match="different setup"):
+        run_eval.main()
+    assert json.loads((out / "config.json").read_text())["model"] == "model-a"  # the record is not overwritten
