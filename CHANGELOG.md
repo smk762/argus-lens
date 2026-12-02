@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
+  cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
+
 ## [0.17.0] - 2026-12-02
 
 ### Added
