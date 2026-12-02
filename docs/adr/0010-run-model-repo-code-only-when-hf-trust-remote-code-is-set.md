@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-04-17
 deciders: [smk762]
 supersedes: []
