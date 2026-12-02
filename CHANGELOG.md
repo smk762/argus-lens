@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-02
+
 ### Added
 - **`metadata.backends` records which models made a caption** (#188): `{tag, tag_model, prose, prose_model,
   prompt_preset}` on every live caption, and so in the lineage store. A hybrid names both stages, and a prose-only
   backend or a tagger alone leaves the other side `null`. Model ids come from the backend (`qwen3-vl:8b-instruct`, the
-  Florence-2/BLIP-2 checkpoint, the WD14 repo), and `prompt_preset` is the openai-compat preset name, or `"custom"`.
+  Florence-2/BLIP-2 checkpoint, the WD14 or RAM++ repo), and `prompt_preset` is the openai-compat preset name, or `"custom"`.
   Base URLs, keys and custom prompt text are never recorded. For argus-lightbox's "Captioned by" line.
 
 ### Changed
@@ -1012,7 +1014,9 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/smk762/argus-lens/compare/v0.16.0...v0.17.0
+[0.16.0]: https://github.com/smk762/argus-lens/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/smk762/argus-lens/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/smk762/argus-lens/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/smk762/argus-lens/compare/v0.12.0...v0.13.0
