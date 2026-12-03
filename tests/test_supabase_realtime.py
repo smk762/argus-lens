@@ -266,6 +266,24 @@ def test_an_unreachable_api_loses_nothing_and_the_subscriber_keeps_going() -> No
     asyncio.run(scenario())
 
 
+def test_a_failed_subscribe_still_removes_the_channel() -> None:
+    """A subscribe that raises leaves no channel registered on the shared client."""
+
+    async def refuse(_callback: Any) -> None:
+        raise ConnectionError("the socket would not open")
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        client.the_channel.subscribe = refuse  # type: ignore[method-assign]
+        with pytest.raises(ConnectionError):
+            async with contextlib.aclosing(_subscriber(client).changes()) as changes:
+                async for _change in changes:
+                    pass
+        assert client.removed == [client.the_channel]
+
+    asyncio.run(scenario())
+
+
 def test_resume_from_a_saved_cursor_and_bad_settings() -> None:
     """``after`` picks the starting point; a saved cursor resumes without repeating or skipping."""
 
