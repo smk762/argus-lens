@@ -90,10 +90,14 @@ _LABEL = re.compile(
     r"[A-Z][\w&-]*(?:[ /][\w&-]+){0,2}:\s+",
     re.M,
 )
+# A bare "appear/seem to be" becomes "are" only after a subject: after an auxiliary or a negation
+# ("does not appear to be", "would seem to be") the rewrite would leave "does not are", so it is left alone.
+_AUXILIARIES = ("do", "does", "did", "not", "cannot", "can", "could", "would", "will", "shall", "should", "may")
+_NO_AUX_BEFORE = "".join(rf"(?<!\b{w}\s)" for w in (*_AUXILIARIES, "might", "must")) + r"(?<!n't\s)"
 _HEDGES: tuple[tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\bwhat (?:appears|seems) to be\s+", re.I), ""),
     (re.compile(r"\b(?:appears|seems) to be\b", re.I), "is"),
-    (re.compile(r"\b(?:appear|seem) to be\b", re.I), "are"),
+    (re.compile(_NO_AUX_BEFORE + r"\b(?:appear|seem) to be\b", re.I), "are"),
     (re.compile(r"\b(?:possibly|probably|perhaps|presumably|likely)\s+", re.I), ""),
     # The modal says nothing about number, so the word before it decides "is" or "are" (_modal_be).
     (re.compile(r"\b(\w+)\s+(?:may|might|could) be\b", re.I), lambda m: _modal_be(m)),
@@ -130,8 +134,16 @@ _SUBJECTLESS_PREDICATE = re.compile(
     r"^(?!(?:she|he|they|it|the|a|an|this|that|one|another|two|three|her|his|their)\b)[\w\s-]+?\s+and\s+(?:is|are|was|were)\b",
     re.I,
 )
+# Common nouns that end in -ing: a sentence opening on one has its subject ("Ceiling lamps hang overhead.").
+_ING_NOUNS = (
+    "awning", "bedding", "building", "ceiling", "clothing", "earring", "evening", "icing", "king", "landing",
+    "lightning", "morning", "offspring", "painting", "pudding", "railing", "ring", "sibling", "siding", "spring",
+    "string", "thing", "viking", "wedding", "wing",
+)  # fmt: skip
 # Sentence opening on a participle with no subject: "Smiling at the camera."
-_GERUND_START = re.compile(r"^[A-Z]?[a-z]+ing\b(?![^.]*\b(?:is|are|was|were)\b)")
+_GERUND_START = re.compile(
+    r"^(?!(?i:" + "|".join(_ING_NOUNS) + r")\b)[A-Z]?[a-z]+ing\b(?![^.]*\b(?:is|are|was|were)\b)"
+)
 # Person nouns that head a phrase. In a list fragment with no function word,
 # one of these followed by more words means a missing comma: "man beard",
 # "woman geisha kimono", "army soldier horse officer man" (#86).
