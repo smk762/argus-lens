@@ -253,6 +253,14 @@ def ram_vocab_build(
     out: Path = Option(..., "--out", "-o", help="Directory to write the pack into."),
     name: str = Option(..., "--name", "-n", help="Pack name; pack tags report source 'ram:<name>'."),
     threshold: float = Option(0.5, help="Threshold for tags without their own (upstream's open-set default)."),
+    descriptions_file: Path | None = Option(
+        None,
+        "--descriptions",
+        exists=True,
+        dir_okay=False,
+        help="Descriptions JSON already written for some of SOURCE's tags (e.g. descriptions.partial.json): "
+        "only the rest are written. SOURCE still gives the tags and their thresholds.",
+    ),
     license: str | None = Option(None, help="Licence of the tag list / descriptions, recorded in the manifest."),
     base_url: str | None = Option(
         None, help="OpenAI-compatible endpoint for writing descriptions [ARGUS_REFINE_BASE_URL]."
@@ -268,6 +276,9 @@ def ram_vocab_build(
 
     parsed = read_tag_input(source)
     descriptions = dict(parsed.descriptions)
+    if descriptions_file is not None:
+        written = read_tag_input(descriptions_file).descriptions
+        descriptions.update({t: written[t] for t in parsed.tags if written.get(t) and not descriptions.get(t)})
     todo = [t for t in parsed.tags if not descriptions.get(t)]
     source_info: dict[str, object] = {"input": source.name}
     if todo:
@@ -284,7 +295,12 @@ def ram_vocab_build(
             partial = out / "descriptions.partial.json"
             out.mkdir(parents=True, exist_ok=True)
             partial.write_text(json.dumps({t: descriptions.get(t, []) for t in parsed.tags}, indent=1), "utf-8")
-            typer.echo(f"Description writing stopped; completed tags saved to {partial} (re-run with it).", err=True)
+            # The partial file holds descriptions only: re-running from SOURCE keeps its per-tag thresholds.
+            typer.echo(
+                f"Description writing stopped; completed tags saved to {partial}. "
+                f"Re-run with the same tag list and --descriptions {partial}.",
+                err=True,
+            )
             raise
         finally:
             writer.close()
