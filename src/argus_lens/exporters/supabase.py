@@ -309,7 +309,8 @@ class SupabaseDatasetExporter:
 
     def nearest(self, query: Iterable[float], model: str, k: int = 10) -> list[dict[str, Any]]:
         """The *k* captions whose *model* embedding is closest to *query* (cosine distance), closest first."""
-        return self._send(lambda: _nearest_query(self._client, query, model, k)).data
+        vector = [float(x) for x in query]  # once: a retry must not rebuild from a spent iterator
+        return self._send(lambda: _nearest_query(self._client, vector, model, k)).data
 
     def read_results(self) -> Iterator[tuple[str, int, CaptionResult]]:
         """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
@@ -385,7 +386,8 @@ class AsyncSupabaseDatasetExporter:
 
     async def nearest(self, query: Iterable[float], model: str, k: int = 10) -> list[dict[str, Any]]:
         """The *k* captions whose *model* embedding is closest to *query* (cosine distance), closest first."""
-        return (await self._send(lambda: _nearest_query(self._client, query, model, k))).data
+        vector = [float(x) for x in query]  # once: a retry must not rebuild from a spent iterator
+        return (await self._send(lambda: _nearest_query(self._client, vector, model, k))).data
 
     async def read_results(self) -> AsyncIterator[tuple[str, int, CaptionResult]]:
         """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
