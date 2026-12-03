@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -386,6 +387,31 @@ def estimate(arms: list[str], runs: int, tasks: int, price: Price) -> float:
 RESUME_KEYS = ("provider", "model", "context", "price")
 
 
+def load_runs(path: Path) -> list[dict[str, Any]]:
+    """The records in *path* (``runs.jsonl``), or none when it does not exist yet.
+
+    Records are appended a line at a time, so a run killed mid-write can leave a cut-off last line. That line is
+    dropped with a warning, and cut from the file too, or the next append would continue it and corrupt the file;
+    its run is simply done again. A bad line anywhere else is not a cut-off write, so it stops the resume.
+    """
+    if not path.exists():
+        return []
+    lines = path.read_text().splitlines()
+    runs: list[dict[str, Any]] = []
+    for n, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            runs.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            if any(rest.strip() for rest in lines[n + 1 :]):
+                raise SystemExit(f"{path}:{n + 1} is not a JSON record ({exc}); fix or remove it to resume") from exc
+            print(f"warning: {path} ends in a cut-off record (a run killed mid-write); dropped, it is redone",
+                  file=sys.stderr)  # fmt: skip
+            path.write_text("".join(f"{kept}\n" for kept in lines[:n]))
+    return runs
+
+
 def resume_conflicts(path: Path, config: dict[str, Any]) -> list[str]:
     """The :data:`RESUME_KEYS` on which *config* differs from the one saved at *path* (all of them if none is)."""
     if not path.exists():
@@ -434,7 +460,7 @@ def main() -> None:
     }  # fmt: skip
     args.out.mkdir(parents=True, exist_ok=True)
     runs_path = args.out / "runs.jsonl"
-    done = [json.loads(line) for line in runs_path.read_text().splitlines()] if runs_path.exists() else []
+    done = load_runs(runs_path)
     if done:
         changed = resume_conflicts(args.out / "config.json", config)
         if changed:
