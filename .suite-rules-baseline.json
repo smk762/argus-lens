@@ -4,7 +4,36 @@
   "ruff": "0.15.16",
   "semgrep": "1.180.0"
  },
+ "rules": [
+  "agpl-import",
+  "blocking-in-async",
+  "cortex-copy",
+  "handler-scans-all",
+  "handrolled-health",
+  "missing-timeout",
+  "model-call-bypass",
+  "peer-url-fallback",
+  "predictable-tmp",
+  "request-path-to-fs",
+  "request-url-outbound",
+  "service-peer-label",
+  "sibling-checkout-read",
+  "silent-except",
+  "token-compare"
+ ],
  "entries": [
+  {
+   "rule": "model-call-bypass",
+   "path": "eval/agent_query/providers.py",
+   "text": "response = self._http.post(\"/api/chat\", json=body)",
+   "count": 1
+  },
+  {
+   "rule": "peer-url-fallback",
+   "path": "eval/agent_query/run_eval.py",
+   "text": "parser.add_argument(\"--ollama-url\", default=os.environ.get(\"OLLAMA_URL\", \"\"))",
+   "count": 1
+  },
   {
    "rule": "silent-except",
    "path": "src/argus_lens/retry.py",
