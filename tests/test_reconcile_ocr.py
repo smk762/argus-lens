@@ -191,6 +191,10 @@ def test_unreachable_ocr_server_is_an_error_not_a_drop() -> None:
         ("and", "THE GRANDSTAND", False),  # one short word never matches inside another
         ("CALIFORNIA PUBLIC LIBRARY", "THE N.Y.PUBLIC LIBRARY", False),
         ("Café Bohemia", "Bohemia www.facebook.com/cafebohemiahavana", True),  # accents folded
+        ("Al Ma", "NORMAL MAIL", False),  # short tokens are never read across words
+        ("Ed Al", "BRONZE MEDALLION", False),
+        ("Al Ma", "AL-MA STREET", True),
+        ("Al Ma", "ALMA", True),
     ],
 )
 def test_is_confirmed_tolerates_ocr_output(claim: str, transcript: str, confirmed: bool) -> None:
