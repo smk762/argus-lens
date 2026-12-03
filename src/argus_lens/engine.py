@@ -658,10 +658,22 @@ class ArgusLens:
                     tags, prose = self._infer_locked(pil)
             return self._reconcile(pil, tags, prose, kind)
         finally:
-            with self._load_lock:
-                self._active -= 1
-                self._last_used = time.monotonic()
-                self._drained.notify_all()
+            self._end_inference()
+
+    def _end_inference(self) -> None:
+        """Mark one inference (or replay lookup) finished; the last to finish on a closed engine unloads it.
+
+        ``close()`` unloads only once drained: when its wait times out, ``unload()`` refuses while inferences
+        run, and with the reaper stopped nothing else would free the model. So the straggler that brings the
+        count to zero does the deferred unload.
+        """
+        with self._load_lock:
+            self._active -= 1
+            self._last_used = time.monotonic()
+            self._drained.notify_all()
+            deferred_unload = self._closed and self._active == 0 and self._loaded
+        if deferred_unload:
+            self.unload()
 
     def _infer_locked(self, pil: Image.Image) -> tuple[str, str]:
         """Load (if needed) and run inference; retries on CUDA OOM (#9)."""
@@ -751,10 +763,7 @@ class ArgusLens:
             self._ensure_loaded()
             result = self._backend.lookup(sha256=asset.sha256, uri=asset.uri)  # type: ignore[attr-defined]
         finally:
-            with self._load_lock:
-                self._active -= 1
-                self._last_used = time.monotonic()
-                self._drained.notify_all()
+            self._end_inference()
         if result is None:
             raise ReplayMiss(sha256=asset.sha256, uri=asset.uri, name=name or asset.name)
         return result
