@@ -150,8 +150,16 @@ _IMMICH_UPSTREAM_ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyErr
 
 
 def _immich_502(exc: Exception) -> HTTPException:
-    """502 for a failed or garbled Immich exchange."""
-    return HTTPException(status_code=502, detail=f"Immich request failed: {exc!r}")
+    """502 for a failed or garbled Immich exchange.
+
+    The client gets the exception class and any upstream status, never the exception text: that can carry the
+    internal Immich URL or a fragment of the upstream body. The full error is logged here instead.
+    """
+    logger.warning("immich_request_failed", error=repr(exc))
+    detail = f"Immich request failed ({type(exc).__name__}"
+    if isinstance(exc, httpx.HTTPStatusError):
+        detail += f", upstream status {exc.response.status_code}"
+    return HTTPException(status_code=502, detail=detail + ")")
 
 
 def _immich_album_assets(
