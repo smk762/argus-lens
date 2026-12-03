@@ -665,10 +665,12 @@ def cmd_export(args: argparse.Namespace) -> None:
     rows = list(read_jsonl(run / f"captions.{args.target}.jsonl"))
     if args.name:
         rows = [r for r in rows if r["name"] in args.name]
+    # Before --ids and --single_person narrow the rows: a person they leave no image of is still in scope, so an
+    # earlier export's files for them are pruned rather than left for kohya to train on.
+    names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
     if args.ids:
         wanted = {line.split("\t", 1)[0].strip() for line in Path(args.ids).read_text().splitlines() if line.strip()}
         rows = [r for r in rows if r["image_id"] in wanted]
-    names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
     if args.single_person:
         rows = [r for r in rows if not r["subjects"].get("multiple")]
     written = 0
