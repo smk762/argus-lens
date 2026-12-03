@@ -66,10 +66,10 @@ def _item_from_row(manifest_dir: Path, row: dict, line_no: int) -> EvalItem:
         image=_resolve_image(manifest_dir, raw_image),
         expected_tags=tuple(str(t).strip() for t in tags if str(t).strip()),
         target_caption=(str(row["target_caption"]) if row.get("target_caption") else None),
-        target_style=str(row.get("target_style", "photo")),
-        target_category=str(row.get("target_category", "identity")),
-        target_backend=str(row.get("target_backend", "sdxl")),
-        notes=str(row.get("notes", "")),
+        target_style=str(row.get("target_style") or "photo"),
+        target_category=str(row.get("target_category") or "identity"),
+        target_backend=str(row.get("target_backend") or "sdxl"),
+        notes=str(row.get("notes") or ""),
     )
 
 
