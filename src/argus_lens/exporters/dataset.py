@@ -377,6 +377,20 @@ def _string_or_none(value: Any) -> str | None:
     return text or None
 
 
+def _source_buckets(buckets: dict[str, Any], source: str) -> Iterator[tuple[str, list[str]]]:
+    """``(category, fragments)`` for one source of ``metadata.buckets``, skipping anything malformed.
+
+    A source that is not a mapping is skipped, and so is a category that is not a list: a string would
+    otherwise become one fragment per character. Only string fragments are kept.
+    """
+    per_source = buckets.get(source)
+    if not isinstance(per_source, dict):
+        return
+    for category, items in per_source.items():
+        if isinstance(items, list | tuple):
+            yield category, [item for item in items if isinstance(item, str)]
+
+
 def result_to_rows(
     asset: ExportAsset,
     result: CaptionResult,
@@ -405,7 +419,7 @@ def result_to_rows(
     fragments = [
         {**key, "source": source, "category": category, "position": position, "fragment": fragment}
         for source in ("tags", "prose")
-        for category, items in (buckets.get(source) or {}).items()
+        for category, items in _source_buckets(buckets, source)
         for position, fragment in enumerate(items)
     ]
     return DatasetRows(
