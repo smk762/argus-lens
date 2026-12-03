@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -278,6 +279,20 @@ def test_folders_browse(tmp_path: Path) -> None:
     assert sub["parent"] == ""
     assert sub["direct_image_count"] == 2
     assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
+
+
+def test_folders_browse_hides_a_symlink_out_of_the_root(tmp_path: Path) -> None:
+    """A child symlinked outside the root is not listed: no resolved target, no count of a foreign tree."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    _png(root / "inside" / "01.jpg")
+    _png(outside / "secret" / "01.jpg")
+    (root / "escape").symlink_to(outside, target_is_directory=True)
+    (root / "alias").symlink_to(root / "inside", target_is_directory=True)
+
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    body = client.get("/folders").json()
+    assert {f["name"] for f in body["folders"]} == {"alias", "inside"}  # an in-root link is still listed
+    assert str(outside) not in json.dumps(body)
 
 
 def test_folders_requires_source_root() -> None:

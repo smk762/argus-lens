@@ -558,13 +558,19 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
 
     folders: list[dict[str, Any]] = []
     direct_images = 0
+    root_resolved = root.resolve()
     try:
         for entry in sorted(base.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_dir() and not entry.name.startswith("."):
                 sub_rel = str(Path(rel) / entry.name) if rel else entry.name
                 try:
+                    resolved = entry.resolve()
+                    if not resolved.is_relative_to(root_resolved):
+                        # A symlink out of the root: listing it would disclose its target and walk a foreign tree.
+                        logger.info("browse_folder_outside_root", path=str(entry))
+                        continue
                     subfolders = sum(1 for c in entry.iterdir() if c.is_dir() and not c.name.startswith("."))
-                    abs_path = str(entry.resolve())
+                    abs_path = str(resolved)
                 except OSError as exc:
                     # One unreadable/vanished child (permissions, stale mount,
                     # deleted mid-scan) must not hide its readable siblings.
