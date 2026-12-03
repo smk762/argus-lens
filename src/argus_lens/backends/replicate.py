@@ -95,8 +95,11 @@ def _output_text(output: Any) -> str:
 
     Language models stream tokens (a list or iterator) that carry their own spacing, so
     they are joined with ``""``. A dict output yields its text field (a dict without one is
-    an error, not a caption of its repr); anything else is stringified.
+    an error, not a caption of its repr); ``None`` (a prediction with no output) is an error too;
+    anything else is stringified.
     """
+    if output is None:
+        raise ValueError("replicate prediction returned no output")
     if isinstance(output, str):
         return output.strip()
     if isinstance(output, dict):
