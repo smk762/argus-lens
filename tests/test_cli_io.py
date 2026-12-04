@@ -61,6 +61,30 @@ def test_serve_host_override(monkeypatch):
     assert _capture_serve(monkeypatch, ["--host", "0.0.0.0"])["host"] == "0.0.0.0"
 
 
+@pytest.mark.parametrize(
+    ("host", "open_without_token"),
+    [
+        ("127.0.0.1", True),
+        ("::1", True),
+        ("localhost", True),
+        ("0.0.0.0", False),
+        ("192.168.1.5", False),
+        ("::", False),
+    ],
+)
+def test_serve_opens_admin_unload_without_a_token_only_on_loopback(monkeypatch, host, open_without_token):
+    """Without ARGUS_ADMIN_TOKEN, /admin/unload is left open only to a server bound to loopback (ADR 0016)."""
+    seen = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
+    pytest.importorskip("fastapi")
+    import argus_lens.server
+
+    monkeypatch.setattr(argus_lens.server, "create_app", lambda **kw: seen.update(kw) or object())
+    res = CliRunner().invoke(app, ["serve", "--host", host])
+    assert res.exit_code == 0, res.output
+    assert seen["admin_open_without_token"] is open_without_token
+
+
 @pytest.mark.parametrize("kind", ["missing", "directory", "not_utf8"])
 def test_eval_bad_baseline_fails_before_the_run(tmp_path, monkeypatch, kind):
     """An unreadable --baseline is a clean exit 1 before any captioning happens."""

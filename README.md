@@ -137,6 +137,8 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 
 - The server binds to `127.0.0.1` by default. Its caption endpoints have no authentication, so expose it only
   on a network you trust. Cross-site writes are refused whatever the CORS setting.
+- `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN`. Without it the route is closed, unless the server is bound to
+  loopback only; the Docker images bind `0.0.0.0`, so set the token there.
 - URL fetches are fenced against internal addresses, and folder and manifest paths cannot leave the source root.
 - No Python from a model repository runs unless `HF_TRUST_REMOTE_CODE=true` is set.
 

@@ -71,7 +71,7 @@ def test_admin_unload_frees_the_model(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(default_backend=_StubBackend(), admin_open_without_token=True))  # a loopback serve
 
     # Caption once to load the model, then confirm it's resident.
     buf = io.BytesIO()
@@ -94,7 +94,7 @@ def test_health_and_unload_follow_the_resident_contract(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    app = create_app(default_backend=_StubBackend())
+    app = create_app(default_backend=_StubBackend(), admin_open_without_token=True)  # a loopback serve
     client = TestClient(app)
 
     cold = ResidentHealth.model_validate(client.get("/health").json())
@@ -130,7 +130,7 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_Slow()))
+    client = TestClient(create_app(default_backend=_Slow(), admin_open_without_token=True))  # a loopback serve
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
     buf.seek(0)
@@ -150,6 +150,18 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
     assert ResidentHealth.model_validate(client.get("/health").json()).model_state == "gpu"  # nothing was unloaded
 
 
+def test_admin_unload_is_closed_without_a_token_off_loopback(monkeypatch) -> None:
+    """With ARGUS_ADMIN_TOKEN unset, /admin/unload is a 503 and unloads nothing, unless the server is bound to
+    loopback only: an unconfigured server the network can reach must not evict models for anyone (ADR 0016)."""
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
+    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    client = TestClient(create_app(default_backend=_StubBackend()))
+    refused = client.post("/admin/unload")
+    assert refused.status_code == 503
+    assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
+    assert client.post("/admin/unload", headers={"Authorization": "Bearer anything"}).status_code == 503
+
+
 def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
     """With ARGUS_ADMIN_TOKEN set, /admin/unload rejects unauthenticated calls (#42)."""
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
@@ -166,7 +178,7 @@ def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
 def test_admin_unload_stays_open_when_token_unset(monkeypatch) -> None:
     """With ARGUS_ADMIN_TOKEN unset, /admin/unload stays open (open_when_unset=True, as before)."""
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(default_backend=_StubBackend(), admin_open_without_token=True))  # a loopback serve
     assert client.post("/admin/unload").status_code == 200
 
 

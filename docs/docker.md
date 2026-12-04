@@ -36,7 +36,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `ARGUS_ALLOWED_BACKENDS` | -- | Comma-separated backends a caption request may pick with `backend` (the default is always allowed; unset: any registered backend) |
 | `ARGUS_IDLE_UNLOAD_S` | -- | Free the model's VRAM after this many idle seconds; it reloads on the next caption (unset: stay loaded). Leave unset with the broker |
 | `ARGUS_GPU_BROKER_URL` / `ARGUS_GPU_BROKER_TOKEN` | -- | The argus-iris broker and its caller token; the URL alone selects the broker, with the host-wide lease as its fallback. See [GPU sharing](gpu-sharing.md) |
-| `ARGUS_ADMIN_TOKEN` | -- | Bearer token for `POST /admin/unload` (`Authorization: Bearer <token>`, checked by `argus_cortex.auth`; a missing or wrong token is a `401`; unset: open) |
+| `ARGUS_ADMIN_TOKEN` | -- | Bearer token for `POST /admin/unload` (`Authorization: Bearer <token>`, checked by `argus_cortex.auth`; a missing or wrong token is a `401`; unset: `503`, because the images bind `0.0.0.0`. Set it whenever iris evicts lens) |
 | `ARGUS_MODEL_IDLE_SECONDS` | `300` | Idle seconds before the shared WD14/RAM++/BLIP-2 model cache evicts an unused model |
 | `LENS_CORS_ORIGINS` | -- | Comma-separated origins allowed CORS and cross-site writes (the image runs `--cors`, which trusts only `localhost:3000`) |
 | `LENS_TRUSTED_HOSTS` | -- | Comma-separated host names (no port) this server is reached by; a page served from this host may write only when it is an IP, `localhost`, or listed here |

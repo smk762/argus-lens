@@ -42,6 +42,8 @@ def _clean_env(monkeypatch) -> None:
 
 
 def _client(**kwargs) -> TestClient:
+    # /admin/unload is the sample write route: open it as a loopback serve would, so only the Origin guard decides.
+    kwargs.setdefault("admin_open_without_token", True)
     return TestClient(create_app(default_backend=_StubBackend(), **kwargs))
 
 
