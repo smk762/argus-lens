@@ -3,6 +3,7 @@
 import functools
 import hashlib
 import io
+import time
 
 import httpx
 import pytest
@@ -273,10 +274,31 @@ def test_uppercase_scheme_is_fetched_as_a_url(net):
     assert net.seen and net.seen[0][1] == "example.com"
 
 
-def test_total_deadline_caps_a_slow_body(net, monkeypatch):
-    """A fetch past TOTAL_TIMEOUT_S (cortex's deadline) is refused (per-read timeouts alone never fire)."""
+def test_total_timeout_is_the_fetch_deadline(net, monkeypatch):
+    """TOTAL_TIMEOUT_S is what fetch_url hands cortex as the deadline: an already-spent one refuses any fetch."""
     net.dns["example.com"] = ["93.184.215.14"]
-    net.routes["https://example.com/slow.png"] = httpx.Response(200, content=_PNG)
+    net.routes["https://example.com/a.png"] = httpx.Response(200, content=_PNG)
     monkeypatch.setattr(url_fetch, "TOTAL_TIMEOUT_S", -1.0)
     with pytest.raises(UrlRefused, match="longer than"):
+        url_fetch.fetch_url("https://example.com/a.png")
+
+
+def test_total_deadline_caps_a_slow_body_mid_stream(net, monkeypatch):
+    """A body that trickles in past TOTAL_TIMEOUT_S is cut off while it is still arriving, not once it has all
+    been read: every chunk comes well inside any per-read timeout, so only the total deadline can stop it."""
+    sent = []
+
+    def trickle():
+        for _ in range(20):
+            time.sleep(0.05)
+            sent.append(1)
+            yield b"\0" * 64
+
+    net.dns["example.com"] = ["93.184.215.14"]
+    net.routes["https://example.com/slow.png"] = httpx.Response(200, content=trickle())
+    monkeypatch.setattr(url_fetch, "TOTAL_TIMEOUT_S", 0.2)
+    start = time.monotonic()
+    with pytest.raises(UrlRefused, match="longer than"):
         url_fetch.fetch_url("https://example.com/slow.png")
+    assert len(sent) < 20  # stopped mid-body: the whole trickle takes ~1s
+    assert time.monotonic() - start < 0.8
