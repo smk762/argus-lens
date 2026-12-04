@@ -36,6 +36,7 @@ from argus_lens.exporters.supabase import DEFAULT_CHUNK, _delay
 
 try:
     import httpx
+    from postgrest.exceptions import APIError
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise ImportError("The Supabase change subscriber requires: pip install argus-lens[supabase]") from exc
 
@@ -48,6 +49,18 @@ DEFAULT_POLL_INTERVAL = 30.0
 
 _CATCH_UP = object()
 _SKIP = object()
+
+# PostgREST answers that mean "try again later", not "this request is wrong": an HTTP status a gateway or
+# rate limiter sends (postgrest puts it in ``code`` when the body isn't PostgREST JSON), and PostgREST's own
+# "can't reach the database" codes. Any other APIError (auth, schema, a bad query) stays fatal.
+_TRANSIENT_API_CODES = frozenset({"429", "500", "502", "503", "504", "PGRST000", "PGRST001", "PGRST002"})
+
+
+def _transient(error: BaseException) -> bool:
+    """Whether a failed read is worth replaying: a transport failure, or a transient PostgREST answer."""
+    if isinstance(error, httpx.TransportError):
+        return True
+    return isinstance(error, APIError) and str(error.code) in _TRANSIENT_API_CODES
 
 
 @dataclass(frozen=True)
@@ -105,12 +118,12 @@ class CaptionChangeSubscriber:
         return self._cursor
 
     async def _send(self, query: Any) -> list[dict[str, Any]]:
-        """Run a read, replaying it after a transport failure; return its rows."""
+        """Run a read, replaying it after a transport failure or a transient (5xx, 429) answer; return its rows."""
         for attempt in range(self._attempts):
             try:
                 return (await query().execute()).data
-            except httpx.TransportError:
-                if attempt == self._attempts - 1:
+            except (httpx.TransportError, APIError) as error:
+                if not _transient(error) or attempt == self._attempts - 1:
                     raise
                 await self._sleep(_delay(attempt, self._base_delay))
         raise AssertionError("unreachable")  # pragma: no cover
@@ -190,9 +203,12 @@ class CaptionChangeSubscriber:
                     async for change in self._after_cursor():
                         yield change
                     failures = 0
-                except httpx.TransportError as error:
-                    # The API is unreachable (often the same outage that dropped the socket). The cursor has
-                    # not moved past anything unread, so the next wake-up or poll reads from the same place.
+                except (httpx.TransportError, APIError) as error:
+                    # The API is unreachable or answering 5xx/429 (often the same outage that dropped the socket).
+                    # The cursor has not moved past anything unread, so the next wake-up or poll reads from the
+                    # same place. Any other API error (auth, schema) is not going to clear, so it ends the stream.
+                    if not _transient(error):
+                        raise
                     failures += 1
                     logger.warning("lens.realtime.catch_up_failed", error=str(error), failures=failures)
         finally:

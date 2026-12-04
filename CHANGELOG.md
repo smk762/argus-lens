@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an object (`null`, `3`, a list) with a warning, as it skips a torn line, instead of handing it to a caller.
 - Freeing a model no longer raises when `import torch` itself fails with an `OSError` or `RuntimeError` (a
   missing or mismatched CUDA library). The CUDA cache release logs it and skips, as it does without torch.
+- The Supabase change subscriber (`CaptionChangeSubscriber`) rides out a 5xx or 429 from the gateway, or
+  PostgREST's "database unreachable" codes, as it rides out a dropped connection. Those arrive as
+  `postgrest.APIError`, not transport errors, so they ended the stream during the same outages that drop the
+  socket. Auth and schema errors still end it.
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 
