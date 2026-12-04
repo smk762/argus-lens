@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgREST's "database unreachable" codes, as it rides out a dropped connection. Those arrive as
   `postgrest.APIError`, not transport errors, so they ended the stream during the same outages that drop the
   socket. Auth and schema errors still end it.
+- The caption change feed announces an `UPDATE` that changes a caption's key (`asset_sha256`, `version`) as a
+  `delete` of the old key followed by a `write` of the new one. It logged only the write, so a subscriber
+  replaying the feed kept a stale caption under the old key. `ensure_schema()` replaces the trigger function. On
+  a Supabase project that already applied the migration, re-run the `record_caption_change` function from
+  `supabase/migrations/20261129000000_lens_dataset.sql` (it is `CREATE OR REPLACE`).
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 
