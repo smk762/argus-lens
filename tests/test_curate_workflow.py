@@ -338,3 +338,22 @@ def test_a_narrower_re_export_removes_what_it_now_excludes(tmp_path) -> None:
     assert sorted(p.name for p in (dest / "alice").iterdir()) == [
         "notes.txt", "s1_IMG_1_abcdef01.jpg", "s1_IMG_1_abcdef01.txt"
     ]  # fmt: skip
+
+
+def test_an_ids_re_export_prunes_a_person_it_leaves_no_image_of(tmp_path) -> None:
+    """An --ids selection that drops every image of a person still removes that person's earlier export."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    alice = json.loads((run / "captions.sdxl.jsonl").read_text())
+    bob = {**alice, "image_id": "fedcba9876543210", "name": "bob", "rel_path": "bob/pics/s1/IMG_1.jpg"}
+    bob_image = tmp_path / "src" / "bob" / "pics" / "s1" / "IMG_1.jpg"
+    bob_image.parent.mkdir(parents=True)
+    Image.new("RGB", (8, 8)).save(bob_image)
+    (run / "captions.sdxl.jsonl").write_text(json.dumps(alice) + "\n" + json.dumps(bob) + "\n")
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert len(list((dest / "bob").iterdir())) == 2
+    ids = tmp_path / "ids.txt"
+    ids.write_text(alice["image_id"] + "\n")
+    curate.main(["export", str(run), str(dest), "--ids", str(ids)])
+    assert list((dest / "bob").iterdir()) == []
+    assert len(list((dest / "alice").iterdir())) == 2

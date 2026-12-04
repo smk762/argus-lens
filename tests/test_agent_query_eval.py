@@ -472,3 +472,21 @@ def test_main_refuses_to_resume_another_models_runs(tmp_path: Path, monkeypatch:
     with pytest.raises(SystemExit, match="different setup"):
         run_eval.main()
     assert json.loads((out / "config.json").read_text())["model"] == "model-a"  # the record is not overwritten
+
+
+def test_a_cut_off_last_record_is_dropped_so_the_eval_resumes(tmp_path: Path) -> None:
+    """A run killed mid-write leaves a partial last line: it is dropped (and cut from the file, so the next append
+    starts a fresh line), not a JSONDecodeError that blocks the resume."""
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1, "outcome": "correct", "cost": 0.1})
+    runs.write_text(whole + "\n" + '{"task": "t2", "arm": "mc')
+    assert run_eval.load_runs(runs) == [json.loads(whole)]
+    assert runs.read_text() == whole + "\n"
+    assert run_eval.load_runs(tmp_path / "missing.jsonl") == []
+
+
+def test_a_bad_record_before_the_last_stops_the_resume(tmp_path: Path) -> None:
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text('{"broken\n{"task": "t1"}\n')
+    with pytest.raises(SystemExit, match=":1 is not a JSON record"):
+        run_eval.load_runs(runs)

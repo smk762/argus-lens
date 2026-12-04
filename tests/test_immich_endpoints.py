@@ -127,6 +127,20 @@ def test_immich_albums_maps_http_errors_to_502(immich_env, monkeypatch) -> None:
     assert "Immich request failed" in resp.json()["detail"]
 
 
+def test_immich_502_does_not_leak_the_upstream_url_or_body(immich_env, monkeypatch) -> None:
+    """The 502 detail names the failure class only: no internal URL, no fragment of the upstream body."""
+
+    def _boom(self):
+        """A transport error whose text carries the internal URL."""
+        raise httpx.ConnectError("connect failed: http://10.9.8.7:2283/api/albums?key=s3cret")
+
+    monkeypatch.setattr(ImmichSource, "list_albums", _boom)
+    resp = _client().get("/immich/albums")
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "ConnectError" in detail and "10.9.8.7" not in detail and "s3cret" not in detail
+
+
 def test_immich_albums_maps_garbled_payload_to_502(immich_env, monkeypatch) -> None:
     """A 200 response that isn't the expected JSON (e.g. an HTML login page) is a 502, not a 500."""
 

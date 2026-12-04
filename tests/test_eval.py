@@ -239,6 +239,21 @@ def test_load_dataset_from_manifest(tmp_path: Path) -> None:
     assert items[0].expected_tags == ("red_dress",)
 
 
+def test_load_dataset_null_targets_fall_back_to_defaults(tmp_path: Path) -> None:
+    """An explicit JSON null for a target_* field or notes takes the default, never the string "None"."""
+    _write_image(tmp_path / "img.png")
+    manifest = tmp_path / "golden.jsonl"
+    row = {"image": "img.png", "target_style": None, "target_category": None, "target_backend": None, "notes": None}
+    manifest.write_text(json.dumps(row) + "\n")
+    (item,) = load_dataset(manifest)
+    assert (item.target_style, item.target_category, item.target_backend, item.notes) == (
+        "photo",
+        "identity",
+        "sdxl",
+        "",
+    )
+
+
 def test_load_dataset_rejects_bad_manifest(tmp_path: Path) -> None:
     """A row missing 'image' is a clear error naming the line."""
     manifest = tmp_path / "bad.jsonl"

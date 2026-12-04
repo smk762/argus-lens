@@ -224,6 +224,18 @@ def test_a_transport_failure_is_replayed_and_then_gives_up(flavour: str) -> None
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
+def test_a_replayed_nearest_sends_the_same_vector_from_a_one_shot_iterator(flavour: str) -> None:
+    """A retried search resends the whole query vector, even when the caller passed a generator."""
+    client = _FakeClient(is_async=flavour == "async", fail=1)
+    sent: list[str] = []
+    rpc = client.rpc
+    client.rpc = lambda function, params: (sent.append(params["query_embedding"]), rpc(function, params))[1]
+    exporter = _Exporter(flavour, client, attempts=3)
+    exporter.run(exporter._exporter.nearest((x for x in (0.5, 0.25)), "clip", 3))
+    assert len(sent) == 2 and sent[0] == sent[1] and "0.5" in sent[1]
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
 def test_an_api_error_is_not_retried(flavour: str) -> None:
     """An answer from the API (a constraint, a missing table) is final: sending it again cannot help."""
     from postgrest.exceptions import APIError

@@ -132,6 +132,16 @@ def test_fragment_rows_are_the_buckets() -> None:
     assert any(result_to_rows(a, r).fragments for a, r in _dataset())
 
 
+def test_malformed_buckets_neither_crash_nor_split_into_characters() -> None:
+    """A source that is not a mapping is skipped; a category that is not a list yields no fragments."""
+    buckets = {"tags": ["beach"], "prose": {"setting": "on a beach", "pose": {"k": "v"}, "action": ["walking", 3]}}
+    result = CaptionResult(final_caption="a", metadata={"buckets": buckets})
+    rows = result_to_rows(ExportAsset(sha256="ab" * 32, name="a.jpg"), result)
+    assert [(r["source"], r["category"], r["position"], r["fragment"]) for r in rows.fragments] == [
+        ("prose", "action", 0, "walking")
+    ]
+
+
 def test_location_is_dropped_from_exif_at_any_depth() -> None:
     """GPS and other location fields never reach a row; everything else does, and the input is not modified."""
     before = json.dumps(EXIF, sort_keys=True)

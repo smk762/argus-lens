@@ -267,6 +267,12 @@ _MEDIUM_WORDS: frozenset[str] = frozenset(
 # How far a source noun may follow its hue word ("white, curly hair" -> white hair).
 _HUE_NOUN_WINDOW = 3
 
+# Words a hue word can't colour: "white with age", "is white, the man ..." name no noun, so the hue is bare.
+_HUE_STOP_WORDS: frozenset[str] = frozenset(
+    {"the", "a", "an", "with", "in", "on", "at", "of", "to", "by", "for", "from", "as", "but", "while", "is", "are"}
+    | {"was", "were", "which", "who", "that", "this", "his", "her", "their", "its", "against", "under", "over"}
+)
+
 
 def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     """``"black beard"``-style colour+noun pairs in *text* that the inputs don't state (#83).
@@ -280,14 +286,13 @@ def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     tag_words = {w for t in tag_pairs for w in t.split()}
     sentences = [_WORD.findall(s) for s in re.split(r"[.;:!?]", prose.lower())]
     pairs: list[tuple[str, str]] = []
-    # Pair per sentence/clause, so "His beard is white. The man ..." never yields "white the".
-    for chunk in re.split(r"[.;:!?]", text.lower().replace("_", " ")):
+    # Pair per clause, commas included, so "His beard is white. The man ..." and "his beard is white, the man"
+    # never yield "white the"; a hue before a function word ("white with age") is bare too.
+    for chunk in re.split(r"[.;:!?,]", text.lower().replace("_", " ")):
         words = _WORD.findall(chunk)
-        pairs.extend(
-            (w, nxt)
-            for w, nxt in zip(words, words[1:], strict=False)
-            if w in tag_reconcile.HUE_WORDS and nxt not in tag_reconcile.HUE_WORDS and nxt not in _MEDIUM_WORDS
-        )
+        for w, nxt in zip(words, words[1:], strict=False):
+            if w in tag_reconcile.HUE_WORDS and nxt not in tag_reconcile.HUE_WORDS and nxt not in _MEDIUM_WORDS:
+                pairs.append((w, "" if nxt in _HUE_STOP_WORDS else nxt))
         if words and words[-1] in tag_reconcile.HUE_WORDS:
             pairs.append((words[-1], ""))
 

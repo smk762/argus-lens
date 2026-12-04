@@ -434,6 +434,33 @@ def test_a_modal_hedge_agrees_with_its_subject(prose: str, expected: str) -> Non
     assert clean_prose(prose)[0] == expected
 
 
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "The woman does not appear to be smiling.",
+        "He doesn't seem to be aware.",
+        "It would appear to be dusk.",
+        "They might seem to be tired.",
+    ],
+)
+def test_a_negated_or_modal_appear_to_be_is_left_whole(prose: str) -> None:
+    """After an auxiliary or a negation, "appear to be" -> "are" would be ungrammatical; it is left alone."""
+    assert clean_prose(prose)[0] == prose
+
+
+def test_a_plural_subject_appear_to_be_still_loses_the_hedge() -> None:
+    assert clean_prose("The men appear to be soldiers.")[0] == "The men are soldiers."
+
+
+@pytest.mark.parametrize(
+    "sentence", ["Ceiling lamps hang overhead.", "Spring flowers surround her.", "Wedding guests stand nearby."]
+)
+def test_a_sentence_opening_on_an_ing_noun_is_not_subjectless(sentence: str) -> None:
+    """An -ing noun is a subject, not a participle: the sentence is neither merged nor flagged."""
+    fixed, notes = repair_caption(f"A woman sits in a hall. {sentence}", "prose")
+    assert fixed == f"A woman sits in a hall. {sentence}" and "merged subjectless sentence" not in notes
+
+
 def test_a_sentence_before_a_colon_is_not_a_label() -> None:
     """Only a short label goes; a sentence with a colon in it keeps its subject."""
     assert (

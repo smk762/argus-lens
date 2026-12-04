@@ -278,6 +278,44 @@ def test_close_lets_a_running_caption_finish_and_record_before_closing_the_recor
     assert recorder.closed and not engine.loaded
 
 
+def test_close_that_times_out_unloads_once_the_straggler_finishes():
+    """A close() whose drain times out cannot unload (an inference is running); the last inference to finish
+    on the closed engine unloads instead, so the model never stays resident on a closed engine."""
+    import threading
+
+    from argus_lens.backends.base import CaptionBackend
+    from argus_lens.engine import ArgusLens
+
+    started, release = threading.Event(), threading.Event()
+
+    class _Slow(CaptionBackend):
+        name = "slow"
+        requires_gpu = False
+        unloads = 0
+
+        def load(self, device: str = "auto") -> None:
+            pass
+
+        def caption_image(self, image: Image.Image) -> str:
+            started.set()
+            release.wait(10)
+            return "a person standing"
+
+        def unload(self) -> None:
+            self.unloads += 1
+
+    backend = _Slow()
+    engine = ArgusLens(backend=backend)
+    caption = threading.Thread(target=lambda: engine.caption(_img()))
+    caption.start()
+    assert started.wait(10)
+    engine.close(drain_timeout_s=0.05)
+    assert engine.loaded and backend.unloads == 0  # still running: close() could not unload
+    release.set()
+    caption.join(10)
+    assert not engine.loaded and backend.unloads == 1
+
+
 def test_close_waits_for_the_caption_after_its_inference(monkeypatch):
     """close() waits for the whole caption, not just the model call: composing (and refining) after inference
     can outlast it. CI's torch job hit this window, where close() saw no inference running, closed the

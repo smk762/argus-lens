@@ -169,9 +169,9 @@ class CaptionChangeSubscriber:
         channel = self._client.channel(self._channel_name)
         channel.on_postgres_changes("INSERT", schema=SCHEMA, table=CHANGE_TABLE, callback=on_event)
         channel.on_system(on_system)
-        await channel.subscribe(on_state)
         failures = 0
         try:
+            await channel.subscribe(on_state)  # inside the try: a failed subscribe still removes the channel
             while True:
                 # After a failed read, try again soon rather than waiting out the whole poll interval.
                 retry = _delay(failures - 1, self._base_delay) if failures else self._poll_interval
