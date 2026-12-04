@@ -333,6 +333,10 @@ class _Proxy:
         except OSError:
             writer.transport.abort()
             return
+        if not self.accepting:  # cut() ran while the upstream connect was pending: it promised this one was dropped
+            writer.transport.abort()
+            up_writer.transport.abort()
+            return
         self.writers |= {writer, up_writer}
 
         async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter, count: bool) -> None:
@@ -365,6 +369,36 @@ class _Proxy:
         self.cut()
         self.server.close()
         await self.server.wait_closed()
+
+
+def test_proxy_drops_a_connection_cut_mid_handshake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client whose upstream connect is pending when cut() runs is dropped, not proxied once it completes."""
+
+    async def scenario() -> None:
+        upstream = await asyncio.start_server(lambda _r, w: None, "127.0.0.1", 0)
+        proxy = _Proxy(f"http://127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
+        connecting, proceed = asyncio.Event(), asyncio.Event()
+        real_open = asyncio.open_connection
+
+        async def slow_open(*args: Any, **kwargs: Any) -> Any:
+            connecting.set()
+            await proceed.wait()
+            return await real_open(*args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "open_connection", slow_open)  # the proxy's upstream connect; ours is real
+        url = urlsplit(await proxy.start())
+        reader, client = await real_open(url.hostname, url.port)
+        await asyncio.wait_for(connecting.wait(), 5)
+        proxy.cut()
+        proceed.set()
+        assert await asyncio.wait_for(reader.read(), 5) == b""  # the proxy hung up on the client
+        assert proxy.writers == set()
+        client.close()
+        await proxy.close()
+        upstream.close()
+        await upstream.wait_closed()
+
+    asyncio.run(scenario())
 
 
 async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], version: int = 1) -> None:
