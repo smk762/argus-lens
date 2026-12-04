@@ -357,3 +357,18 @@ def test_an_ids_re_export_prunes_a_person_it_leaves_no_image_of(tmp_path) -> Non
     curate.main(["export", str(run), str(dest), "--ids", str(ids)])
     assert list((dest / "bob").iterdir()) == []
     assert len(list((dest / "alice").iterdir())) == 2
+
+
+@pytest.mark.parametrize("writer", ["jsonl", "csv"])
+def test_an_atomic_write_is_fsynced_before_it_replaces_the_file(tmp_path, monkeypatch, writer: str) -> None:
+    """The temp file reaches the disk before the rename, so a crash cannot swap the last good file for an empty one."""
+    events: list[str] = []
+    real_fsync, real_replace = curate.os.fsync, Path.replace
+    monkeypatch.setattr(curate.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(Path, "replace", lambda self, target: (events.append("replace"), real_replace(self, target))[1])
+    path = tmp_path / f"out.{writer}"
+    if writer == "jsonl":
+        curate.write_jsonl(path, [{"a": 1}])
+    else:
+        curate.write_csv(path, ["a"], [[1]])
+    assert events == ["fsync", "replace"] and path.read_text()
