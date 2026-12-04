@@ -318,7 +318,12 @@ def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
 def _plain_phrases(text: str, trigger_word: str) -> str:
     """De-underscore a list caption for photo targets, leaving the trigger word (``ohwx_woman``) intact."""
     trigger = trigger_word.strip()
-    return ",".join(item if item.strip() == trigger else item.replace("_", " ") for item in text.split(","))
+    if not trigger:
+        return text.replace("_", " ")
+    # The trigger is kept wherever it stands as a whole token, not only as an item of its own:
+    # "ohwx_woman in red_dress" -> "ohwx_woman in red dress".
+    parts = re.split(rf"((?<![\w-]){re.escape(trigger)}(?![\w-]))", text)
+    return "".join(part if part == trigger else part.replace("_", " ") for part in parts)
 
 
 def _vocabulary(*texts: str) -> frozenset[str]:
