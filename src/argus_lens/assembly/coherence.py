@@ -247,9 +247,10 @@ def end_sentence(body: str) -> str:
     """
     if not body.strip():
         return body
-    if body.rstrip(_CLOSERS)[-1:] in (".", "!", "?"):
+    stripped = body.rstrip()  # trailing whitespace hides an existing terminator: "A cat sat. " is ended
+    if stripped.rstrip(_CLOSERS)[-1:] in (".", "!", "?"):
         return body
-    return body + "."
+    return stripped + "."
 
 
 def _words(text: str) -> list[str]:

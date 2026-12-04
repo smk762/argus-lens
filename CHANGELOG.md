@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`/admin/unload` is closed without `ARGUS_ADMIN_TOKEN` unless the server is bound to loopback** (ADR 0016). It
+  was open whenever the token was unset, and the Docker images bind `0.0.0.0`, so an unconfigured deployment let
+  anyone on the network unload every model. It now answers `503` there; `argus-lens serve` on its `127.0.0.1`
+  default still needs no token. Set `ARGUS_ADMIN_TOKEN` in the host's `.env` wherever argus-iris evicts lens.
+
 ### Fixed
 
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a

@@ -96,6 +96,16 @@ def trim_torn_tail(path: Path) -> None:
     print(f"warning: dropped a torn last line from {path.name}", file=sys.stderr)
 
 
+def _durable(fh: Any) -> None:
+    """Flush *fh* to disk before it is renamed over the real file.
+
+    Without it a crash after the rename can keep the new directory entry but not the data (ext4 delayed
+    allocation), replacing the last good file with an empty one: the loss the atomic write is meant to prevent.
+    """
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
 def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
     """Atomically write *rows* to *path*; return the row count."""
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -104,6 +114,7 @@ def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             count += 1
+        _durable(fh)
     tmp.replace(path)
     return count
 
@@ -118,6 +129,7 @@ def write_csv(path: Path, header: list[str], rows: Iterable[Iterable[Any]]) -> i
         for row in rows:
             writer.writerow(row)
             count += 1
+        _durable(fh)
     tmp.replace(path)
     return count
 
