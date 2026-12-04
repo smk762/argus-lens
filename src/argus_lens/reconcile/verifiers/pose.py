@@ -11,6 +11,9 @@ whenever the measurement cannot judge: a 1.0 server (no ``labels``), nobody or s
 ``unknown`` stance, or a claimed word puppet has no equivalent for. A call that fails (unreachable, an error status,
 an answer that is not a 1.x ``PoseResult``) raises :class:`PoseCheckFailed`, which the reconciler counts as an error
 and leaves the prose alone: a failed read never looks like "no pose".
+
+:data:`STANCE_RULES` is the one puppet-stance-to-lens-word table. Change it there, with a reason per row, and only
+from puppet's label rules.
 """
 
 from __future__ import annotations
