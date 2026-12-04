@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- **The Docker images run as an unprivileged user (`lens`, uid/gid 1000, `HOME=/home/lens`), not root.** In
+  `docker-compose.yaml` the model caches are now mounted at `/home/lens/.cache/{huggingface,wd14_tagger,ram_plus}`
+  and `HOME` is set, so a compose file of your own that mounts them at `/root/.cache/...` needs the same change
+  (set `HOME=/home/lens` and the new targets; that layout also works with older, root images). Before the first
+  `up`, give uid 1000 back what the root container wrote:
+  `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
+  `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
+  must be writable by uid 1000: `sudo install -d -m 1777 /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`).
+  For another uid, set compose's `user:` and make those paths writable by it.
+
 ### Changed
 
 - **`/admin/unload` is closed without `ARGUS_ADMIN_TOKEN` unless the server is bound to loopback** (ADR 0016). It
