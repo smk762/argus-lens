@@ -42,11 +42,18 @@ def _move_to_cpu(obj: Any) -> None:
 
 
 def _release_cuda_cache() -> None:
-    """Collect garbage and return cached CUDA blocks to the driver; a no-op without torch."""
+    """Collect garbage and return cached CUDA blocks to the driver; a no-op without torch.
+
+    Best-effort: a torch whose import itself fails (a missing or mismatched CUDA library raises
+    ``OSError``/``RuntimeError``, not ``ImportError``) is logged and skipped, never raised to the unload.
+    """
     gc.collect()
     try:
         import torch
     except ImportError:
+        return
+    except Exception as exc:
+        logger.warning("torch_import_failed", error=str(exc))
         return
     try:
         if torch.cuda.is_available():

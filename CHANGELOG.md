@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `workflows/curate_index.py` reads a thousands-separated headcount whole ("1,000 people" was 1), and returns no
   count for a decimal or a range ("2-3 people" was 2). Its JSONL reader skips a line that is valid JSON but not
   an object (`null`, `3`, a list) with a warning, as it skips a torn line, instead of handing it to a caller.
+- Freeing a model no longer raises when `import torch` itself fails with an `OSError` or `RuntimeError` (a
+  missing or mismatched CUDA library). The CUDA cache release logs it and skips, as it does without torch.
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 
