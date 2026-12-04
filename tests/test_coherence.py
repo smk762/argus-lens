@@ -394,6 +394,9 @@ def test_split_sentences_ignores_an_unclosed_inch_mark() -> None:
         ("Stop!", "Stop!"),
         ('the text "J.T. GUARDS."', 'the text "J.T. GUARDS."'),
         ("", ""),
+        ("A cat sat. ", "A cat sat. "),  # trailing whitespace does not hide the full stop
+        ("A cat sat.\n", "A cat sat.\n"),
+        ("A red door  ", "A red door."),  # the stop goes after the words, not after the spaces
     ],
 )
 def test_end_sentence_never_doubles_terminal_punctuation(body: str, expected: str) -> None:
