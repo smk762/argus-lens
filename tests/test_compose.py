@@ -23,7 +23,8 @@ def test_compose_mounts_the_suite_directory_read_only_with_its_group() -> None:
 
     service = _service("docker-compose.yaml")
     assert "/etc/argus:/etc/argus:ro" in service["volumes"]
-    assert not any(str(v).endswith(":/etc/argus/suite.env") for v in service["volumes"])
+    # The target, whatever the mode: "/etc/argus/suite.env:/etc/argus/suite.env:ro" pins the file's inode too.
+    assert not any(str(v).split(":")[1:2] == ["/etc/argus/suite.env"] for v in service["volumes"])
     assert service["group_add"] == [str(SUITE_GID)]
 
 
