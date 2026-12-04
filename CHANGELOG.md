@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/v1/chat/completions` refuses `HTTP://` and space-padded remote image URLs with the documented 400. It also
   refuses a `data:` URI that isn't `image/*;base64`, or any other scheme, as `invalid_image`. Before, an uppercase
   scheme fell through as "no image found" (422), and a non-image `data:` URI was handed to the image decoder.
+- `workflows/curate_index.py` reads a thousands-separated headcount whole ("1,000 people" was 1), and returns no
+  count for a decimal or a range ("2-3 people" was 2). Its JSONL reader skips a line that is valid JSON but not
+  an object (`null`, `3`, a list) with a warning, as it skips a torn line, instead of handing it to a caller.
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 

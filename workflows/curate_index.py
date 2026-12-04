@@ -63,6 +63,9 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             except (UnicodeDecodeError, json.JSONDecodeError):  # a torn append can split a multi-byte char
                 print(f"warning: skipping unreadable line in {path.name}", file=sys.stderr)
                 continue
+            if not isinstance(row, dict):  # valid JSON but not a row ("null", "3", a list): skip it the same way
+                print(f"warning: skipping non-object line in {path.name}", file=sys.stderr)
+                continue
             yield row
 
 
@@ -255,24 +258,40 @@ _NO_PEOPLE = re.compile(
 )
 
 
+# A run of digits with any inner "," or "." ("1,000", "1.5"), so a separator never splits one number in two.
+_NUMBER = r"\d(?:[\d,.]*\d)?"
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
+# "2-3 people", "2 to 3", "2 or 3": a range, not a count.
+_RANGE_AFTER = re.compile(r"\s*(?:-|\u2013|to\b|or\b)\s*\d")
+
+
 def _parse_count(text: str) -> int | None:
     """First count in a headcount answer ("2", "Two people." -> 2; "No one is visible." -> 0).
 
     Digits and number words are read in order, so a later number never overrides the
-    headcount ("One person, around 30 years old" -> 1).
+    headcount ("One person, around 30 years old" -> 1). A thousands-separated number is
+    read whole ("1,000 people" -> 1000). An answer that leads with a decimal ("1.5") or
+    a range ("2-3 people") has no single count, so it is None, never a truncated value.
     """
     words = {"zero": 0, "none": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
     text = text.lower()
     # A negation counts as 0 where it appears, and its own words are skipped, or
     # "No one is visible" would match the word "one".
     negation = _NO_PEOPLE.search(text)
-    for token in re.finditer(r"\d+|[a-z]+", text):
+    for token in re.finditer(rf"{_NUMBER}|[a-z]+", text):
         if negation and token.start() >= negation.start():
             return 0
-        if token.group().isdigit():
-            return int(token.group())
-        if token.group() in words:
-            return words[token.group()]
+        value = token.group()
+        if value[0].isdigit():
+            if _RANGE_AFTER.match(text, token.end()):
+                return None
+            if value.isdigit():
+                return int(value)
+            if _THOUSANDS.fullmatch(value):
+                return int(value.replace(",", ""))
+            return None
+        if value in words:
+            return words[value]
     return 0 if negation else None
 
 
