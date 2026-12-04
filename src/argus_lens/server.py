@@ -1333,7 +1333,14 @@ def create_app(
             # dwarfed by one model call per image, and a cached index would miss images the user
             # just dropped in. It runs in a worker thread (_run), never on the event loop.
             walker = root.rglob("*") if req.recursive else root.iterdir()  # nosemgrep: handler-scans-all
-            images = sorted(p for p in walker if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS)
+            # A symlinked file is followed only while it stays under the source root: one pointing out of it
+            # would have lens read, and caption back, a file outside the fence (ADR 0009).
+            source_resolved = Path(default_source).resolve()
+            images = sorted(
+                p
+                for p in walker
+                if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS and p.resolve().is_relative_to(source_resolved)
+            )
             written: set[Path] = set()
             results: list[dict[str, Any]] = []
             errors: list[dict[str, Any]] = []

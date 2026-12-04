@@ -150,6 +150,21 @@ def test_caption_folder_rejects_path_outside_root(tmp_path: Path) -> None:
     assert not (outside / "02.txt").exists()
 
 
+def test_caption_folder_skips_an_image_symlinked_out_of_the_root(tmp_path: Path) -> None:
+    """An image file symlinked to a target outside the source root is not read or captioned; one inside it is."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    _png(root / "01.jpg")
+    _png(outside / "secret.jpg")
+    (root / "leak.jpg").symlink_to(outside / "secret.jpg")
+    (root / "alias.jpg").symlink_to(root / "01.jpg")
+
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    resp = client.post("/caption/folder", json={"folder": "."})
+    assert resp.status_code == 200, resp.text
+    assert {r["rel_path"] for r in resp.json()["results"]} == {"01.jpg", "alias.jpg"}
+    assert not (root / "leak.txt").exists()
+
+
 def test_caption_folder_reports_sidecar_stem_collision(tmp_path: Path) -> None:
     """Same-stem images (cat.jpg + cat.png) don't silently overwrite one sidecar."""
     _png(tmp_path / "cat.jpg")
