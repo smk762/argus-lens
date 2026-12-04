@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/immich/pull` and `/immich/caption/stream` close their Immich connection pools when the response ends, even if
   the client disconnects before the first line. The pools were closed only in the NDJSON generator's `finally`,
   which never runs if the body never starts, so repeated early disconnects leaked connections.
+- WD14 model files are downloaded from a pinned commit of each of the five bundled repos, not `main`, and each file
+  is checked against its SHA-256 before it is renamed into place. An upstream push or a tampered repo now fails
+  the download instead of silently changing the model or its tags. A `WD14_MODEL_REPO` that isn't one of the five
+  is still fetched from `main`, unverified, with a `wd14.unpinned_repo` warning. Files already in the cache are
+  used as they are.
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 

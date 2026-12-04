@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+import structlog
 from PIL import Image
 
 from argus_lens.backends.base import LocalBackend
 from argus_lens.backends.output import BackendOutput, Tag
 from argus_lens.registry import ModelRegistry, get_default_registry
+
+logger = structlog.get_logger()
 
 _HF_REPO = "SmilingWolf/wd-vit-tagger-v3"
 _MODEL_FILENAME = "wd-vit-tagger-v3.onnx"
@@ -26,6 +29,34 @@ WD14_V3_REPOS: tuple[str, ...] = (
     "SmilingWolf/wd-eva02-large-tagger-v3",
 )
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "wd14_tagger"
+
+# Each known repo is downloaded from a fixed commit, not ``main``, and each file is checked against its SHA-256
+# (from the Hub's LFS pointer for model.onnx; hashed from the pinned file for the CSV, which all five share). An
+# upstream push or a tampered repo then fails the download instead of silently changing the model or its tags.
+# A repo not listed here (a WD14_MODEL_REPO override) is fetched from main, unverified, with a warning.
+_PINNED: dict[str, tuple[str, str]] = {  # repo -> (commit, model.onnx sha256)
+    "SmilingWolf/wd-vit-tagger-v3": (
+        "7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f",
+        "35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6",
+    ),
+    "SmilingWolf/wd-swinv2-tagger-v3": (
+        "627aef95638667ddcaa3ac8ae625e88ea5b02f51",
+        "e6774bff34d43bd49f75a47db4ef217dce701c9847b546523eb85ff6dbba1db1",
+    ),
+    "SmilingWolf/wd-convnext-tagger-v3": (
+        "d39e46de298d27340111b64965e20b8185c407e6",
+        "1b8a7abf13d9b8368267df47501d523789c4aeae66b2296ad98483239dfa32eb",
+    ),
+    "SmilingWolf/wd-vit-large-tagger-v3": (
+        "ae469aa2e4706a3af08d3673cf73a11d1add314c",
+        "e4c8001b000a6c98f2db10794f7c406daa79873d071d6ca924330fa053fa1845",
+    ),
+    "SmilingWolf/wd-eva02-large-tagger-v3": (
+        "b25b82a03f7282e41aa2f257a52c7583b710bd1c",
+        "9e768793060c7939b277ccb382783e8670e8a042d29d77aa736be0c8cc898bfc",
+    ),
+}
+_PINNED_TAGS_SHA256 = "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"
 
 # In selected_tags.csv, rating tags (general/sensitive/questionable/explicit)
 # are marked with category 9. They are excluded from training captions.
@@ -48,16 +79,21 @@ def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:
     from argus_lens.backends._download import stream_download
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    base_url = f"https://huggingface.co/{repo}/resolve/main"
+    pin = _PINNED.get(repo)
+    if pin is None:
+        logger.warning("wd14.unpinned_repo", repo=repo, detail="downloading from main without a digest check")
+    revision, model_sha256 = pin if pin else ("main", None)
+    tags_sha256 = _PINNED_TAGS_SHA256 if pin else None
+    base_url = f"https://huggingface.co/{repo}/resolve/{revision}"
     remote_files = {
-        _model_filename(repo): f"{base_url}/model.onnx",
-        _TAGS_FILENAME: f"{base_url}/selected_tags.csv",
+        _model_filename(repo): (f"{base_url}/model.onnx", model_sha256),
+        _TAGS_FILENAME: (f"{base_url}/selected_tags.csv", tags_sha256),
     }
 
-    for filename, url in remote_files.items():
+    for filename, (url, sha256) in remote_files.items():
         dest = dest_dir / filename
         if not dest.exists():
-            stream_download(url, dest, event="wd14.download")
+            stream_download(url, dest, event="wd14.download", sha256=sha256)
 
 
 class WD14Backend(LocalBackend):

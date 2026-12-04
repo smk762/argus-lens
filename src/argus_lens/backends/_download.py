@@ -38,16 +38,25 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def stream_download(url: str, dest: Path, *, event: str, chunk_size: int = 1024 * 1024) -> None:
-    """Stream *url* to *dest*, atomically.
+class DigestMismatch(ValueError):
+    """A downloaded file's SHA-256 is not the one it was pinned to; nothing was written under its name."""
+
+
+def stream_download(
+    url: str, dest: Path, *, event: str, chunk_size: int = 1024 * 1024, sha256: str | None = None
+) -> None:
+    """Stream *url* to *dest*, atomically, checking its SHA-256 against *sha256* when one is given.
 
     The body goes to a uniquely named temp file next to *dest*, which is renamed
     into place only once complete, so a concurrent download (another process, or
     another engine in this one) never interleaves with it, and a failed one never
     leaves a truncated file under the real name. The temp file is removed on any
     failure. *event* prefixes the structlog events (``<event>``, ``<event>.progress``,
-    ``<event>.done``).
+    ``<event>.done``). A body whose digest differs from *sha256* raises
+    :class:`DigestMismatch` and is discarded like any other failure.
     """
+    import hashlib
+
     import httpx
 
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -59,8 +68,10 @@ def stream_download(url: str, dest: Path, *, event: str, chunk_size: int = 1024 
             resp.raise_for_status()
             total = int(resp.headers.get("content-length", 0))
             downloaded = 0
+            digest = hashlib.sha256()
             for chunk in resp.iter_bytes(chunk_size=chunk_size):
                 fh.write(chunk)
+                digest.update(chunk)
                 downloaded += len(chunk)
                 if total:
                     logger.debug(f"{event}.progress", file=dest.name, pct=downloaded * 100 // total)
@@ -68,6 +79,8 @@ def stream_download(url: str, dest: Path, *, event: str, chunk_size: int = 1024 
             # an empty/partial file under the real name (callers treat existence as done).
             fh.flush()
             os.fsync(fh.fileno())
+        if sha256 is not None and digest.hexdigest() != sha256.lower():
+            raise DigestMismatch(f"{dest.name}: sha256 {digest.hexdigest()} is not the pinned {sha256}")
         # mkstemp creates 0600; give the file the mode a plain open() would (shared caches).
         os.chmod(tmp, 0o666 & ~_umask())
         tmp.replace(dest)

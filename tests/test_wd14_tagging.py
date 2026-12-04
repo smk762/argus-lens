@@ -8,11 +8,13 @@ optional (``wd14``) extra, so the tests skip when it is unavailable.
 from __future__ import annotations
 
 import contextlib
+from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
 
+from argus_lens.backends import wd14 as wd14_mod
 from argus_lens.backends.wd14 import WD14Backend
 
 
@@ -189,3 +191,34 @@ def test_ensure_model_never_touches_files_in_caller_model_dir(tmp_path: Any, mon
     # a second run finds the subdir copy without downloading again
     assert backend._ensure_model() == model_path
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("repo", wd14_mod.WD14_V3_REPOS)
+def test_every_known_repo_downloads_a_pinned_commit_with_digests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: str
+) -> None:
+    """Each bundled repo is fetched from a fixed commit (never main), and each file carries its SHA-256."""
+    from argus_lens.backends import _download
+
+    calls: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        _download, "stream_download", lambda url, dest, *, event, sha256=None, **_: calls.append((url, sha256))
+    )
+    wd14_mod._download_model(tmp_path, repo)
+    assert len(calls) == 2
+    for url, sha256 in calls:
+        revision = url.split("/resolve/", 1)[1].split("/", 1)[0]
+        assert len(revision) == 40 and revision != "main"
+        assert sha256 is not None and len(sha256) == 64
+
+
+def test_an_unknown_repo_downloads_from_main_unverified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A WD14_MODEL_REPO override has no pin: it is still fetched (from main), without a digest."""
+    from argus_lens.backends import _download
+
+    calls: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        _download, "stream_download", lambda url, dest, *, event, sha256=None, **_: calls.append((url, sha256))
+    )
+    wd14_mod._download_model(tmp_path, "someone/custom-tagger")
+    assert [(url.split("/resolve/")[1].split("/")[0], sha) for url, sha in calls] == [("main", None), ("main", None)]
