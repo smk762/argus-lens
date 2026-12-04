@@ -170,7 +170,24 @@ def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None
     loaded = threading.Event()
     in_lease = threading.Event()
     release = threading.Event()
-    cold_start_lock = threading.Lock()
+    follower_waiting = threading.Event()
+
+    class _ObservedLock:
+        """The cold-start lock, signalling when a caller has to wait for it."""
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+
+        def __enter__(self) -> _ObservedLock:
+            if not self._lock.acquire(blocking=False):
+                follower_waiting.set()
+                self._lock.acquire()
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._lock.release()
+
+    cold_start_lock = _ObservedLock()
 
     def call(first: bool) -> None:
         token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
@@ -194,9 +211,14 @@ def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None
     assert in_lease.wait(5)
     follower = threading.Thread(target=call, args=(False,))
     follower.start()
+    # Finish the load only once the follower is queued on the lock, or it may arrive after the load and never
+    # exercise the queue at all.
+    assert follower_waiting.wait(5)
+    assert len(coordinator.leases) == 1
     release.set()
     loader.join(5)
     follower.join(5)
+    assert not loader.is_alive() and not follower.is_alive()
     assert [lease["min_vram_mb"] for lease in coordinator.leases] == [16000, 0]
 
 
