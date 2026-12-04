@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaying the feed kept a stale caption under the old key. `ensure_schema()` replaces the trigger function. On
   a Supabase project that already applied the migration, re-run the `record_caption_change` function from
   `supabase/migrations/20261129000000_lens_dataset.sql` (it is `CREATE OR REPLACE`).
+- `/immich/pull` and `/immich/caption/stream` close their Immich connection pools when the response ends, even if
+  the client disconnects before the first line. The pools were closed only in the NDJSON generator's `finally`,
+  which never runs if the body never starts, so repeated early disconnects leaked connections.
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 
