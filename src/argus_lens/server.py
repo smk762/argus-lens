@@ -10,7 +10,7 @@ import math
 import os
 import threading
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -213,6 +213,7 @@ class _SharedClients:
         self._clients = [c for c in clients if c is not None]
         self._lock = threading.Lock()
         self._users = 1  # the stream's own hold, given up by release()
+        self._released = False
         self._closed = False
 
     async def run(self, fn: Any, *args: Any) -> Any:
@@ -232,7 +233,15 @@ class _SharedClients:
         return await asyncio.to_thread(_call)
 
     def release(self) -> None:
-        """Give up the stream's hold: the clients close now, or when the last running thread returns."""
+        """Give up the stream's hold: the clients close now, or when the last running thread returns.
+
+        Idempotent: the stream's generator and its response both call it, and only the first call counts, so
+        a second never takes away a running thread's hold.
+        """
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
         self._release()
 
     def _release(self) -> None:
@@ -244,6 +253,26 @@ class _SharedClients:
             self._closed = True
         for client in self._clients:
             client.close()
+
+
+class _ReleasingStreamingResponse(StreamingResponse):
+    """A ``StreamingResponse`` that runs *on_close* once the response is over, whether or not its body ever started.
+
+    A generator's ``finally`` runs only once the generator has started: a client that disconnects before the first
+    chunk would leave whatever that ``finally`` frees (the Immich connection pools) open. Starlette always calls the
+    response, so releasing here as well ties the clean-up to the response's lifetime.
+    """
+
+    def __init__(self, content: Any, *, on_close: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Send the response, then run *on_close*, even when sending failed or was cancelled."""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
 
 
 def _result_to_dict(result: CaptionResult) -> dict[str, Any]:
@@ -564,7 +593,7 @@ def _count_images(directory: Path, cap: int = _COUNT_CAP) -> int:
 
 
 def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
-    """List sub-directories (with recursive image counts) under root/rel."""
+    """List sub-directories (with recursive image counts) under root/rel, by paths relative to *root* only."""
     base = _resolve_within(root, rel)
     if not base.is_dir():
         raise HTTPException(status_code=404, detail=f"not a directory: {rel or '.'}")
@@ -583,7 +612,6 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
                         logger.info("browse_folder_outside_root", path=str(entry))
                         continue
                     subfolders = sum(1 for c in entry.iterdir() if c.is_dir() and not c.name.startswith("."))
-                    abs_path = str(resolved)
                 except OSError as exc:
                     # One unreadable/vanished child (permissions, stale mount,
                     # deleted mid-scan) must not hide its readable siblings.
@@ -593,7 +621,6 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
                     {
                         "name": entry.name,
                         "rel_path": sub_rel,
-                        "abs_path": abs_path,
                         "image_count": _count_images(entry),
                         "subfolder_count": subfolders,
                     }
@@ -608,10 +635,9 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
         parent_path = str(Path(rel).parent)
         parent = "" if parent_path == "." else parent_path
 
+    # Paths are relative to the source root only: the client never needs (or gets) the server's layout.
     return {
-        "root": str(root.resolve()),
         "path": rel,
-        "abs_path": str(base.resolve()),
         "parent": parent,
         "direct_image_count": direct_images,
         "folders": folders,
@@ -1551,8 +1577,9 @@ def create_app(
                 await asyncio.gather(*pending, return_exceptions=True)
                 clients.release()  # a download still running in its thread keeps the client open until it ends
 
-        return StreamingResponse(
+        return _ReleasingStreamingResponse(
             _ndjson(),
+            on_close=clients.release,
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -1670,8 +1697,9 @@ def create_app(
             finally:
                 clients.release()  # a caption still in its thread finishes its write-back before the clients close
 
-        return StreamingResponse(
+        return _ReleasingStreamingResponse(
             _ndjson(),
+            on_close=clients.release,
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

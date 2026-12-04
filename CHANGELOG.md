@@ -7,15 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- **The Docker images run as an unprivileged user (`lens`, uid/gid 1000, `HOME=/home/lens`), not root.** In
+  `docker-compose.yaml` the model caches are now mounted at `/home/lens/.cache/{huggingface,wd14_tagger,ram_plus}`
+  and `HOME` is set, so a compose file of your own that mounts them at `/root/.cache/...` needs the same change
+  (set `HOME=/home/lens` and the new targets; that layout also works with older, root images). Before the first
+  `up`, give uid 1000 back what the root container wrote:
+  `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
+  `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
+  must be writable by uid 1000: `sudo install -d -m 1777 /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`).
+  For another uid, set compose's `user:` and make those paths writable by it.
+
 ### Changed
 
 - **`/admin/unload` is closed without `ARGUS_ADMIN_TOKEN` unless the server is bound to loopback** (ADR 0016). It
   was open whenever the token was unset, and the Docker images bind `0.0.0.0`, so an unconfigured deployment let
   anyone on the network unload every model. It now answers `503` there; `argus-lens serve` on its `127.0.0.1`
   default still needs no token. Set `ARGUS_ADMIN_TOKEN` in the host's `.env` wherever argus-iris evicts lens.
+- **`GET /folders` no longer returns absolute server paths.** The `root` and `abs_path` fields, and each folder's
+  `abs_path`, are gone; `path`, `parent` and each folder's `rel_path` (relative to the source root) are what a
+  client navigates by. They disclosed the host's directory layout to anyone who could reach the port.
 
 ### Fixed
 
+- `/v1/chat/completions` refuses `HTTP://` and space-padded remote image URLs with the documented 400. It also
+  refuses a `data:` URI that isn't `image/*;base64`, or any other scheme, as `invalid_image`. Before, an uppercase
+  scheme fell through as "no image found" (422), and a non-image `data:` URI was handed to the image decoder.
+- `workflows/curate_index.py` reads a thousands-separated headcount whole ("1,000 people" was 1), and returns no
+  count for a decimal or a range ("2-3 people" was 2). Its JSONL reader skips a line that is valid JSON but not
+  an object (`null`, `3`, a list) with a warning, as it skips a torn line, instead of handing it to a caller.
+- Freeing a model no longer raises when `import torch` itself fails with an `OSError` or `RuntimeError` (a
+  missing or mismatched CUDA library). The CUDA cache release logs it and skips, as it does without torch.
+- The Supabase change subscriber (`CaptionChangeSubscriber`) rides out a 5xx or 429 from the gateway, or
+  PostgREST's "database unreachable" codes, as it rides out a dropped connection. Those arrive as
+  `postgrest.APIError`, not transport errors, so they ended the stream during the same outages that drop the
+  socket. Auth and schema errors still end it.
+- The caption change feed announces an `UPDATE` that changes a caption's key (`asset_sha256`, `version`) as a
+  `delete` of the old key followed by a `write` of the new one. It logged only the write, so a subscriber
+  replaying the feed kept a stale caption under the old key. `ensure_schema()` replaces the trigger function. On
+  a Supabase project that already applied the migration, re-run the `record_caption_change` function from
+  `supabase/migrations/20261129000000_lens_dataset.sql` (it is `CREATE OR REPLACE`).
+- `/immich/pull` and `/immich/caption/stream` close their Immich connection pools when the response ends, even if
+  the client disconnects before the first line. The pools were closed only in the NDJSON generator's `finally`,
+  which never runs if the body never starts, so repeated early disconnects leaked connections.
+- WD14 model files are downloaded from a pinned commit of each of the five bundled repos, not `main`, and each file
+  is checked against its SHA-256 before it is renamed into place. An upstream push or a tampered repo now fails
+  the download instead of silently changing the model or its tags. A `WD14_MODEL_REPO` that isn't one of the five
+  is still fetched from `main`, unverified, with a `wd14.unpinned_repo` warning. Files already in the cache are
+  used as they are.
 - The Molmo and Florence verifiers download their weights before their first GPU lease, not inside it, so a
   cold first reconcile no longer holds the lease through a multi-gigabyte download (#191).
 
@@ -253,6 +293,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrading
 - **argus-cortex 0.8.** Every cortex pin is now `>=0.8,<0.9`, and the base install takes
   `argus-cortex[remote]` (for `argus_cortex.net`).
+- **URL-fetch exceptions changed type (breaking for code that catches them).** A non-2xx answer from
+  `argus_lens.url_fetch.fetch_url` / `_load_image` raises `argus_cortex.net.FetchFailed`, not
+  `httpx.HTTPStatusError`. A refused URL raises `argus_cortex.net.UrlRefused`; lens's own
+  `argus_lens.url_fetch.URLRefused` is gone. Catch the cortex names instead.
 
 ### Changed
 - Uploads are capped (`LENS_MAX_UPLOAD_MB`, default 50, per file): images on `/caption`,
@@ -262,9 +306,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `argus_cortex.auth`), and uploads are read through `argus_cortex.limits`. `LENS_URL_ALLOWED_HOSTS`
   keeps its meaning and also accepts `host:port` entries. `/admin/unload` is still open when
   `ARGUS_ADMIN_TOKEN` is unset; a missing or wrong token is still a 401, now with
-  `WWW-Authenticate: Bearer` and the detail "bearer token required". A non-2xx answer from
-  `argus_lens.url_fetch.fetch_url` / `_load_image` now raises `argus_cortex.net.FetchFailed` instead of
-  `httpx.HTTPStatusError`, and refusals raise `argus_cortex.net.UrlRefused` (lens's `URLRefused` is gone).
+  `WWW-Authenticate: Bearer` and the detail "bearer token required". The fetch exceptions changed type (see
+  Upgrading).
 
 ### Fixed
 - **Reconcile verifiers no longer run model-repo code without `HF_TRUST_REMOTE_CODE` (#131).** The

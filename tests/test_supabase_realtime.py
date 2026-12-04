@@ -61,6 +61,8 @@ class _FakeQuery:
     async def execute(self) -> Any:
         """Answer from the fake table, or fail in transport while the client is "down"."""
         self.client.reads += 1
+        if isinstance(self.client.down, BaseException):
+            raise self.client.down
         if self.client.down:
             raise httpx.ConnectError("the API is unreachable")
         rows = sorted((r for r in self.client.rows if r["seq"] > self.after), key=lambda r: r["seq"], reverse=self.desc)
@@ -101,7 +103,8 @@ class _FakeClient:
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
-        self.reads, self.down, self.removed = 0, False, []
+        self.reads, self.removed = 0, []
+        self.down: bool | BaseException = False  # True: a transport failure; an exception: raised as the answer
         self.the_channel = _FakeChannel()
 
     def schema(self, name: str) -> _FakeClient:
@@ -262,6 +265,70 @@ def test_an_unreachable_api_loses_nothing_and_the_subscriber_keeps_going() -> No
         client.down = False
         assert [c.seq for c in await collector.until(2)] == [2, 3]
         await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def _api_error(code: str) -> Exception:
+    """A postgrest APIError as a non-JSON gateway answer (or a PostgREST code) produces it."""
+    from postgrest.exceptions import APIError
+
+    return APIError({"message": "error", "code": code, "hint": None, "details": None})
+
+
+@pytest.mark.parametrize("code", ["502", "503", "504", "429", "PGRST001"])
+def test_a_gateway_error_is_retried_like_an_outage(code: str) -> None:
+    """A 5xx/429 from the gateway (an APIError, not a transport error) keeps the subscriber going."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client, poll_interval=0.05))
+        await collector.settle()
+        client.down = _api_error(code)
+        client.rows += [_row(2), _row(3)]
+        client.the_channel.on_state("CHANNEL_ERROR", RuntimeError("socket dropped"))
+        assert await collector.settle(0.1) == [] and not collector.task.done()
+        client.down = False
+        assert [c.seq for c in await collector.until(2)] == [2, 3]
+        await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_gateway_error_on_the_first_read_is_retried() -> None:
+    """latest_seq replays a 503 instead of raising it, then reads the answer."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(4)])
+        client.down = _api_error("503")
+
+        async def recover(_seconds: float) -> None:
+            """The retry wait, during which the gateway comes back."""
+            client.down = False
+
+        subscriber = CaptionChangeSubscriber(client, sleep=recover, base_delay=0.01, poll_interval=60)
+        assert await subscriber.latest_seq() == 4
+        assert client.reads == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("code", ["PGRST301", "42501", "401", "404"])
+def test_an_auth_or_schema_error_still_ends_the_subscriber(code: str) -> None:
+    """A 4xx-class PostgREST error won't clear by waiting: it propagates and the channel is removed."""
+    from postgrest.exceptions import APIError
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client, poll_interval=0.05))
+        await collector.settle()
+        client.down = _api_error(code)
+        client.the_channel.on_state("CHANNEL_ERROR", RuntimeError("socket dropped"))
+        await asyncio.sleep(0.1)
+        assert collector.task.done()
+        with pytest.raises(APIError):
+            collector.task.result()
+        assert client.removed == [client.the_channel]
 
     asyncio.run(scenario())
 

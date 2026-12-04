@@ -151,6 +151,35 @@ def test_parse_count_negations_are_zero(answer: str) -> None:
     assert curate._parse_count(answer) == 0
 
 
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [("1,000 people", 1000), ("12,500 spectators in the stands.", 12500), ("2, maybe more", 2)],
+)
+def test_parse_count_reads_a_thousands_separated_number_whole(answer: str, count: int) -> None:
+    """A thousands separator must not cut the count to its first group ("1,000" -> 1000, not 1)."""
+    assert curate._parse_count(answer) == count
+
+
+@pytest.mark.parametrize("answer", ["1.5 people", "2-3 people", "2 to 3 people", "2 or 3 people", "1,5 people"])
+def test_parse_count_decimals_and_ranges_are_none(answer: str) -> None:
+    """A decimal or a range has no single headcount: None, not the truncated first number."""
+    assert curate._parse_count(answer) is None
+
+
+def test_parse_count_number_after_a_negation_is_zero() -> None:
+    """'No people, 3 animals' is a people count of 0: the negation comes first."""
+    assert curate._parse_count("No people, 3 animals are visible.") == 0
+
+
+@pytest.mark.parametrize("line", ["null", "3", '"text"', "[1, 2]", "true"])
+def test_read_jsonl_skips_valid_json_that_is_not_an_object(tmp_path, capsys, line: str) -> None:
+    """Only dict rows are yielded; a non-object line is skipped with a warning, never handed to a caller."""
+    path = tmp_path / "raw.jsonl"
+    path.write_text(f'{{"a": 1}}\n{line}\n{{"b": 2}}\n')
+    assert list(curate.read_jsonl(path)) == [{"a": 1}, {"b": 2}]
+    assert "skipping non-object line" in capsys.readouterr().err
+
+
 def test_read_jsonl_skips_line_torn_mid_utf8(tmp_path, capsys) -> None:
     """A trailing append cut inside a multi-byte character is skipped, not fatal."""
     path = tmp_path / "raw.jsonl"

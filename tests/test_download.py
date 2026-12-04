@@ -75,3 +75,23 @@ def test_download_is_fsynced_before_it_appears(
     monkeypatch.setattr(_download.os, "fsync", _fsync)
     stream_download("http://x/model.onnx", dest, event="t", chunk_size=64)
     assert seen and seen[0] is False  # first fsync is the temp file's data, before the rename
+
+
+def test_a_matching_digest_is_written(tmp_path: Path, fake_stream: bytes) -> None:
+    """A body whose SHA-256 is the pinned one lands under its name."""
+    import hashlib
+
+    dest = tmp_path / "model.onnx"
+    stream_download(
+        "http://x/model.onnx", dest, event="t", chunk_size=64, sha256=hashlib.sha256(fake_stream).hexdigest()
+    )
+    assert dest.read_bytes() == fake_stream
+
+
+def test_a_digest_mismatch_writes_nothing(tmp_path: Path, fake_stream: bytes) -> None:
+    """A body that isn't the pinned file is refused, and neither it nor its temp file is left behind."""
+    dest = tmp_path / "model.onnx"
+    with pytest.raises(_download.DigestMismatch, match="sha256"):
+        stream_download("http://x/model.onnx", dest, event="t", chunk_size=64, sha256="0" * 64)
+    assert not dest.exists()
+    assert list(tmp_path.iterdir()) == []

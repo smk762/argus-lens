@@ -159,10 +159,14 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     LANGUAGE plpgsql SET search_path = '' AS $$
     BEGIN
         PERFORM pg_advisory_xact_lock(hashtext('{SCHEMA}.{CHANGE_TABLE}'));
-        IF TG_OP = 'DELETE' THEN
+        -- An UPDATE that moves a caption to a new key removes the old one: announce that as a delete, or a
+        -- subscriber replaying the feed keeps a stale caption under the old key.
+        IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE'
+                AND (OLD.asset_sha256, OLD.version) IS DISTINCT FROM (NEW.asset_sha256, NEW.version)) THEN
             INSERT INTO {SCHEMA}.{CHANGE_TABLE} (asset_sha256, version, op)
                 VALUES (OLD.asset_sha256, OLD.version, 'delete');
-        ELSE
+        END IF;
+        IF TG_OP <> 'DELETE' THEN
             INSERT INTO {SCHEMA}.{CHANGE_TABLE} (asset_sha256, version, op)
                 VALUES (NEW.asset_sha256, NEW.version, 'write');
         END IF;

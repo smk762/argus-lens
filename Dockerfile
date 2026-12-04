@@ -13,5 +13,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # The argus-iris tenant manifest, where argus-cortex looks for it (#118).
 COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 
+# Run unprivileged (uid/gid 1000, the usual first host user, so bind-mounted caches and the image
+# library stay writable without a chown). Caches live under HOME; mount them at /home/lens/.cache/*.
+RUN groupadd --gid 1000 lens && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/lens lens \
+    && mkdir -p /home/lens/.cache && chown -R lens:lens /home/lens
+ENV HOME=/home/lens
+USER lens
+
 EXPOSE 8080
 CMD ["argus-lens", "serve", "--host", "0.0.0.0", "--port", "8080", "--cors"]

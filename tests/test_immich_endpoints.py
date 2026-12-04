@@ -573,3 +573,80 @@ def test_stream_clients_stay_open_until_a_cancelled_worker_thread_returns() -> N
             await clients.run(lambda: None)  # nothing new touches a closed client
 
     asyncio.run(_scenario())
+
+
+def test_stream_clients_close_when_the_body_never_starts() -> None:
+    """A client gone before the first chunk never starts the NDJSON generator, so its ``finally`` never runs: the
+    response itself must release the Immich clients (audit pack-argus-lens-5d5a93c1c5)."""
+    import asyncio
+
+    from argus_lens.server import _ReleasingStreamingResponse, _SharedClients
+
+    class _Client:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    source, sink = _Client(), _Client()
+    clients = _SharedClients(source, sink)
+    body_started = False
+
+    async def _ndjson():
+        nonlocal body_started
+        body_started = True
+        try:
+            yield "{}\n"
+        finally:
+            clients.release()
+
+    async def _gone(message: dict) -> None:
+        raise OSError("client disconnected")  # fails on http.response.start, before any body chunk
+
+    async def _receive() -> dict:
+        await asyncio.sleep(10)
+        return {"type": "http.disconnect"}
+
+    response = _ReleasingStreamingResponse(_ndjson(), on_close=clients.release, media_type="application/x-ndjson")
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "method": "POST", "headers": []}
+    from starlette.requests import ClientDisconnect
+
+    with pytest.raises((OSError, ClientDisconnect)):
+        asyncio.run(response(scope, _receive, _gone))
+    assert not body_started
+    assert source.closed and sink.closed
+
+
+def test_stream_release_is_idempotent_and_keeps_a_running_threads_hold() -> None:
+    """The generator and the response both release: the second call must not drop a running thread's hold."""
+    import asyncio
+    import threading
+
+    from argus_lens.server import _SharedClients
+
+    class _Client:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    client = _Client()
+    started, finish = threading.Event(), threading.Event()
+
+    def _work() -> None:
+        started.set()
+        assert finish.wait(5)
+        assert not client.closed
+
+    async def _scenario() -> None:
+        clients = _SharedClients(client)
+        task = asyncio.ensure_future(clients.run(_work))
+        assert await asyncio.to_thread(started.wait, 5)
+        clients.release()  # the generator's finally
+        clients.release()  # the response's on_close
+        assert not client.closed  # the thread still holds the clients
+        finish.set()
+        await task
+        assert client.closed
+
+    asyncio.run(_scenario())
