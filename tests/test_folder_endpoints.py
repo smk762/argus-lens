@@ -296,6 +296,20 @@ def test_folders_browse(tmp_path: Path) -> None:
     assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
 
 
+def test_folders_browse_discloses_no_absolute_server_path(tmp_path: Path) -> None:
+    """GET /folders answers with root-relative paths only: neither the root nor any folder's absolute path."""
+    _png(tmp_path / "personA" / "sub" / "01.jpg")
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    for params in ({}, {"path": "personA"}):
+        resp = client.get("/folders", params=params)
+        assert resp.status_code == 200
+        assert str(tmp_path.resolve()) not in resp.text and str(tmp_path) not in resp.text
+        body = resp.json()
+        assert "root" not in body and "abs_path" not in body
+        assert all("abs_path" not in folder for folder in body["folders"])
+    assert client.get("/folders", params={"path": "personA"}).json()["folders"][0]["rel_path"] == "personA/sub"
+
+
 def test_folders_browse_hides_a_symlink_out_of_the_root(tmp_path: Path) -> None:
     """A child symlinked outside the root is not listed: no resolved target, no count of a foreign tree."""
     root, outside = tmp_path / "root", tmp_path / "outside"

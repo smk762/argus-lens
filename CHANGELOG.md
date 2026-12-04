@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was open whenever the token was unset, and the Docker images bind `0.0.0.0`, so an unconfigured deployment let
   anyone on the network unload every model. It now answers `503` there; `argus-lens serve` on its `127.0.0.1`
   default still needs no token. Set `ARGUS_ADMIN_TOKEN` in the host's `.env` wherever argus-iris evicts lens.
+- **`GET /folders` no longer returns absolute server paths.** The `root` and `abs_path` fields, and each folder's
+  `abs_path`, are gone; `path`, `parent` and each folder's `rel_path` (relative to the source root) are what a
+  client navigates by. They disclosed the host's directory layout to anyone who could reach the port.
 
 ### Fixed
 

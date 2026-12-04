@@ -593,7 +593,7 @@ def _count_images(directory: Path, cap: int = _COUNT_CAP) -> int:
 
 
 def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
-    """List sub-directories (with recursive image counts) under root/rel."""
+    """List sub-directories (with recursive image counts) under root/rel, by paths relative to *root* only."""
     base = _resolve_within(root, rel)
     if not base.is_dir():
         raise HTTPException(status_code=404, detail=f"not a directory: {rel or '.'}")
@@ -612,7 +612,6 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
                         logger.info("browse_folder_outside_root", path=str(entry))
                         continue
                     subfolders = sum(1 for c in entry.iterdir() if c.is_dir() and not c.name.startswith("."))
-                    abs_path = str(resolved)
                 except OSError as exc:
                     # One unreadable/vanished child (permissions, stale mount,
                     # deleted mid-scan) must not hide its readable siblings.
@@ -622,7 +621,6 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
                     {
                         "name": entry.name,
                         "rel_path": sub_rel,
-                        "abs_path": abs_path,
                         "image_count": _count_images(entry),
                         "subfolder_count": subfolders,
                     }
@@ -637,10 +635,9 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
         parent_path = str(Path(rel).parent)
         parent = "" if parent_path == "." else parent_path
 
+    # Paths are relative to the source root only: the client never needs (or gets) the server's layout.
     return {
-        "root": str(root.resolve()),
         "path": rel,
-        "abs_path": str(base.resolve()),
         "parent": parent,
         "direct_image_count": direct_images,
         "folders": folders,
