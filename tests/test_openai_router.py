@@ -24,7 +24,15 @@ def _body(url: str) -> dict:
     }
 
 
-@pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data/", "https://intranet.local/x.jpg"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "https://intranet.local/x.jpg",
+        "HTTP://169.254.169.254/latest/meta-data/",
+        "  HTTPS://intranet.local/x.jpg",
+    ],
+)
 def test_remote_image_url_is_refused_without_fetching(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     """An http(s) image_url is a 400 and no outbound request is made (SSRF)."""
     attempts = block_outbound(monkeypatch)
@@ -61,6 +69,29 @@ def test_outbound_guard_catches_sync_and_async_fetches(monkeypatch: pytest.Monke
     app.include_router(compat.create_openai_router(), prefix="/v1")
     assert TestClient(app).get("/v1/models").status_code == 200
     assert len(attempts) == 3
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "data:text/html;base64,PGh0bWw+",
+        "data:application/octet-stream;base64,AAAA",
+        "data:image/png,rawbytes",
+        "ftp://intranet.local/x.jpg",
+        "file:///etc/passwd",
+    ],
+)
+def test_anything_but_an_inline_base64_image_is_400(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """A non-image data: URI, a data: URI without base64, or another scheme is refused, never decoded."""
+    attempts = block_outbound(monkeypatch)
+    app = FastAPI()
+    app.include_router(compat.create_openai_router(), prefix="/v1")
+    resp = TestClient(app).post("/v1/chat/completions", json=_body(url))
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["detail"]["error"]
+    assert error["code"] == "invalid_image"
+    assert "data:image/*;base64" in error["message"]  # refused up front, not after a failed decode
+    assert attempts == []
 
 
 def test_data_uri_still_reaches_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
