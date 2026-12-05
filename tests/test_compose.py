@@ -17,13 +17,34 @@ def _service(name: str) -> dict:
     return yaml.safe_load((ROOT / name).read_text())["services"]["argus-lens"]
 
 
+def _mount_target(volume: object) -> str:
+    """The container path of a short-syntax volume (``src:dst[:mode]``) or a long-syntax one (``target:``)."""
+    if isinstance(volume, dict):
+        return str(volume.get("target", ""))
+    parts = str(volume).split(":")
+    return parts[1] if len(parts) > 1 else parts[0]
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        "/etc/argus/suite.env:/etc/argus/suite.env",
+        "/etc/argus/suite.env:/etc/argus/suite.env:ro",
+        {"type": "bind", "source": "/etc/argus/suite.env", "target": "/etc/argus/suite.env", "read_only": True},
+    ],
+)
+def test_a_single_file_suite_mount_is_recognised_in_every_form(volume: object) -> None:
+    """The negative check below must catch the old read-only file mount too, not only the bare form."""
+    assert _mount_target(volume) == "/etc/argus/suite.env"
+
+
 def test_compose_mounts_the_suite_directory_read_only_with_its_group() -> None:
     """The directory /etc/argus is mounted, not the file, and gid 8120 can read the mode-640 file."""
     from argus_cortex.settings import SUITE_GID
 
     service = _service("docker-compose.yaml")
     assert "/etc/argus:/etc/argus:ro" in service["volumes"]
-    assert not any(str(v).endswith(":/etc/argus/suite.env") for v in service["volumes"])
+    assert not any(_mount_target(v) == "/etc/argus/suite.env" for v in service["volumes"])
     assert service["group_add"] == [str(SUITE_GID)]
 
 
