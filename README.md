@@ -117,7 +117,7 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 - **Tests.** About 1,500, run twice in CI: without torch, and again with CPU torch so the model-gated tests run.
 - **Rules with a named test.** Each thing that must never happen (a batch overwriting a caption on a name
   collision, a fetch reaching an internal address, a failed OCR read silently dropping a claim) is listed in
-  [CLAUDE.md](https://github.com/smk762/argus-lens/blob/dev/CLAUDE.md) beside the test that enforces it.
+  [INVARIANTS.md](https://github.com/smk762/argus-lens/blob/dev/INVARIANTS.md) beside the test that enforces it.
 - **Measured, not asserted.** The caption eval scores a change against a baseline. A second eval asks whether
   an agent can answer questions about exported captions, in three arms over 40 checked tasks:
 
