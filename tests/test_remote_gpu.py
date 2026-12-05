@@ -1,0 +1,161 @@
+"""The startup warning for self-hosted remote models argus-iris doesn't manage (#200, interim)."""
+
+from __future__ import annotations
+
+import pytest
+from structlog.testing import capture_logs
+
+from argus_lens import remote_gpu
+from argus_lens.backends.hybrid import HybridPipeline
+from argus_lens.backends.openai_compat import OpenAICompatBackend
+from argus_lens.engine import ArgusLens
+from argus_lens.reconcile.verifiers.openai_compat import OpenAICompatVQAVerifier
+from argus_lens.reconcile.verifiers.routing import TextRoutingVerifier
+from argus_lens.refine.openai_compat import OpenAICompatRewriter
+from argus_lens.refine.refiner import Refiner
+from tests.test_eval import _StubProse, _StubTag
+
+_NAMES = {"ollama.lan": {"192.168.1.20"}, "gpu-box": {"192.168.1.20"}, "api.cloud.example": {"8.8.8.8"}}
+
+
+@pytest.fixture(autouse=True)
+def _no_dns(monkeypatch):
+    """Resolve the test's names from a table; an IP literal is itself; anything else doesn't resolve."""
+    real = remote_gpu._addresses
+
+    def _addresses(host: str) -> set[str]:
+        if host in _NAMES:
+            return _NAMES[host]
+        try:
+            import ipaddress
+
+            ipaddress.ip_address(host)
+        except ValueError:
+            return set()
+        return real(host)
+
+    monkeypatch.setattr(remote_gpu, "_addresses", _addresses)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:11434/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://[::1]:11434/v1",
+        "http://192.168.1.20:11434/v1",
+        "http://10.0.0.5/v1",
+        "http://100.101.102.103:11434/v1",  # Tailscale
+        "http://ollama.lan:11434/v1",
+        "http://studio.local:11434/v1",
+        "http://gpu-box:11434/v1",
+    ],
+)
+def test_self_hosted_urls(url: str) -> None:
+    """Loopback, private, CGNAT and local-suffix hosts (or names resolving to them) are on the suite's network."""
+    assert remote_gpu.is_self_hosted(url)
+
+
+@pytest.mark.parametrize("url", ["https://api.cloud.example/v1", "https://8.8.8.8/v1", "http://unresolved/v1", ""])
+def test_cloud_or_unknown_urls_are_not_self_hosted(url: str) -> None:
+    """A public host is a third-party cloud API: never warned about, never leased."""
+    assert not remote_gpu.is_self_hosted(url)
+
+
+def test_unmanaged_matches_live_ollama_services_by_host_and_port() -> None:
+    """A URL is managed when a live iris ollama service has the same host (by name or address) and port."""
+    services = [
+        {"id": "ollama-dragon", "adapter": "ollama", "base_url": "http://192.168.1.20:11434"},
+        {"id": "ollama-old", "adapter": "ollama", "base_url": "http://10.0.0.5:11434", "lapsed": True},
+        {"id": "comfy", "adapter": "comfyui", "base_url": "http://10.0.0.6:11434"},
+    ]
+    urls = {
+        "prose": "http://ollama.lan:11434/v1",  # a name for the dragon service's address: managed
+        "refine": "http://192.168.1.20:8080/v1",  # same host, another port: not that service
+        "verify": "http://10.0.0.5:11434/v1",  # its service lapsed
+        "other": "http://10.0.0.6:11434/v1",  # a comfyui service is not an Ollama
+        "cloud": "https://api.cloud.example/v1",  # public: never flagged
+    }
+    assert remote_gpu.unmanaged(urls, services) == {
+        "refine": "http://192.168.1.20:8080/v1",
+        "verify": "http://10.0.0.5:11434/v1",
+        "other": "http://10.0.0.6:11434/v1",
+    }
+
+
+def _engine() -> ArgusLens:
+    """A hybrid with remote prose, an OpenAI-compatible refiner, and a VQA verifier behind a text router."""
+    prose = OpenAICompatBackend(base_url="http://ollama.lan:11434/v1", model_id="qwen3-vl:8b")
+    pipeline = HybridPipeline(tag_backend=_StubTag("1girl"), prose_backend=prose)
+    refiner = Refiner(OpenAICompatRewriter(base_url="http://gpu-box:11434/v1", model_id="qwen3:8b"))
+    vqa = OpenAICompatVQAVerifier(base_url="http://10.0.0.5:11434/v1")
+    verifier = TextRoutingVerifier(vqa, [OpenAICompatVQAVerifier(base_url="http://10.0.0.7/v1")])
+    return ArgusLens(backend=pipeline, refiner=refiner, verifier=verifier)
+
+
+def test_remote_model_urls_finds_prose_refine_and_verifier() -> None:
+    """Each remote role is found, a verifier through the routing wrapper that holds it."""
+    assert remote_gpu.remote_model_urls(_engine()) == {
+        "prose": "http://ollama.lan:11434/v1",
+        "refine": "http://gpu-box:11434/v1",
+        "verify": "http://10.0.0.5:11434/v1",
+    }
+    local = ArgusLens(backend=HybridPipeline(tag_backend=_StubTag("1girl"), prose_backend=_StubProse("a woman")))
+    assert remote_gpu.remote_model_urls(local) == {}
+
+
+def test_check_warns_for_each_unmanaged_self_hosted_model(monkeypatch) -> None:
+    """With a broker configured, a self-hosted model no iris ollama service serves is a warning naming its role."""
+    monkeypatch.setenv("ARGUS_GPU_BROKER_URL", "http://iris:8700")
+    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "secret")
+    seen: list[tuple[str, str | None]] = []
+
+    def _services(url: str, token: str | None) -> list[dict]:
+        seen.append((url, token))
+        return [{"id": "ollama-dragon", "adapter": "ollama", "base_url": "http://192.168.1.20:11434"}]
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _services)
+    with capture_logs() as logs:
+        found = remote_gpu.check_remote_models(_engine())
+    assert seen == [("http://iris:8700", "secret")]
+    assert found == {"verify": "http://10.0.0.5:11434/v1"}  # prose and refine reach the dragon service
+    warnings = [e for e in logs if e["event"] == "remote_model_not_iris_managed"]
+    assert [(w["role"], w["endpoint"]) for w in warnings] == [("verify", "http://10.0.0.5:11434")]
+
+
+def test_check_is_a_no_op_without_a_broker(monkeypatch) -> None:
+    """No ARGUS_GPU_BROKER_URL: nothing to compare against, and nothing is fetched."""
+    monkeypatch.delenv("ARGUS_GPU_BROKER_URL", raising=False)
+    monkeypatch.setattr("argus_cortex.settings.get", lambda name, default=None: default)
+    monkeypatch.setattr(remote_gpu, "_iris_services", lambda *a: pytest.fail("fetched without a broker"))
+    assert remote_gpu.check_remote_models(_engine()) == {}
+
+
+def test_an_unreachable_broker_is_one_warning_never_an_error(monkeypatch) -> None:
+    """The check runs at startup: a broker it can't read is reported, and the caption goes on."""
+    monkeypatch.setenv("ARGUS_GPU_BROKER_URL", "http://iris:8700")
+
+    def _down(*_args):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _down)
+    with capture_logs() as logs:
+        assert remote_gpu.check_remote_models(_engine()) == {}
+    assert [e["event"] for e in logs] == ["remote_model_check_failed"]
+
+
+def test_serve_runs_the_check_at_startup(monkeypatch) -> None:
+    """The server's lifespan runs the check (off the event loop) for its default engine."""
+    import threading
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from argus_lens.server import create_app
+    from tests.test_meta_endpoints import _StubBackend
+
+    ran = threading.Event()
+    monkeypatch.setattr(remote_gpu, "check_remote_models", lambda engine: ran.set())
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
+    with TestClient(create_app(default_backend=_StubBackend())):
+        assert ran.wait(5)

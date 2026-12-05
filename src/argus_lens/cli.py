@@ -164,6 +164,9 @@ def caption(
     from argus_lens.lineage import recorder_from_env
 
     engine = ArgusLens(backend=backend, verifier=verifier, refiner=refiner, recorder=recorder_from_env(), **kwargs)
+    from argus_lens.remote_gpu import check_remote_models
+
+    check_remote_models(engine)  # warns when a self-hosted remote model runs outside argus-iris (#200)
 
     if path.is_file():
         try:

@@ -717,6 +717,10 @@ def create_app(
         (``gpu-tenant.yaml``) as soon as the model could load, and the broker learns lens's admin token for
         ``/admin/unload``. A no-op unless ``ARGUS_GPU_BROKER_URL`` selects the broker; it never blocks startup.
         """
+        from argus_lens.remote_gpu import check_remote_models
+
+        # A self-hosted remote model iris doesn't manage is a warning (#200); off the loop, never blocking startup.
+        asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
         async with aregistered(engine.coordinator):
             yield
 

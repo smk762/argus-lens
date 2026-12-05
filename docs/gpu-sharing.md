@@ -40,6 +40,8 @@ Extra knobs (all optional, and host-wide: every argus service should agree on th
 
 **The argus-iris broker.** Set `ARGUS_GPU_BROKER_URL` and `ARGUS_GPU_BROKER_TOKEN` and each lease is a request to iris rather than a local lock (#118); `ARGUS_GPU_COORDINATOR` can stay unset. `argus-lens serve` registers [`gpu-tenant.yaml`](../gpu-tenant.yaml) with iris at startup (the image ships it at `/app/gpu-tenant.yaml`, where argus-cortex looks), re-registers every five minutes and signs off on shutdown, so iris knows the resident before the first caption. It never blocks startup: an unreachable broker is retried in the background. Iris places the resident on the node whose agent sees the `argus-lens` container, at that node's host and the container's published port, so the manifest names no host.
 
+**Remote models are not leased yet (#200).** The `openai-compat` prose backend, the refiner and the `openai_compat` verifier call a configured `/v1` URL with no lease, so iris can't queue that work or notice an Ollama with no GPU. With the broker configured, `serve` and `caption` check each of those URLs that is self-hosted (its host is not globally routable) against iris's `ollama` services (`GET /services`, matched by host and port) and log `remote_model_not_iris_managed` for one that none serves. Register that Ollama with iris, or point lens at one iris serves. A public (cloud) URL is never flagged, and the check never blocks startup.
+
 | Variable | Value |
 |---|---|
 | `ARGUS_GPU_BROKER_URL` | where iris listens, e.g. `http://<GPU_BROKER_HOST>:8120`; an IP in Docker, which does not resolve LAN host names |
