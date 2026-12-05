@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -61,3 +62,20 @@ def test_legacy_gpu_variables_are_not_set(name: str) -> None:
     text = (ROOT / name).read_text()
     for var in LEGACY_GPU_VARS:
         assert f"{var}=" not in text, f"{name} still sets {var}"
+
+
+def _extras(text: str, pattern: str) -> set[str]:
+    """The comma-separated extras *pattern* captures in a Dockerfile."""
+    match = re.search(pattern, text)
+    assert match, pattern
+    return set(match.group(1).split(","))
+
+
+def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> None:
+    """release.yml publishes Dockerfile.standalone; it lacked [lineage], so the GHCR image could not record (#199)."""
+    compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,]+)\]"')
+    standalone = _extras((ROOT / "Dockerfile.standalone").read_text(), r"ARG EXTRAS=([a-z,]+)")
+    assert standalone == compose_build
+    assert "lineage" in standalone
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert "EXTRAS=" not in release  # the release takes the default; overriding it would bypass this check

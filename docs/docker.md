@@ -20,6 +20,8 @@ docker run -p 8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:lates
 
 Folder browsing and captioning are confined to the mounted `/data` (override with `LENS_SOURCE_PATH`).
 
+It installs the same extras as the compose build (`server,local,openai,replicate,lineage`), so lineage recording (`LENS_RECORD_LINEAGE=1`) works in it. Build with `--build-arg EXTRAS=server,openai,replicate` for a light cloud-only image.
+
 ## Configuration
 
 Copy or create a `.env` file for the Docker deployment:
