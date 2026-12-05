@@ -444,10 +444,16 @@ class ArgusLens:
     @property
     def model_state(self) -> str:
         """Where the model is, in cortex's ``ResidentState`` terms: ``unloaded``, ``cpu`` (loaded with
-        ``device="cpu"``) or ``gpu`` (loaded on any other device)."""
+        ``device="cpu"``, or ``"auto"`` on a host without CUDA) or ``gpu`` (loaded on any other device)."""
         if not self._loaded:
             return "unloaded"
-        return "cpu" if self._device == "cpu" else "gpu"
+        device = self._device
+        if device == "auto":
+            # The same resolution LocalBackend.resolve_device applies at load: "auto" is CPU without CUDA.
+            from argus_lens.retry import resolve_device
+
+            device = resolve_device()
+        return "cpu" if device == "cpu" else "gpu"
 
     @property
     def loaded(self) -> bool:

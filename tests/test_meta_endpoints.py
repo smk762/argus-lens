@@ -94,6 +94,7 @@ def test_health_and_unload_follow_the_resident_contract(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cuda")  # device "auto" on a CUDA host
     app = create_app(default_backend=_StubBackend(), admin_open_without_token=True)  # a loopback serve
     client = TestClient(app)
 
@@ -113,6 +114,22 @@ def test_health_and_unload_follow_the_resident_contract(monkeypatch) -> None:
     assert (again.model_state, again.unloaded) == ("unloaded", False)
 
 
+def test_model_state_is_cpu_when_auto_resolves_to_cpu(monkeypatch) -> None:
+    """device="auto" on a host without CUDA loads on the CPU: /health must not tell a broker GPU memory is held."""
+    import io
+
+    from argus_cortex.gpu_wire import ResidentHealth
+
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
+    monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cpu")
+    client = TestClient(create_app(default_backend=_StubBackend()))
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="PNG")
+    buf.seek(0)
+    assert client.post("/caption", files={"file": ("x.png", buf, "image/png")}).status_code == 200
+    assert ResidentHealth.model_validate(client.get("/health").json()).model_state == "cpu"
+
+
 def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
     """A caption in flight: /health says busy and /admin/unload answers 409 without unloading anything."""
     import io
@@ -130,6 +147,7 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cuda")  # device "auto" on a CUDA host
     client = TestClient(create_app(default_backend=_Slow(), admin_open_without_token=True))  # a loopback serve
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
