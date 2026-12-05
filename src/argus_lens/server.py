@@ -1514,22 +1514,23 @@ def create_app(
             # progress lines still stream in album order.
             plans: list[tuple[str, str, Any]] = []
             seen_names: set[str] = set()
-            for asset in assets:
-                # basename only: an Immich filename can never climb out of dest
-                name = Path(asset["name"]).name
-                if name in seen_names:
-                    # Two assets in this request share a basename: skipping would
-                    # silently drop the second one, so report it as a failure
-                    # (mirrors the sidecar collision handling in _caption_and_write).
-                    plans.append((name, "collision", None))
-                    continue
-                seen_names.add(name)
-                target = dest / name
-                if target.exists():
-                    plans.append((name, "skip", None))
-                else:
-                    plans.append((name, "fetch", asyncio.create_task(_fetch(asset, target))))
+            # Inside the try: a planning error (a filesystem fault on exists()) must still cancel what started.
             try:
+                for asset in assets:
+                    # basename only: an Immich filename can never climb out of dest
+                    name = Path(asset["name"]).name
+                    if name in seen_names:
+                        # Two assets in this request share a basename: skipping would
+                        # silently drop the second one, so report it as a failure
+                        # (mirrors the sidecar collision handling in _caption_and_write).
+                        plans.append((name, "collision", None))
+                        continue
+                    seen_names.add(name)
+                    target = dest / name
+                    if target.exists():
+                        plans.append((name, "skip", None))
+                    else:
+                        plans.append((name, "fetch", asyncio.create_task(_fetch(asset, target))))
                 for i, (name, action, task) in enumerate(plans):
                     line: dict[str, Any] = {"type": "progress", "done": i + 1, "total": total, "name": name}
                     if action == "collision":

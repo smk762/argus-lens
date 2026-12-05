@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -205,6 +206,46 @@ def test_immich_pull_reports_per_asset_failures(immich_env, album_assets, monkey
     assert "error" in progress[0]
     assert "error" not in progress[1]
     assert events[-1] == {"type": "complete", "folder": "trip", "downloaded": 1, "skipped": 0, "failed": 1}
+
+
+def test_immich_pull_planning_error_cancels_the_downloads_it_started(
+    immich_env, album_assets, monkeypatch, tmp_path: Path
+) -> None:
+    """A filesystem error while planning the second asset must cancel the first asset's download, not orphan it.
+
+    An orphan still runs on the loop after the stream failed: whether it writes into dest depends on whether the
+    response has closed the clients yet, and its error is never retrieved.
+    """
+    import threading
+    import time
+
+    from argus_lens import server
+
+    started: list[str] = []
+    real_exists, real_run = Path.exists, server._SharedClients.run
+
+    def _exists(self: Path, *args, **kwargs) -> bool:
+        """Fail for the second asset's target, as a broken mount would."""
+        if self.name == "02.jpg" and self.parent.name == "trip":
+            raise OSError("stale file handle")
+        return real_exists(self, *args, **kwargs)
+
+    async def _run(self, fn, *args):
+        """Record each download that got as far as the worker thread."""
+        started.append(args[1].name)
+        return await real_run(self, fn, *args)
+
+    monkeypatch.setattr(Path, "exists", _exists)
+    monkeypatch.setattr(server._SharedClients, "run", _run)
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+    with TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path))) as client:
+        with contextlib.suppress(OSError):
+            client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
+        deadline = time.monotonic() + 0.5  # give an orphaned download time to run on the still-open loop
+        while time.monotonic() < deadline and not started:
+            threading.Event().wait(0.02)
+    assert started == []
+    assert not (tmp_path / "trip" / "01.jpg").exists()
 
 
 def test_immich_pull_duplicate_basename_in_request_is_a_failure(immich_env, monkeypatch, tmp_path: Path) -> None:
