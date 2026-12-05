@@ -65,6 +65,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.17.0] - 2026-12-02
 
 ### Added
+- **A warning when a self-hosted remote model runs outside argus-iris (#200, interim).** With
+  `ARGUS_GPU_BROKER_URL` set, `serve` (at startup, off the event loop) and `caption` compare the `openai-compat`
+  prose, refine and verifier URLs with iris's `ollama` services (`GET /services`), and log
+  `remote_model_not_iris_managed` for a self-hosted one (a host that is not globally routable) that none serves.
+  Those calls still take no lease, so iris can't queue them or see an Ollama with no GPU; the warning catches that
+  until they lease `ollama:<model>` themselves. A public (cloud) URL is never flagged, and the check never fails or
+  blocks startup.
 - **`metadata.backends` records which models made a caption** (#188): `{tag, tag_model, prose, prose_model,
   prompt_preset}` on every live caption, and so in the lineage store. A hybrid names both stages, and a prose-only
   backend or a tagger alone leaves the other side `null`. Model ids come from the backend (`qwen3-vl:8b-instruct`, the
