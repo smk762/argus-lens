@@ -125,6 +125,13 @@ def caption(
     from argus_lens import ArgusLens
     from argus_lens.backends.replay import ReplayMiss
 
+    if output is not None and path.is_dir():
+        # A directory writes per-image sidecars or a --format file in it; a dropped -o would look like success.
+        raise typer.BadParameter(
+            "--output names the file for a single image; for a directory use --format, which writes into it",
+            param_hint="--output",
+        )
+
     kwargs = {}
     if api_key:
         kwargs["api_key"] = api_key
