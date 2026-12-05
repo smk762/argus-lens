@@ -92,6 +92,18 @@ def test_dict_output_without_text_raises(fake_replicate, monkeypatch):
         ReplicateBackend().caption_image(_img())
 
 
+@pytest.mark.parametrize(
+    "output",
+    [b"hi", bytearray(b"hi"), [b"chunk", b"chunk"], [{"text": "a"}, {"text": "b"}], iter([1, 2])],
+)
+def test_binary_or_non_text_output_raises(fake_replicate, monkeypatch, output):
+    """Bytes (which iterate as ints) or a stream of non-text items is an error, not a caption like "104105"."""
+    monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
+    fake_replicate.output = output
+    with pytest.raises(ValueError, match="not text"):
+        ReplicateBackend().caption_image(_img())
+
+
 def test_none_output_raises_rather_than_captioning_none(fake_replicate, monkeypatch):
     """A prediction with no output is an error, never the literal caption "None"."""
     monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
