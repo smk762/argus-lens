@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The published GHCR image can record lineage (#199).** `Dockerfile.standalone`, which `release.yml` pushes,
+  installed only `[server,local]`, so `LENS_RECORD_LINEAGE=1` failed with `StoreError` and the `openai`/`replicate`
+  backends were missing. It now installs the same extras as `Dockerfile` (`server,local,openai,replicate,lineage`),
+  and `test_compose` keeps the two in step.
 - `/v1/chat/completions` refuses `HTTP://` and space-padded remote image URLs with the documented 400. It also
   refuses a `data:` URI that isn't `image/*;base64`, or any other scheme, as `invalid_image`. Before, an uppercase
   scheme fell through as "no image found" (422), and a non-image `data:` URI was handed to the image decoder.
