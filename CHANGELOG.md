@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`/health` reports `model_state: "cpu"` for a model that `device="auto"` loaded on the CPU**, not `"gpu"`, so a
+  broker isn't told GPU memory is held. The device is resolved once at load, never by `/health` itself.
+- Hedge removal keeps the verb plural after irregular plurals: "two women may be dancing" becomes "two women are
+  dancing", not "... is dancing".
 - **The published GHCR image can record lineage (#199).** `Dockerfile.standalone`, which `release.yml` pushes,
   installed only `[server,local]`, so `LENS_RECORD_LINEAGE=1` failed with `StoreError` and the `openai`/`replicate`
   backends were missing. It now installs the same extras as `Dockerfile` (`server,local,openai,replicate,lineage`),
