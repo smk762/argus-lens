@@ -392,23 +392,34 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
 
     Records are appended a line at a time, so a run killed mid-write can leave a cut-off last line. That line is
     dropped with a warning, and cut from the file too, or the next append would continue it and corrupt the file;
-    its run is simply done again. A bad line anywhere else is not a cut-off write, so it stops the resume.
+    its run is simply done again. A complete last record that lost only its newline gets one, for the same reason.
+    The file is cut in place at the bad line's offset, never rewritten, so a second kill during the repair cannot
+    lose the records before it. A bad line anywhere else is not a cut-off write, so it stops the resume.
     """
     if not path.exists():
         return []
-    lines = path.read_text().splitlines()
+    data = path.read_bytes()
+    lines = data.splitlines(keepends=True)
     runs: list[dict[str, Any]] = []
+    offset = 0
     for n, line in enumerate(lines):
-        if not line.strip():
-            continue
-        try:
-            runs.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            if any(rest.strip() for rest in lines[n + 1 :]):
-                raise SystemExit(f"{path}:{n + 1} is not a JSON record ({exc}); fix or remove it to resume") from exc
-            print(f"warning: {path} ends in a cut-off record (a run killed mid-write); dropped, it is redone",
-                  file=sys.stderr)  # fmt: skip
-            path.write_text("".join(f"{kept}\n" for kept in lines[:n]))
+        if line.strip():
+            try:
+                runs.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                if any(rest.strip() for rest in lines[n + 1 :]):
+                    raise SystemExit(
+                        f"{path}:{n + 1} is not a JSON record ({exc}); fix or remove it to resume"
+                    ) from exc
+                print(f"warning: {path} ends in a cut-off record (a run killed mid-write); dropped, it is redone",
+                      file=sys.stderr)  # fmt: skip
+                with path.open("r+b") as f:
+                    f.truncate(offset)
+                return runs
+        offset += len(line)
+    if data and not data.endswith(b"\n"):
+        with path.open("ab") as f:
+            f.write(b"\n")
     return runs
 
 

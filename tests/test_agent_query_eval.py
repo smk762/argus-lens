@@ -485,6 +485,34 @@ def test_a_cut_off_last_record_is_dropped_so_the_eval_resumes(tmp_path: Path) ->
     assert run_eval.load_runs(tmp_path / "missing.jsonl") == []
 
 
+def test_a_complete_last_record_without_its_newline_gets_one(tmp_path: Path) -> None:
+    """A kill between the record and its newline leaves a line that parses: the next append must not join it."""
+    runs = tmp_path / "runs.jsonl"
+    first = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
+    last = json.dumps({"task": "t2", "arm": "mcp", "run": 1})
+    runs.write_text(first + "\n" + last)
+    assert run_eval.load_runs(runs) == [json.loads(first), json.loads(last)]
+    assert runs.read_text() == first + "\n" + last + "\n"
+    with runs.open("a") as out:
+        out.write(json.dumps({"task": "t3"}) + "\n")
+    assert [r["task"] for r in run_eval.load_runs(runs)] == ["t1", "t2", "t3"]
+
+
+def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path, monkeypatch) -> None:
+    """Dropping a cut-off record must not truncate-and-rewrite the whole file: a kill mid-rewrite loses every run."""
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
+    runs.write_text(whole + "\n" + '{"task": "t2", "ar')
+
+    def _no_rewrite(self, *args, **kwargs):
+        raise AssertionError("runs.jsonl was rewritten")
+
+    monkeypatch.setattr(Path, "write_text", _no_rewrite)
+    monkeypatch.setattr(Path, "write_bytes", _no_rewrite)
+    assert run_eval.load_runs(runs) == [json.loads(whole)]
+    assert runs.read_bytes() == (whole + "\n").encode()
+
+
 def test_a_bad_record_before_the_last_stops_the_resume(tmp_path: Path) -> None:
     runs = tmp_path / "runs.jsonl"
     runs.write_text('{"broken\n{"task": "t1"}\n')
