@@ -1,0 +1,213 @@
+"""Remote models (prose, refine, verify) lease ollama:<model> from argus-iris, never nested in lens's own lease (#200)."""
+
+from __future__ import annotations
+
+import contextlib
+import types
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from argus_lens import remote_gpu
+from argus_lens.backends.hybrid import HybridPipeline
+from argus_lens.backends.openai_compat import OpenAICompatBackend
+from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens
+from argus_lens.reconcile.verifiers.openai_compat import OpenAICompatVQAVerifier
+from argus_lens.refine.openai_compat import OpenAICompatRewriter
+from argus_lens.refine.refiner import Refiner
+from tests.test_eval import _StubTag
+
+_IMG = Image.new("RGB", (8, 8))
+_PROSE_URL = "http://192.168.1.20:11434/v1"
+_GRANT = "http://10.0.0.9:11434"  # the Ollama iris placed the call on
+
+
+class _Broker:
+    """A broker double: records each lease, refuses one taken inside another, grants ollama targets *grant*."""
+
+    name = "broker"
+
+    def __init__(self, grant: str | None = _GRANT) -> None:
+        self.grant = grant
+        self.held = 0
+        self.leases: list[dict[str, Any]] = []
+
+    @contextlib.contextmanager
+    def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
+        assert self.held == 0, f"{caller} leased while another lease was held"
+        self.leases.append({"caller": caller, "min_vram_mb": min_vram_mb, **kwargs})
+        self.held += 1
+        try:
+            remote = str(kwargs.get("target") or "").startswith("ollama:")
+            yield types.SimpleNamespace(base_url=self.grant if remote else None)
+        finally:
+            self.held -= 1
+
+
+class _Remote:
+    """Stands in for cortex's RemoteBackend: records the base_url of each call and answers *content*."""
+
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.calls: list[str | None] = []
+
+    def post_json(self, path: str, payload: dict, *, attempts: int = 3, base_url: str | None = None, **_: Any):  # noqa: ANN201, D102
+        self.calls.append(base_url)
+        return {"choices": [{"message": {"content": self.content}}]}
+
+    def unload(self) -> None:  # noqa: D102
+        pass
+
+
+@pytest.fixture
+def iris_serves(monkeypatch) -> list[str]:
+    """iris serves every self-hosted URL; returns the URLs it was asked about."""
+    asked: list[str] = []
+
+    def serves(self, url: str) -> bool:
+        asked.append(url)
+        return remote_gpu.is_self_hosted(url)
+
+    monkeypatch.setattr(remote_gpu.IrisServices, "serves", serves)
+    return asked
+
+
+def _remote_prose(monkeypatch, content: str = "A woman in a blue dress.", url: str = _PROSE_URL):
+    """An openai-compat prose backend whose HTTP is a recording double."""
+    prose = OpenAICompatBackend(base_url=url, model_id="qwen3-vl:8b-instruct")
+    fake = _Remote(content)
+    monkeypatch.setattr(prose, "load", lambda device="auto": setattr(prose, "_remote", fake))
+    return prose, fake
+
+
+def _ollama_leases(broker: _Broker) -> list[dict[str, Any]]:
+    """The leases on ollama targets."""
+    return [lease for lease in broker.leases if str(lease.get("target") or "").startswith("ollama:")]
+
+
+def test_granted_url_keeps_the_configured_path() -> None:
+    """iris grants an Ollama root; lens calls /v1 under it. No grant means the configured URL."""
+    assert remote_gpu.granted_url("http://10.0.0.9:11434", _PROSE_URL) == "http://10.0.0.9:11434/v1"
+    assert remote_gpu.granted_url("http://10.0.0.9:11434/", _PROSE_URL) == "http://10.0.0.9:11434/v1"
+    assert remote_gpu.granted_url("http://10.0.0.9:8080/v1/", _PROSE_URL) == "http://10.0.0.9:8080/v1"
+    assert remote_gpu.granted_url(None, _PROSE_URL) is None
+
+
+def test_hybrid_leases_its_tag_stage_then_the_remote_prose_separately(monkeypatch, iris_serves) -> None:
+    """A local tagger + remote prose: the in-process lease covers the tags only, then prose leases ollama:<model>."""
+    prose, fake = _remote_prose(monkeypatch)
+    pipeline = HybridPipeline(tag_backend=_StubTag("1girl, blue_dress"), prose_backend=prose)
+    pipeline.requires_gpu = True  # a local tag stage
+    broker = _Broker()
+    result = ArgusLens(backend=pipeline, coordinator=broker).caption(_IMG)
+
+    assert [lease.get("kind") for lease in broker.leases] == ["caption", "prose"]  # _Broker refuses nesting
+    (remote,) = _ollama_leases(broker)
+    assert remote["target"] == "ollama:qwen3-vl:8b-instruct"
+    assert remote["priority"] == "interactive"
+    assert (remote["min_vram_mb"], remote["model_mb"]) == (8000, 6500)
+    assert fake.calls == ["http://10.0.0.9:11434/v1"]  # sent where iris placed it
+    assert "blue dress" in result.caption_variants["training_prose"]
+
+
+def test_a_remote_backend_alone_leases_at_batch_priority_in_a_batch(monkeypatch, iris_serves) -> None:
+    """No in-process lease for a remote-only backend; a batch's prose leases as batch work."""
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker()
+    ArgusLens(backend=prose, coordinator=broker).caption(_IMG, lease_kind=LEASE_KIND_BATCH)
+    assert [(lease["kind"], lease["priority"]) for lease in broker.leases] == [("prose", "batch")]
+    assert fake.calls == ["http://10.0.0.9:11434/v1"]
+
+
+def test_a_cloud_or_unserved_url_is_not_leased(monkeypatch) -> None:
+    """A URL iris doesn't serve (here: none) runs unleased at its configured address, as before."""
+    monkeypatch.setattr(remote_gpu.IrisServices, "serves", lambda self, url: False)
+    prose, fake = _remote_prose(monkeypatch, url="https://api.cloud.example/v1")
+    broker = _Broker()
+    ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert broker.leases == []
+    assert fake.calls == [None]
+
+
+def test_no_broker_means_no_remote_lease(monkeypatch, iris_serves) -> None:
+    """The host-local flock (or no coordinator) never gates a remote call."""
+    prose, fake = _remote_prose(monkeypatch)
+    lock = _Broker()
+    lock.name = "lease"
+    ArgusLens(backend=prose, coordinator=lock).caption(_IMG)
+    assert lock.leases == [] and iris_serves == []
+    assert fake.calls == [None]
+
+
+def test_the_refiner_leases_its_model_as_refine(monkeypatch, iris_serves) -> None:
+    """The refiner's rewrite call leases ollama:<refine model> after the caption's own lease is released."""
+    prose, _ = _remote_prose(monkeypatch)
+    rewriter = OpenAICompatRewriter(base_url="http://192.168.1.21:11434/v1", model_id="qwen3:8b")
+    fake = _Remote('{"training_prose": "A woman in a blue dress."}')
+    rewriter._remote = fake
+    broker = _Broker()
+    engine = ArgusLens(backend=prose, coordinator=broker, refiner=Refiner(rewriter))
+    engine.caption(_IMG, lease_kind=LEASE_KIND_BATCH)
+    refines = [lease for lease in broker.leases if lease["kind"] == "refine"]
+    assert refines and all(lease["target"] == "ollama:qwen3:8b" for lease in refines)
+    assert all(lease["priority"] == "batch" for lease in refines)
+    assert fake.calls and set(fake.calls) == {"http://10.0.0.9:11434/v1"}
+
+
+def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves) -> None:
+    """Reconciling runs after the caption's lease; each VQA question leases ollama:<verifier model>."""
+    prose, _ = _remote_prose(monkeypatch, content="A woman in a blue dress.")
+    pipeline = HybridPipeline(tag_backend=_StubTag("1girl, red_dress"), prose_backend=prose)
+    pipeline.requires_gpu = True
+    verifier = OpenAICompatVQAVerifier(base_url="http://192.168.1.22:11434/v1", model_id="qwen3-vl:8b-instruct")
+    asked: list[str | None] = []
+
+    def ask(model_id, image_url, prompt, *, max_tokens=10, attempts=3, base_url=None):  # noqa: ANN001, ANN202
+        asked.append(base_url)
+        return "red"
+
+    monkeypatch.setattr(verifier._chat, "ask", ask)
+    broker = _Broker()
+    ArgusLens(backend=pipeline, coordinator=broker, verifier=verifier).caption(_IMG)
+    kinds = [lease.get("kind") for lease in broker.leases]
+    assert kinds[:2] == ["caption", "prose"] and "verify" in kinds  # each after the last was released
+    assert asked and set(asked) == {"http://10.0.0.9:11434/v1"}
+
+
+def test_iris_unreadable_means_unleased_not_failed(monkeypatch) -> None:
+    """A /services read that fails leases nothing; the call goes to its configured URL."""
+
+    def _down(*_args):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _down)
+    services = remote_gpu.IrisServices("http://iris:8700", None)
+    assert not services.serves(_PROSE_URL)
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker()
+    ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert broker.leases == [] and fake.calls == [None]
+
+
+def test_remote_leases_mirror_the_broker_without_its_flock_fallback() -> None:
+    """While iris is unreachable a remote call runs unleased: the local flock can't speak for another host's GPU."""
+    from argus_cortex.gpu import LeaseCoordinator, NullCoordinator
+    from argus_cortex.gpu_broker import BrokerCoordinator
+
+    broker = BrokerCoordinator(
+        "http://iris:8700", tenant="argus-lens", fallback=LeaseCoordinator(), detect_container=False
+    )
+    mirrored = remote_gpu.remote_coordinator(broker)
+    assert isinstance(mirrored, BrokerCoordinator) and mirrored is not broker
+    assert mirrored.url == broker.url and mirrored.tenant == "argus-lens"
+    assert isinstance(mirrored.fallback, NullCoordinator)
+    lock = types.SimpleNamespace(name="lease")
+    assert remote_gpu.remote_coordinator(lock) is None
+    assert remote_gpu.remote_coordinator(None) is None
+
+
+def test_outside_an_engine_caption_nothing_is_leased() -> None:
+    """A client used on its own (no engine scope) calls its configured URL."""
+    with remote_gpu.remote_call("prose", "m", _PROSE_URL) as url:
+        assert url is None

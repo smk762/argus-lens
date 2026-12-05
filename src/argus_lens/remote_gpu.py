@@ -1,26 +1,38 @@
-"""Warn when a self-hosted remote model runs outside argus-iris (#200, the interim step).
+"""GPU leases for the remote models lens calls, from argus-iris (#200).
 
-Lens leases only the models it runs in-process. Its ``openai-compat`` prose backend, the refiner and the
-``openai_compat`` verifier call ``/v1/chat/completions`` on a configured URL with no lease, so when that URL is an
-Ollama the broker can't see the work: it can't queue it, place it, or notice that the Ollama has no GPU (a tape run
-in smk762/argus-lightbox#68 captioned 205 photos on a CPU Ollama for about 4.5 hours, and nothing said so).
+Lens's ``openai-compat`` prose backend, the refiner and the ``openai_compat`` verifier call ``/v1/chat/completions``
+on a configured URL. When that URL is an Ollama, the model runs on a GPU iris manages, so each call takes a lease on
+``ollama:<model>`` (kinds ``prose``, ``refine`` and ``verify`` in ``gpu-tenant.yaml``): iris can queue it by
+priority, make room for it, and place it on a node that has the model. A grant's ``base_url`` names the Ollama to
+call; lens keeps the configured URL's path (``/v1``) on it. The priority is the caption's: ``interactive`` for one
+image, ``batch`` for ``caption-batch``.
 
-Until those calls take their own ``ollama:<model>`` lease, :func:`check_remote_models` compares each configured URL
-with the ``ollama`` services iris reads (``GET /services``) and logs ``remote_model_not_iris_managed`` for one that
-matches none. Only self-hosted URLs are checked: a host that resolves to an address that is not globally routable
-(loopback, private, link-local, CGNAT such as Tailscale), or a ``localhost``/``.local``/``.lan``/``.internal``/
-``.home.arpa`` name. A public host is a
-third-party cloud API, which the suite doesn't lease.
+A call is leased only when all of these hold (otherwise it runs as before, unleased):
 
-The check never fails or blocks a caption: no broker configured means nothing to compare against, and an
-unreachable broker is one warning.
+* the coordinator is the broker (``ARGUS_GPU_BROKER_URL``). The host-local ``flock`` lease can't speak for another
+  machine's GPU, so it never gates a remote call, and an unreachable broker means the call runs unleased;
+* the URL is self-hosted: its host is not globally routable (loopback, private, link-local, CGNAT such as
+  Tailscale) or is a ``localhost``/``.local``/``.lan``/``.internal``/``.home.arpa`` name. A public host is a
+  third-party cloud API, which the suite doesn't lease;
+* iris serves it: one of iris's live ``ollama`` services (``GET /services``) has the URL's host and port. A
+  self-hosted URL iris doesn't serve would be refused or sent elsewhere, so it stays unleased, and
+  :func:`check_remote_models` warns about it (``remote_model_not_iris_managed``) at startup.
+
+Leases never nest: the engine takes them only outside its own in-process caption lease, and a hybrid whose prose
+stage is remote leases its tag stage alone (``ArgusLens._infer``).
 """
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import socket
-from collections.abc import Iterable, Mapping
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -33,16 +45,22 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _TIMEOUT_S = 3.0
 
 
+@lru_cache(maxsize=256)
+def _resolve(host: str) -> frozenset[str]:
+    """The addresses a name resolves to, cached: a lease asks per call, and DNS answers rarely change."""
+    try:
+        return frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
+    except (OSError, UnicodeError):
+        return frozenset()
+
+
 def _addresses(host: str) -> set[str]:
     """The IP addresses *host* is or resolves to (empty when it doesn't resolve)."""
     try:
         return {str(ipaddress.ip_address(host))}
     except ValueError:
         pass
-    try:
-        return {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
-    except (OSError, UnicodeError):
-        return set()
+    return set(_resolve(host))
 
 
 def is_self_hosted(url: str) -> bool:
@@ -163,3 +181,143 @@ def check_remote_models(engine: Any) -> dict[str, str]:
     except Exception as exc:  # noqa: BLE001 - a startup check: report, never fail
         logger.warning("remote_model_check_failed", reason=str(exc))
         return {}
+
+
+# --- leasing (#200) ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RemoteFootprint:
+    """What one remote call asks iris for: the whole footprint, and the weights the Ollama keeps loaded after."""
+
+    kind: str
+    vram_mb: int
+    model_mb: int
+
+
+# The figures gpu-tenant.yaml declares for the usual models (tests/test_gpu_tenant.py keeps the two in step); iris
+# uses its learned p95 per kind when that is larger. prose and verify: an 8B vision model (qwen3-vl:8b-instruct)
+# and its image tokens; refine: an 8B text model (qwen3:8b) and its KV cache.
+REMOTE_FOOTPRINTS: dict[str, RemoteFootprint] = {
+    "prose": RemoteFootprint("prose", vram_mb=8000, model_mb=6500),
+    "refine": RemoteFootprint("refine", vram_mb=6000, model_mb=5200),
+    "verify": RemoteFootprint("verify", vram_mb=8000, model_mb=6500),
+}
+
+RemoteLease = Callable[[str, str, str], contextlib.AbstractContextManager[str | None]]
+
+#: Set by the engine around the parts of a caption that hold no in-process lease; None (the default) never leases.
+remote_lease: ContextVar[RemoteLease | None] = ContextVar("lens_remote_lease", default=None)
+
+
+def ollama_target(model: str) -> str:
+    """The lease target for an Ollama model: ``'qwen3:8b' -> 'ollama:qwen3:8b'``."""
+    return f"ollama:{model.strip()}"
+
+
+def granted_url(grant: str | None, configured: str) -> str | None:
+    """The URL to call under a grant: the granted server with the configured path, or None for the configured URL.
+
+    iris names an Ollama by its root (``http://node:11434``); lens's clients address the OpenAI-compatible ``/v1``
+    under it. A grant that carries a path of its own is used as given.
+    """
+    if not grant:
+        return None
+    parts = urlsplit(grant.strip())
+    if parts.path not in ("", "/"):
+        return grant.strip().rstrip("/")
+    return f"{parts.scheme}://{parts.netloc}{urlsplit(configured).path}".rstrip("/")
+
+
+@contextlib.contextmanager
+def remote_call(role: str, model: str, base_url: str) -> Iterator[str | None]:
+    """Hold a lease for one *role* call to *model* at *base_url* when the engine set one; yield the URL to call.
+
+    Yields None (call the configured URL) when no lease applies: outside an engine's caption, or for a URL the
+    lease rules skip.
+    """
+    lease = remote_lease.get()
+    if lease is None:
+        yield None
+        return
+    with lease(role, model, base_url) as url:
+        yield url
+
+
+class IrisServices:
+    """iris's live ``ollama`` services, read from ``GET /services`` and kept for *ttl_s*."""
+
+    def __init__(self, broker_url: str, token: str | None, *, ttl_s: float = 300.0) -> None:
+        self.broker_url = broker_url
+        self.token = token
+        self.ttl_s = ttl_s
+        self._lock = threading.Lock()
+        self._services: list[dict[str, Any]] = []
+        self._read_at: float | None = None
+
+    def _current(self) -> list[dict[str, Any]]:
+        """The cached services, read again once stale; a failed read keeps none (so nothing is leased) for a while."""
+        with self._lock:
+            if self._read_at is None or time.monotonic() - self._read_at >= self.ttl_s:
+                try:
+                    self._services = _iris_services(self.broker_url, self.token)
+                except Exception as exc:  # noqa: BLE001 - a remote call then runs unleased; never fail a caption
+                    logger.warning("remote_lease_services_unreadable", reason=str(exc))
+                    self._services = []
+                self._read_at = time.monotonic()
+            return self._services
+
+    def serves(self, url: str) -> bool:
+        """Whether *url* is self-hosted and one of iris's live ollama services has its host and port."""
+        return is_self_hosted(url) and not unmanaged({"url": url}, self._current())
+
+
+def remote_coordinator(coordinator: Any) -> Any:
+    """The coordinator remote leases go through, or None when they shouldn't be taken.
+
+    Only a broker leases remote work. A cortex ``BrokerCoordinator`` is mirrored with no fallback, so that while iris
+    is unreachable a remote call runs unleased instead of queueing on the host-local ``flock`` and waiting for free
+    VRAM on a GPU the model doesn't use. Anything else named ``broker`` (a test double) is used as it is.
+    """
+    if getattr(coordinator, "name", None) != "broker":
+        return None
+    try:
+        from argus_cortex.gpu import NullCoordinator
+        from argus_cortex.gpu_broker import BrokerCoordinator
+    except ImportError:  # pragma: no cover - cortex[remote] is a base dependency
+        return coordinator
+    if not isinstance(coordinator, BrokerCoordinator):
+        return coordinator
+    from argus_cortex import settings
+
+    return BrokerCoordinator(
+        coordinator.url,
+        tenant=coordinator.tenant,
+        token=settings.get("ARGUS_GPU_BROKER_TOKEN"),
+        manifest=coordinator.manifest,
+        fallback=NullCoordinator(),
+        container_id=coordinator.container_id,
+        detect_container=False,
+    )
+
+
+def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority: str) -> RemoteLease:
+    """A :data:`RemoteLease` that leases through *coordinator* at *priority* for each URL *serves* accepts."""
+
+    @contextlib.contextmanager
+    def lease(role: str, model: str, base_url: str) -> Iterator[str | None]:
+        if not serves(base_url):
+            yield None
+            return
+        footprint = REMOTE_FOOTPRINTS[role]
+        with coordinator.lease(
+            caller=f"lens-{role}",
+            min_vram_mb=footprint.vram_mb,
+            model_mb=footprint.model_mb,
+            kind=footprint.kind,
+            target=ollama_target(model),
+            priority=priority,
+        ) as grant:
+            yield granted_url(getattr(grant, "base_url", None), base_url)
+
+    return lease

@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.17.0] - 2026-12-02
 
 ### Added
+- **Remote models lease from argus-iris (#200, ADR 0017).** With the broker configured, each call the `openai-compat`
+  prose backend, the refiner and the `openai_compat` verifier make to an Ollama iris serves leases `ollama:<model>`
+  (new kinds `prose`, `refine`, `verify` in `gpu-tenant.yaml`) at the caption's priority, and goes to the Ollama
+  the grant names. Cloud URLs, an Ollama iris doesn't serve, no broker, or an unreachable one: unleased, as before.
+  A hybrid whose prose stage is remote now leases its tag stage alone and the prose call separately, so the GPU is
+  free between the two stages.
 - **A warning when a self-hosted remote model runs outside argus-iris (#200, interim).** With
   `ARGUS_GPU_BROKER_URL` set, `serve` (at startup, off the event loop) and `caption` compare the `openai-compat`
   prose, refine and verifier URLs with iris's `ollama` services (`GET /services`), and log

@@ -39,6 +39,35 @@ kinds:
     preemptible: true
     description: A batch, stream, folder, manifest or Immich captioning job.
 
+  # Remote models lens calls on an Ollama iris serves (#200, ADR 0017). Each call
+  # leases ollama:<configured model>; the targets below name the usual models.
+  # The lease carries the caption's priority (interactive for one image, batch
+  # for caption-batch), so the class here is only the default. Figures match
+  # remote_gpu.REMOTE_FOOTPRINTS.
+  - kind: prose
+    target: "ollama:qwen3-vl:8b-instruct"
+    vram_mb: 8000
+    model_mb: 6500 # the model, which stays loaded in Ollama
+    priority: interactive
+    preemptible: false
+    description: The prose stage of a caption, from an OpenAI-compatible vision model on Ollama.
+
+  - kind: refine
+    target: "ollama:qwen3:8b"
+    vram_mb: 6000
+    model_mb: 5200
+    priority: interactive
+    preemptible: false
+    description: Rewriting a caption's variants with the LLM refiner on Ollama.
+
+  - kind: verify
+    target: "ollama:qwen3-vl:8b-instruct"
+    vram_mb: 8000
+    model_mb: 6500
+    priority: interactive
+    preemptible: false
+    description: A reconcile question (colour, pose, count, text) to a vision model on Ollama.
+
 residents:
   # The captioning model(s) the server keeps loaded between requests. Lens has
   # no evict (GPU to CPU) or wake route: an unload frees VRAM and host RAM, and
