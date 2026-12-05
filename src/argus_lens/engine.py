@@ -384,6 +384,8 @@ class ArgusLens:
         self._oom_retry_max_wait_s = oom_retry_max_wait_s
         self._oom_retry_interval_s = oom_retry_interval_s
         self._loaded = False
+        # What model_state reports once loaded, "cpu" or "gpu": fixed at load (_resolved_state).
+        self._loaded_state = "gpu"
         self._load_lock = threading.Lock()
         # Held from a cold engine's footprint-sized lease until its first inference returns, so
         # concurrent cold requests don't each wait for room the first one's weights now fill.
@@ -451,12 +453,24 @@ class ArgusLens:
         ``device="cpu"``, or ``"auto"`` on a host without CUDA) or ``gpu`` (loaded on any other device)."""
         if not self._loaded:
             return "unloaded"
+        return self._loaded_state
+
+    def _resolved_state(self) -> str:
+        """``"cpu"`` or ``"gpu"`` for the device the model was just loaded on; called at load, never from /health.
+
+        ``"auto"`` gets the resolution ``LocalBackend.resolve_device`` applies at load (CPU without CUDA). Resolving
+        it imports torch, so it runs here, in the loading thread, not on the event loop that serves ``/health``; a
+        torch whose import fails (a broken CUDA library raises ``OSError``) reads as CPU rather than raising.
+        """
         device = self._device
         if device == "auto":
-            # The same resolution LocalBackend.resolve_device applies at load: "auto" is CPU without CUDA.
-            from argus_lens.retry import resolve_device
+            from argus_lens import retry  # noqa: PLC0415
 
-            device = resolve_device()
+            try:
+                device = retry.resolve_device()
+            except Exception as exc:  # noqa: BLE001 - /health must answer whatever torch does
+                logger.warning("device_resolve_failed", error=str(exc))
+                device = "cpu"
         return "cpu" if device == "cpu" else "gpu"
 
     @property
@@ -603,6 +617,7 @@ class ArgusLens:
             if not self._loaded:
                 self._warn_if_low_vram()
                 self._backend.load(self._device)
+                self._loaded_state = self._resolved_state()
                 self._loaded = True
 
     def _ensure_prefetched(self) -> None:
@@ -703,9 +718,12 @@ class ArgusLens:
         """Load (if needed) and run inference; retries on CUDA OOM (#9).
 
         *stage* runs one stage of a hybrid alone (``"tags"`` or ``"prose"``, the other side ``""``); ``"all"`` runs
-        the whole backend.
+        the whole backend. The ``"prose"`` stage follows a ``"tags"`` stage of the same inference, which loaded the
+        model and keeps it loaded (it counts as active), so it doesn't load again: a ``close()`` whose drain timed out
+        between the stages must not fail a caption whose tag stage already ran.
         """
-        self._ensure_loaded()
+        if stage != "prose":
+            self._ensure_loaded()
 
         def _call() -> tuple[str, str]:
             """Invoke the backend once, normalising its output into ``(tags, prose)``."""

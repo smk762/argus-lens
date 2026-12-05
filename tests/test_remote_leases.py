@@ -202,6 +202,11 @@ def test_remote_leases_mirror_the_broker_without_its_flock_fallback() -> None:
     assert isinstance(mirrored, BrokerCoordinator) and mirrored is not broker
     assert mirrored.url == broker.url and mirrored.tenant == "argus-lens"
     assert isinstance(mirrored.fallback, NullCoordinator)
+    # The mirror re-posts the manifest to /tenants, so it carries lens's admin token too, or iris could lose it.
+    with_token = BrokerCoordinator(
+        "http://iris:8700", tenant="argus-lens", admin_token="s3cret", detect_container=False
+    )
+    assert remote_gpu.remote_coordinator(with_token)._admin_token == "s3cret"
     lock = types.SimpleNamespace(name="lease")
     assert remote_gpu.remote_coordinator(lock) is None
     assert remote_gpu.remote_coordinator(None) is None

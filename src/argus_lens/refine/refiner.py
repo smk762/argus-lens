@@ -286,9 +286,10 @@ def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     tag_words = {w for t in tag_pairs for w in t.split()}
     sentences = [_WORD.findall(s) for s in re.split(r"[.;:!?]", prose.lower())]
     pairs: list[tuple[str, str]] = []
-    # Pair per clause, commas included, so "His beard is white. The man ..." and "his beard is white, the man"
-    # never yield "white the"; a hue before a function word ("white with age") is bare too.
-    for chunk in re.split(r"[.;:!?,]", text.lower().replace("_", " ")):
+    # Pair per sentence/clause, so "His beard is white. The man ..." never yields "white the". A comma is no break:
+    # "a black, curly beard" still pairs "black" with what follows rather than passing as a bare hue. A hue before a
+    # function word ("white with age", "is white, the man") is bare.
+    for chunk in re.split(r"[.;:!?]", text.lower().replace("_", " ")):
         words = _WORD.findall(chunk)
         for w, nxt in zip(words, words[1:], strict=False):
             if w in tag_reconcile.HUE_WORDS and nxt not in tag_reconcile.HUE_WORDS and nxt not in _MEDIUM_WORDS:
