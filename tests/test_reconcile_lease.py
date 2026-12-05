@@ -161,6 +161,23 @@ def test_a_device_that_can_place_weights_on_a_gpu_leases(device: str, leases: bo
     assert on_gpu(device) is leases
 
 
+class _ContendedLock:
+    """A lock that sets ``contended`` when a caller has to wait for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def __enter__(self) -> _ContendedLock:
+        if not self._lock.acquire(blocking=False):
+            self.contended.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+
+
 def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None:
     """Calls that arrive while the model is cold queue behind the loader and then ask for no room.
 
@@ -170,7 +187,7 @@ def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None
     loaded = threading.Event()
     in_lease = threading.Event()
     release = threading.Event()
-    cold_start_lock = threading.Lock()
+    cold_start_lock = _ContendedLock()
 
     def call(first: bool) -> None:
         token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
@@ -194,9 +211,12 @@ def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None
     assert in_lease.wait(5)
     follower = threading.Thread(target=call, args=(False,))
     follower.start()
+    # Only let the load finish once the follower is queued on the lock, or it may just find the model loaded.
+    assert cold_start_lock.contended.wait(5), "the follower never waited for the cold-start lock"
     release.set()
     loader.join(5)
     follower.join(5)
+    assert not loader.is_alive() and not follower.is_alive()
     assert [lease["min_vram_mb"] for lease in coordinator.leases] == [16000, 0]
 
 
