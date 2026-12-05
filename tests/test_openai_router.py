@@ -24,7 +24,15 @@ def _body(url: str) -> dict:
     }
 
 
-@pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data/", "https://intranet.local/x.jpg"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "https://intranet.local/x.jpg",
+        "HTTP://169.254.169.254/latest/meta-data/",
+        "  HTTPS://intranet.local/x.jpg",
+    ],
+)
 def test_remote_image_url_is_refused_without_fetching(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     """An http(s) image_url is a 400 and no outbound request is made (SSRF)."""
     attempts = block_outbound(monkeypatch)
@@ -61,6 +69,29 @@ def test_outbound_guard_catches_sync_and_async_fetches(monkeypatch: pytest.Monke
     app.include_router(compat.create_openai_router(), prefix="/v1")
     assert TestClient(app).get("/v1/models").status_code == 200
     assert len(attempts) == 3
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "data:text/html;base64,PGh0bWw+",
+        "data:application/octet-stream;base64,AAAA",
+        "data:image/png,rawbytes",
+        "ftp://intranet.local/x.jpg",
+        "file:///etc/passwd",
+    ],
+)
+def test_anything_but_an_inline_base64_image_is_400(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """A non-image data: URI, a data: URI without base64, or another scheme is refused, never decoded."""
+    attempts = block_outbound(monkeypatch)
+    app = FastAPI()
+    app.include_router(compat.create_openai_router(), prefix="/v1")
+    resp = TestClient(app).post("/v1/chat/completions", json=_body(url))
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["detail"]["error"]
+    assert error["code"] == "invalid_image"
+    assert "data:image/*;base64" in error["message"]  # refused up front, not after a failed decode
+    assert attempts == []
 
 
 def test_data_uri_still_reaches_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,7 +246,7 @@ def test_image_decode_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -
     import asyncio
 
     _recording_engine(monkeypatch)
-    on_loop: list[str] = []
+    calls: list[tuple[str, bool]] = []
     real_open, real_b64 = compat.Image.open, compat.base64.b64decode
 
     def _on_loop() -> bool:
@@ -227,22 +258,22 @@ def test_image_decode_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -
         return True
 
     def _open(*a, **k):
-        """Record whether Image.open ran on the loop."""
-        if _on_loop():
-            on_loop.append("Image.open")
+        """Record each Image.open and whether it ran on the loop."""
+        calls.append(("Image.open", _on_loop()))
         return real_open(*a, **k)
 
     def _b64(*a, **k):
-        """Record whether b64decode ran on the loop."""
-        if _on_loop():
-            on_loop.append("b64decode")
+        """Record each b64decode and whether it ran on the loop."""
+        calls.append(("b64decode", _on_loop()))
         return real_b64(*a, **k)
 
     monkeypatch.setattr(compat.Image, "open", _open)
     monkeypatch.setattr(compat.base64, "b64decode", _b64)
     resp = _client().post("/v1/chat/completions", json=_body(_png_data_uri()))
     assert resp.status_code == 200, resp.text
-    assert on_loop == []
+    # Both decodes were seen (else the patches missed the router's decode path and prove nothing), none on the loop.
+    assert {name for name, _ in calls} == {"Image.open", "b64decode"}, calls
+    assert [name for name, on_loop in calls if on_loop] == []
 
 
 def test_backend_error_detail_is_not_echoed(monkeypatch: pytest.MonkeyPatch) -> None:

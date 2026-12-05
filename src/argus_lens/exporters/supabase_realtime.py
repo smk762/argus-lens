@@ -36,6 +36,7 @@ from argus_lens.exporters.supabase import DEFAULT_CHUNK, _delay
 
 try:
     import httpx
+    from postgrest.exceptions import APIError
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise ImportError("The Supabase change subscriber requires: pip install argus-lens[supabase]") from exc
 
@@ -48,6 +49,18 @@ DEFAULT_POLL_INTERVAL = 30.0
 
 _CATCH_UP = object()
 _SKIP = object()
+
+# PostgREST answers that mean "try again later", not "this request is wrong": an HTTP status a gateway or
+# rate limiter sends (postgrest puts it in ``code`` when the body isn't PostgREST JSON), and PostgREST's own
+# "can't reach the database" codes. Any other APIError (auth, schema, a bad query) stays fatal.
+_TRANSIENT_API_CODES = frozenset({"429", "500", "502", "503", "504", "PGRST000", "PGRST001", "PGRST002"})
+
+
+def _transient(error: BaseException) -> bool:
+    """Whether a failed read is worth replaying: a transport failure, or a transient PostgREST answer."""
+    if isinstance(error, httpx.TransportError):
+        return True
+    return isinstance(error, APIError) and str(error.code) in _TRANSIENT_API_CODES
 
 
 @dataclass(frozen=True)
@@ -85,8 +98,11 @@ class CaptionChangeSubscriber:
         channel: str = DEFAULT_CHANNEL,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        if poll_interval <= 0 or page < 1 or attempts < 1:
-            raise ValueError("poll_interval must be > 0, and page and attempts >= 1")
+        if poll_interval <= 0:
+            raise ValueError(f"poll_interval must be > 0, not {poll_interval}")
+        for name, value in (("page", page), ("attempts", attempts)):
+            if value < 1:
+                raise ValueError(f"{name} must be >= 1, not {value}")
         self._client = client
         self._cursor = after
         self._poll_interval = poll_interval
@@ -102,12 +118,12 @@ class CaptionChangeSubscriber:
         return self._cursor
 
     async def _send(self, query: Any) -> list[dict[str, Any]]:
-        """Run a read, replaying it after a transport failure; return its rows."""
+        """Run a read, replaying it after a transport failure or a transient (5xx, 429) answer; return its rows."""
         for attempt in range(self._attempts):
             try:
                 return (await query().execute()).data
-            except httpx.TransportError:
-                if attempt == self._attempts - 1:
+            except (httpx.TransportError, APIError) as error:
+                if not _transient(error) or attempt == self._attempts - 1:
                     raise
                 await self._sleep(_delay(attempt, self._base_delay))
         raise AssertionError("unreachable")  # pragma: no cover
@@ -166,9 +182,9 @@ class CaptionChangeSubscriber:
         channel = self._client.channel(self._channel_name)
         channel.on_postgres_changes("INSERT", schema=SCHEMA, table=CHANGE_TABLE, callback=on_event)
         channel.on_system(on_system)
-        await channel.subscribe(on_state)
         failures = 0
         try:
+            await channel.subscribe(on_state)  # inside the try: a failed subscribe still removes the channel
             while True:
                 # After a failed read, try again soon rather than waiting out the whole poll interval.
                 retry = _delay(failures - 1, self._base_delay) if failures else self._poll_interval
@@ -187,9 +203,12 @@ class CaptionChangeSubscriber:
                     async for change in self._after_cursor():
                         yield change
                     failures = 0
-                except httpx.TransportError as error:
-                    # The API is unreachable (often the same outage that dropped the socket). The cursor has
-                    # not moved past anything unread, so the next wake-up or poll reads from the same place.
+                except (httpx.TransportError, APIError) as error:
+                    # The API is unreachable or answering 5xx/429 (often the same outage that dropped the socket).
+                    # The cursor has not moved past anything unread, so the next wake-up or poll reads from the
+                    # same place. Any other API error (auth, schema) is not going to clear, so it ends the stream.
+                    if not _transient(error):
+                        raise
                     failures += 1
                     logger.warning("lens.realtime.catch_up_failed", error=str(error), failures=failures)
         finally:

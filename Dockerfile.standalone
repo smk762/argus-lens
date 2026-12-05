@@ -2,7 +2,8 @@
 # Used by the argus-vision-demo suite compose so `docker compose up` works in one step.
 # The GPU-native path (Dockerfile + Dockerfile.gpu-base + build-docker.sh) is unchanged.
 #
-#   EXTRAS   pip extras to install (default self-contained local backend).
+#   EXTRAS   pip extras to install. The default is the same set as Dockerfile (tests/test_compose.py checks
+#            it), so the published image can do what a compose build can, lineage recording included (#199).
 #            Use "server,openai,replicate" for a light cloud-only image.
 #   VERSION  build version (.git is excluded from the context, so hatch-vcs
 #            cannot infer it — we pretend via setuptools-scm).
@@ -41,7 +42,7 @@ PY
 
 WORKDIR /app
 
-ARG EXTRAS=server,local
+ARG EXTRAS=server,local,openai,replicate,lineage
 ARG VERSION=0.0.0
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
@@ -52,6 +53,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install \
         "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70" \
     && python -m pip install "certifi>=2026.10.19" ".[${EXTRAS}]"
+
+# Run unprivileged (uid/gid 1000, the usual first host user, so bind-mounted caches and the image
+# library stay writable without a chown). Caches live under HOME; mount them at /home/lens/.cache/*.
+RUN groupadd --gid 1000 lens && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/lens lens \
+    && mkdir -p /home/lens/.cache /data && chown -R lens:lens /home/lens /data
+ENV HOME=/home/lens
+USER lens
 
 EXPOSE 8100
 # Folder browsing/captioning is confined to this root — mount your images here.

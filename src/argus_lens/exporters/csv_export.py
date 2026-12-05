@@ -12,6 +12,8 @@ from argus_lens.types import CaptionResult
 # "-foo" as a formula too (it renders as #NAME? at best), so escaping it keeps
 # the text intact rather than corrupting it.
 _FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+# Whitespace and C0 control characters a reader may drop before a cell's first character.
+_LEADING_JUNK = " \n\v\f" + "".join(map(chr, range(0x20)))
 
 
 def _neutralise(value: object) -> object:
@@ -22,7 +24,11 @@ def _neutralise(value: object) -> object:
     show the cell as text; it is visible to plain CSV readers, which is the
     usual trade-off for this mitigation.
     """
-    if isinstance(value, str) and value.startswith(_FORMULA_TRIGGERS):
+    # Leading spaces and control characters are skipped first: a spreadsheet may trim them on import and
+    # then read " =HYPERLINK(...)" as a formula. The cell itself keeps them.
+    if isinstance(value, str) and (
+        value.startswith(_FORMULA_TRIGGERS) or value.lstrip(_LEADING_JUNK).startswith(_FORMULA_TRIGGERS)
+    ):
         return "'" + value
     return value
 

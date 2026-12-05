@@ -48,14 +48,24 @@ class VisionChat(RemoteBackend):
         """Address *base_url* (the ``/v1`` root); nothing connects until the first question."""
         super().__init__(base_url, api_key=api_key, timeout=timeout, provider=RemoteProvider.OPENAI_COMPAT)
 
-    def ask(self, model_id: str, image_url: str, prompt: str, *, max_tokens: int = 10, attempts: int = 3) -> str:
+    def ask(
+        self,
+        model_id: str,
+        image_url: str,
+        prompt: str,
+        *,
+        max_tokens: int = 10,
+        attempts: int = 3,
+        base_url: str | None = None,
+    ) -> str:
         """POST one image + prompt to ``/chat/completions``; return the answer text.
 
         *image_url* is a ``data:`` URL from :func:`encode_data_url`, so a caller asking
         several questions about one image encodes it once. Greedy (``temperature=0``).
         A server that returns no, empty or null content yields ``""``. *attempts* caps
         how often a request that never reached the server is sent: each try can wait
-        the full connect timeout, so a caller that is captioning live passes 1 (#184).
+        the full connect timeout, so a caller that is captioning live passes 1 (#184). *base_url* sends it
+        to another server (a GPU lease's grant); None uses the configured one.
         """
         payload = {
             "model": model_id,
@@ -71,7 +81,8 @@ class VisionChat(RemoteBackend):
                 }
             ],
         }
-        choices = self.post_json("/chat/completions", payload, attempts=attempts).get("choices") or [{}]
+        choices = self.post_json("/chat/completions", payload, attempts=attempts, base_url=base_url).get("choices")
+        choices = choices or [{}]
         return (choices[0].get("message") or {}).get("content") or ""
 
 
@@ -101,7 +112,13 @@ class OpenAICompatVQAVerifier:
         otherwise cost three connect timeouts per dispute. A failed ask is a counted
         reconcile error and the prose stands, so a retry buys little.
         """
-        return self._chat.ask(self.model_id, encode_data_url(image), question, max_tokens=max_tokens, attempts=1)
+        from argus_lens.remote_gpu import remote_call  # noqa: PLC0415
+
+        # Under an engine's caption, an Ollama iris serves is leased (ollama:<model>) for the question (#200).
+        with remote_call("verify", self.model_id, self.base_url) as url:
+            return self._chat.ask(
+                self.model_id, encode_data_url(image), question, max_tokens=max_tokens, attempts=1, base_url=url
+            )
 
     def verify(self, image: Image.Image, dispute: AttributeDispute) -> Verdict:
         """Ask the model and map its answer onto the palette/pose vocabulary."""

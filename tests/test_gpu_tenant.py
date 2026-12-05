@@ -64,6 +64,19 @@ def test_manifest_validates_and_declares_every_lease_kind() -> None:
     assert resident.unload_path == "/admin/unload" and resident.admin_auth
 
 
+def test_manifest_declares_each_remote_model_kind_with_its_footprint() -> None:
+    """Every kind a remote-model call leases (#200) is declared on an ollama target, with remote_gpu's figures."""
+    from argus_lens.remote_gpu import REMOTE_FOOTPRINTS
+
+    manifest = load_tenant_manifest(MANIFEST)
+    assert set(REMOTE_FOOTPRINTS) == {"prose", "refine", "verify"}
+    for role, footprint in REMOTE_FOOTPRINTS.items():
+        declared = manifest.kind_for(footprint.kind)
+        assert declared is not None, role
+        assert declared.target.startswith("ollama:"), role
+        assert (declared.vram_mb, declared.model_mb) == (footprint.vram_mb, footprint.model_mb), role
+
+
 def test_sibling_priority_matches_each_lease_kind() -> None:
     """The X-Argus-Priority lens sends a sibling mid-caption is the manifest's priority for that work's kind."""
     from argus_lens.priority import PRIORITY_BY_LEASE_KIND, priority_for_lease_kind

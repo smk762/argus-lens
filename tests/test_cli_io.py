@@ -1,5 +1,6 @@
 """CLI tests: single-image --output path and the serve bind address."""
 
+import re
 import sys
 import types
 
@@ -38,6 +39,23 @@ def test_caption_output_writes_the_named_file(tmp_path, monkeypatch):
     assert f"Exported to {out}" in res.output
 
 
+def test_caption_output_with_a_directory_is_refused_not_ignored(tmp_path, monkeypatch):
+    """-o on a directory was dropped while the command reported success: it is a usage error before any model."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    (tmp_path / "img.png").write_bytes(b"")
+    out = tmp_path / "results.jsonl"
+    res = CliRunner().invoke(app, ["caption", str(tmp_path), "-f", "jsonl", "-o", str(out), "--no-refine"])
+    assert res.exit_code == 2  # click's usage error
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())  # CI renders rich colour
+    assert "single image" in plain
+    assert not out.exists()
+
+
 def _capture_serve(monkeypatch, args):
     """Run `serve` with uvicorn/create_app stubbed; return the uvicorn.run kwargs."""
     seen = {}
@@ -59,6 +77,30 @@ def test_serve_binds_loopback_by_default(monkeypatch):
 def test_serve_host_override(monkeypatch):
     """--host 0.0.0.0 still exposes the server (as the Docker images do)."""
     assert _capture_serve(monkeypatch, ["--host", "0.0.0.0"])["host"] == "0.0.0.0"
+
+
+@pytest.mark.parametrize(
+    ("host", "open_without_token"),
+    [
+        ("127.0.0.1", True),
+        ("::1", True),
+        ("localhost", True),
+        ("0.0.0.0", False),
+        ("192.168.1.5", False),
+        ("::", False),
+    ],
+)
+def test_serve_opens_admin_unload_without_a_token_only_on_loopback(monkeypatch, host, open_without_token):
+    """Without ARGUS_ADMIN_TOKEN, /admin/unload is left open only to a server bound to loopback (ADR 0016)."""
+    seen = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
+    pytest.importorskip("fastapi")
+    import argus_lens.server
+
+    monkeypatch.setattr(argus_lens.server, "create_app", lambda **kw: seen.update(kw) or object())
+    res = CliRunner().invoke(app, ["serve", "--host", host])
+    assert res.exit_code == 0, res.output
+    assert seen["admin_open_without_token"] is open_without_token
 
 
 @pytest.mark.parametrize("kind", ["missing", "directory", "not_utf8"])

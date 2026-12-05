@@ -136,6 +136,12 @@ def test_judge_a_tag_dispute(stance: str, tags: str, prose: str, expected: str |
     assert judge(stance, AttributeDispute("pose", "posture", (tags,), (prose,))) == expected
 
 
+def test_keeping_the_prose_prefers_a_claimed_word_the_stance_allows() -> None:
+    """Standing rules out the tag (sitting) and one prose word (crouching): the prose word kept is "lying"."""
+    dispute = AttributeDispute("pose", "posture", ("sitting",), ("crouching", "lying"))
+    assert judge("standing", dispute) == "lying"
+
+
 # --- reading puppet's answer -----------------------------------------------------------------------------------
 
 

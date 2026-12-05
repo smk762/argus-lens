@@ -18,6 +18,7 @@ settings never re-runs the GPU stage.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -25,10 +26,11 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 DEFAULT_LAYOUT = "{name}/pics/{shoot_id}/{file}"
@@ -63,6 +65,9 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             except (UnicodeDecodeError, json.JSONDecodeError):  # a torn append can split a multi-byte char
                 print(f"warning: skipping unreadable line in {path.name}", file=sys.stderr)
                 continue
+            if not isinstance(row, dict):  # valid JSON but not a row ("null", "3", a list): skip it the same way
+                print(f"warning: skipping non-object line in {path.name}", file=sys.stderr)
+                continue
             yield row
 
 
@@ -96,29 +101,53 @@ def trim_torn_tail(path: Path) -> None:
     print(f"warning: dropped a torn last line from {path.name}", file=sys.stderr)
 
 
+def _durable(fh: Any) -> None:
+    """Flush *fh* to disk before it is renamed over the real file.
+
+    Without it a crash after the rename can keep the new directory entry but not the data (ext4 delayed
+    allocation), replacing the last good file with an empty one: the loss the atomic write is meant to prevent.
+    """
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
+@contextlib.contextmanager
+def _atomic_open(path: Path, **open_kwargs: Any) -> Iterator[TextIO]:
+    """Open a temp file beside *path* for writing; on success it replaces *path*, on error it is removed.
+
+    The temp name is unique per writer (a fixed ``<name>.tmp`` let two concurrent writers of one file truncate
+    and interleave each other's rows), and it sits in the same directory, so the replace is atomic.
+    """
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8", **open_kwargs) as fh:
+            yield fh
+            _durable(fh)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
     """Atomically write *rows* to *path*; return the row count."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
     count = 0
-    with tmp.open("w", encoding="utf-8") as fh:
+    with _atomic_open(path) as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             count += 1
-    tmp.replace(path)
     return count
 
 
 def write_csv(path: Path, header: list[str], rows: Iterable[Iterable[Any]]) -> int:
     """Atomically write a CSV; return the row count."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
     count = 0
-    with tmp.open("w", newline="", encoding="utf-8") as fh:
+    with _atomic_open(path, newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(header)
         for row in rows:
             writer.writerow(row)
             count += 1
-    tmp.replace(path)
     return count
 
 
@@ -243,24 +272,42 @@ _NO_PEOPLE = re.compile(
 )
 
 
+# A run of digits with any inner "," or "." ("1,000", "1.5"), so a separator never splits one number in two.
+_NUMBER = r"\d(?:[\d,.]*\d)?"
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
+# "2-3 people", "2 to 3", "two or three": a range, not a count. The second number may be digits or a word.
+_RANGE_AFTER = re.compile(
+    r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+)
+
+
 def _parse_count(text: str) -> int | None:
     """First count in a headcount answer ("2", "Two people." -> 2; "No one is visible." -> 0).
 
     Digits and number words are read in order, so a later number never overrides the
-    headcount ("One person, around 30 years old" -> 1).
+    headcount ("One person, around 30 years old" -> 1). A thousands-separated number is
+    read whole ("1,000 people" -> 1000). An answer that leads with a decimal ("1.5") or
+    a range ("2-3 people", "two or three") has no single count, so it is None, never a truncated value.
     """
     words = {"zero": 0, "none": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
     text = text.lower()
     # A negation counts as 0 where it appears, and its own words are skipped, or
     # "No one is visible" would match the word "one".
     negation = _NO_PEOPLE.search(text)
-    for token in re.finditer(r"\d+|[a-z]+", text):
+    for token in re.finditer(rf"{_NUMBER}|[a-z]+", text):
         if negation and token.start() >= negation.start():
             return 0
-        if token.group().isdigit():
-            return int(token.group())
-        if token.group() in words:
-            return words[token.group()]
+        value = token.group()
+        if value[0].isdigit():
+            if _RANGE_AFTER.match(text, token.end()):
+                return None
+            if value.isdigit():
+                return int(value)
+            if _THOUSANDS.fullmatch(value):
+                return int(value.replace(",", ""))
+            return None
+        if value in words:
+            return None if _RANGE_AFTER.match(text, token.end()) else words[value]
     return 0 if negation else None
 
 
@@ -654,6 +701,18 @@ def cmd_query(args: argparse.Namespace) -> None:
 # --------------------------------------------------------------------------- export
 
 
+def _stale_copy(copy: Path, src: Path) -> bool:
+    """Whether *copy*, a regular file an earlier ``--copy`` export made, no longer matches *src*.
+
+    ``shutil.copy2`` keeps the source's mtime, so a size or mtime that differs means the source changed since,
+    or the earlier copy was cut short.
+    """
+    if copy.is_symlink() or not copy.is_file():
+        return False
+    have, want = copy.stat(), src.stat()
+    return (have.st_size, have.st_mtime_ns) != (want.st_size, want.st_mtime_ns)
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
@@ -665,12 +724,16 @@ def cmd_export(args: argparse.Namespace) -> None:
     rows = list(read_jsonl(run / f"captions.{args.target}.jsonl"))
     if args.name:
         rows = [r for r in rows if r["name"] in args.name]
+    # Before --ids and --single_person narrow the rows: a person they leave no image of is still in scope, so an
+    # earlier export's files for them are pruned rather than left for kohya to train on.
+    names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
     if args.ids:
         wanted = {line.split("\t", 1)[0].strip() for line in Path(args.ids).read_text().splitlines() if line.strip()}
         rows = [r for r in rows if r["image_id"] in wanted]
     if args.single_person:
         rows = [r for r in rows if not r["subjects"].get("multiple")]
     written = 0
+    kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
         caption = row["variants"].get(args.variant)
         if caption is None:
@@ -680,8 +743,12 @@ def cmd_export(args: argparse.Namespace) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
         image_out = out_dir / f"{stem}{src.suffix.lower()}"
-        # exists() follows links: drop a dangling or stale link from an earlier export so it is recreated.
-        if image_out.is_symlink() and (args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src):
+        # exists() follows links: drop a dangling or stale link, or a stale copy, from an earlier export so it is
+        # made again.
+        stale_link = image_out.is_symlink() and (
+            args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src
+        )
+        if stale_link or (args.copy and _stale_copy(image_out, src)):
             image_out.unlink()
         if not image_out.exists():
             if args.copy:
@@ -689,8 +756,35 @@ def cmd_export(args: argparse.Namespace) -> None:
             else:
                 os.symlink(src, image_out)
         (out_dir / f"{stem}.txt").write_text(caption, encoding="utf-8")
+        kept[row["name"]].add(stem)
         written += 1
-    print(f"exported {written} images to {dest} ({args.target}/{args.variant})")
+    pruned = _prune_export(dest, names_in_scope, kept)
+    note = f", removed {pruned} files an earlier export left that this selection excludes" if pruned else ""
+    print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
+
+
+# The stem export gives a file: <shoot_id>_<file stem>_<first 8 hex of the image_id>.
+_EXPORT_STEM = re.compile(r"_[0-9a-f]{8}$")
+
+
+def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int:
+    """Remove export's own image/.txt pairs under ``dest/<name>`` that this run did not write; return how many.
+
+    Kohya trains on every file in the folder, so an image a narrower re-export (``--single-person``, a smaller
+    ``--ids``) leaves out must go, not linger from the earlier run. Only files named the way export names them are
+    touched; anything else in the folder is left alone.
+    """
+    removed = 0
+    for name in names:
+        out_dir = dest / name
+        if not out_dir.is_dir():
+            continue
+        for path in out_dir.iterdir():
+            is_ours = path.suffix.lower() in IMAGE_EXTS | {".txt"} and _EXPORT_STEM.search(path.stem)
+            if is_ours and path.stem not in kept.get(name, set()) and (path.is_file() or path.is_symlink()):
+                path.unlink()
+                removed += 1
+    return removed
 
 
 # --------------------------------------------------------------------------- cli

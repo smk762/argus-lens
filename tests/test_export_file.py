@@ -34,7 +34,10 @@ def test_export_results_to_file_rejects_unknown_format(tmp_path):
         export_results_to_file({}, tmp_path / "x", "xml")
 
 
-@pytest.mark.parametrize("payload", ['=HYPERLINK("http://evil/")', "+1+1", "-2+3", "@SUM(A1)", "\tx", "\rx"])
+@pytest.mark.parametrize(
+    "payload",
+    ['=HYPERLINK("http://evil/")', "+1+1", "-2+3", "@SUM(A1)", "\tx", "\rx", ' =HYPERLINK("http://evil/")', "\n=1+1"],
+)
 def test_csv_escapes_formula_triggers(tmp_path, payload):
     """Cells starting with a formula trigger are prefixed with a single quote, in every column."""
     out = tmp_path / "c.csv"

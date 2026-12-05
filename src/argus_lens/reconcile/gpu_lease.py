@@ -11,6 +11,9 @@ around each model call only.
 each caption, with the caption's lease kind, so the work keeps its priority class
 (``caption`` or ``caption-batch`` in ``gpu-tenant.yaml``). Outside a caption, or
 on a device that can't be a GPU (``cpu``, ``mps``), :func:`gpu_lease` holds nothing.
+
+A model's weights are downloaded before its first lease, never under it (#64, #191):
+:class:`Prefetch` runs a verifier's download once, outside :func:`model_lease`.
 """
 
 from __future__ import annotations
@@ -71,3 +74,27 @@ def model_lease(
                 cold_start.close()
         with gpu_lease(device, caller=caller, min_vram_mb=0 if is_loaded() else footprint_mb):
             yield
+
+
+class Prefetch:
+    """Run *fetch* (a weights download) once, before a model's first lease (#191).
+
+    A cold ``from_pretrained`` would otherwise download the weights inside :func:`model_lease`, holding
+    lens's GPU lease for the whole transfer (about 16 GB for Molmo-7B-D) and blocking every other tenant.
+    Thread-safe: concurrent first calls download once. A failed download is not remembered, so the next call
+    tries again.
+    """
+
+    def __init__(self, fetch: Callable[[], None]) -> None:
+        self._fetch = fetch
+        self._done = False
+        self._lock = threading.Lock()
+
+    def ensure(self) -> None:
+        """Download, unless it has already succeeded. Call it with no lease held."""
+        if self._done:
+            return
+        with self._lock:
+            if not self._done:
+                self._fetch()
+                self._done = True

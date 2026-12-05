@@ -5,8 +5,13 @@ to OCR first. A reader that fails (unreachable, a bad answer) hands the claim to
 ``source`` names the reader that decided, which ``ReconcileChange.source`` records. When every reader fails the
 error propagates, so the reconciler counts it: a text check is never skipped silently.
 
-With ``LENS_POSE_URL`` set, :class:`PoseRoutingVerifier` sends posture to argus-puppet first. Unlike a text reader,
-a failed pose read has no fallback: the error propagates and the posture word stays as written.
+With ``LENS_POSE_URL`` (else the suite-wide ``ARGUS_PUPPET_URL``) set, :class:`PoseRoutingVerifier` sends posture to
+argus-puppet first. Unlike a text reader, a failed pose read has no fallback: the error propagates and the posture word
+stays as written. A verifier opts into ``posture`` claims with ``reads_pose = True``; the reconciler asks no other
+verifier about them.
+
+Both sibling URLs resolve through :func:`argus_cortex.peers.peer_url` (``ocr_url_from_env``, ``pose_url_from_env``):
+don't read them from ``os.environ``.
 """
 
 from __future__ import annotations

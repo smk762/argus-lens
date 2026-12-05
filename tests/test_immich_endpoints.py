@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -127,6 +128,20 @@ def test_immich_albums_maps_http_errors_to_502(immich_env, monkeypatch) -> None:
     assert "Immich request failed" in resp.json()["detail"]
 
 
+def test_immich_502_does_not_leak_the_upstream_url_or_body(immich_env, monkeypatch) -> None:
+    """The 502 detail names the failure class only: no internal URL, no fragment of the upstream body."""
+
+    def _boom(self):
+        """A transport error whose text carries the internal URL."""
+        raise httpx.ConnectError("connect failed: http://10.9.8.7:2283/api/albums?key=s3cret")
+
+    monkeypatch.setattr(ImmichSource, "list_albums", _boom)
+    resp = _client().get("/immich/albums")
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "ConnectError" in detail and "10.9.8.7" not in detail and "s3cret" not in detail
+
+
 def test_immich_albums_maps_garbled_payload_to_502(immich_env, monkeypatch) -> None:
     """A 200 response that isn't the expected JSON (e.g. an HTML login page) is a 502, not a 500."""
 
@@ -191,6 +206,46 @@ def test_immich_pull_reports_per_asset_failures(immich_env, album_assets, monkey
     assert "error" in progress[0]
     assert "error" not in progress[1]
     assert events[-1] == {"type": "complete", "folder": "trip", "downloaded": 1, "skipped": 0, "failed": 1}
+
+
+def test_immich_pull_planning_error_cancels_the_downloads_it_started(
+    immich_env, album_assets, monkeypatch, tmp_path: Path
+) -> None:
+    """A filesystem error while planning the second asset must cancel the first asset's download, not orphan it.
+
+    An orphan still runs on the loop after the stream failed: whether it writes into dest depends on whether the
+    response has closed the clients yet, and its error is never retrieved.
+    """
+    import threading
+    import time
+
+    from argus_lens import server
+
+    started: list[str] = []
+    real_exists, real_run = Path.exists, server._SharedClients.run
+
+    def _exists(self: Path, *args, **kwargs) -> bool:
+        """Fail for the second asset's target, as a broken mount would."""
+        if self.name == "02.jpg" and self.parent.name == "trip":
+            raise OSError("stale file handle")
+        return real_exists(self, *args, **kwargs)
+
+    async def _run(self, fn, *args):
+        """Record each download that got as far as the worker thread."""
+        started.append(args[1].name)
+        return await real_run(self, fn, *args)
+
+    monkeypatch.setattr(Path, "exists", _exists)
+    monkeypatch.setattr(server._SharedClients, "run", _run)
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+    with TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path))) as client:
+        with contextlib.suppress(OSError):
+            client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
+        deadline = time.monotonic() + 0.5  # give an orphaned download time to run on the still-open loop
+        while time.monotonic() < deadline and not started:
+            threading.Event().wait(0.02)
+    assert started == []
+    assert not (tmp_path / "trip" / "01.jpg").exists()
 
 
 def test_immich_pull_duplicate_basename_in_request_is_a_failure(immich_env, monkeypatch, tmp_path: Path) -> None:
@@ -557,5 +612,82 @@ def test_stream_clients_stay_open_until_a_cancelled_worker_thread_returns() -> N
         assert source.closed and sink.closed
         with pytest.raises(RuntimeError, match="closed"):
             await clients.run(lambda: None)  # nothing new touches a closed client
+
+    asyncio.run(_scenario())
+
+
+def test_stream_clients_close_when_the_body_never_starts() -> None:
+    """A client gone before the first chunk never starts the NDJSON generator, so its ``finally`` never runs: the
+    response itself must release the Immich clients (audit pack-argus-lens-5d5a93c1c5)."""
+    import asyncio
+
+    from argus_lens.server import _ReleasingStreamingResponse, _SharedClients
+
+    class _Client:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    source, sink = _Client(), _Client()
+    clients = _SharedClients(source, sink)
+    body_started = False
+
+    async def _ndjson():
+        nonlocal body_started
+        body_started = True
+        try:
+            yield "{}\n"
+        finally:
+            clients.release()
+
+    async def _gone(message: dict) -> None:
+        raise OSError("client disconnected")  # fails on http.response.start, before any body chunk
+
+    async def _receive() -> dict:
+        await asyncio.sleep(10)
+        return {"type": "http.disconnect"}
+
+    response = _ReleasingStreamingResponse(_ndjson(), on_close=clients.release, media_type="application/x-ndjson")
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "method": "POST", "headers": []}
+    from starlette.requests import ClientDisconnect
+
+    with pytest.raises((OSError, ClientDisconnect)):
+        asyncio.run(response(scope, _receive, _gone))
+    assert not body_started
+    assert source.closed and sink.closed
+
+
+def test_stream_release_is_idempotent_and_keeps_a_running_threads_hold() -> None:
+    """The generator and the response both release: the second call must not drop a running thread's hold."""
+    import asyncio
+    import threading
+
+    from argus_lens.server import _SharedClients
+
+    class _Client:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    client = _Client()
+    started, finish = threading.Event(), threading.Event()
+
+    def _work() -> None:
+        started.set()
+        assert finish.wait(5)
+        assert not client.closed
+
+    async def _scenario() -> None:
+        clients = _SharedClients(client)
+        task = asyncio.ensure_future(clients.run(_work))
+        assert await asyncio.to_thread(started.wait, 5)
+        clients.release()  # the generator's finally
+        clients.release()  # the response's on_close
+        assert not client.closed  # the thread still holds the clients
+        finish.set()
+        await task
+        assert client.closed
 
     asyncio.run(_scenario())

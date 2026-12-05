@@ -203,3 +203,23 @@ def test_free_empties_cuda_cache_and_logs_when_cpu_move_fails(monkeypatch):
     assert ok.freed is True
     assert emptied == [True]
     assert any(e["event"] == "model_cpu_move_failed" for e in logs)
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("libcudart.so.12: cannot open shared object file"), RuntimeError("bad CUDA")]
+)
+def test_release_cuda_cache_survives_a_broken_torch_import(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """A torch whose import fails with something other than ImportError leaves the release a logged no-op."""
+    import builtins
+
+    from argus_lens import registry
+
+    real_import = builtins.__import__
+
+    def broken_torch(name, *args, **kwargs):
+        if name == "torch":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken_torch)
+    registry._release_cuda_cache()  # must not raise

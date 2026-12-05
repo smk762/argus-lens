@@ -125,6 +125,13 @@ def caption(
     from argus_lens import ArgusLens
     from argus_lens.backends.replay import ReplayMiss
 
+    if output is not None and path.is_dir():
+        # A directory writes per-image sidecars or a --format file in it; a dropped -o would look like success.
+        raise typer.BadParameter(
+            "--output names the file for a single image; for a directory use --format, which writes into it",
+            param_hint="--output",
+        )
+
     kwargs = {}
     if api_key:
         kwargs["api_key"] = api_key
@@ -157,6 +164,9 @@ def caption(
     from argus_lens.lineage import recorder_from_env
 
     engine = ArgusLens(backend=backend, verifier=verifier, refiner=refiner, recorder=recorder_from_env(), **kwargs)
+    from argus_lens.remote_gpu import check_remote_models
+
+    check_remote_models(engine)  # warns when a self-hosted remote model runs outside argus-iris (#200)
 
     if path.is_file():
         try:
@@ -253,6 +263,14 @@ def ram_vocab_build(
     out: Path = Option(..., "--out", "-o", help="Directory to write the pack into."),
     name: str = Option(..., "--name", "-n", help="Pack name; pack tags report source 'ram:<name>'."),
     threshold: float = Option(0.5, help="Threshold for tags without their own (upstream's open-set default)."),
+    descriptions_file: Path | None = Option(
+        None,
+        "--descriptions",
+        exists=True,
+        dir_okay=False,
+        help="Descriptions JSON already written for some of SOURCE's tags (e.g. descriptions.partial.json): "
+        "only the rest are written. SOURCE still gives the tags and their thresholds.",
+    ),
     license: str | None = Option(None, help="Licence of the tag list / descriptions, recorded in the manifest."),
     base_url: str | None = Option(
         None, help="OpenAI-compatible endpoint for writing descriptions [ARGUS_REFINE_BASE_URL]."
@@ -268,6 +286,9 @@ def ram_vocab_build(
 
     parsed = read_tag_input(source)
     descriptions = dict(parsed.descriptions)
+    if descriptions_file is not None:
+        written = read_tag_input(descriptions_file).descriptions
+        descriptions.update({t: written[t] for t in parsed.tags if written.get(t) and not descriptions.get(t)})
     todo = [t for t in parsed.tags if not descriptions.get(t)]
     source_info: dict[str, object] = {"input": source.name}
     if todo:
@@ -284,7 +305,12 @@ def ram_vocab_build(
             partial = out / "descriptions.partial.json"
             out.mkdir(parents=True, exist_ok=True)
             partial.write_text(json.dumps({t: descriptions.get(t, []) for t in parsed.tags}, indent=1), "utf-8")
-            typer.echo(f"Description writing stopped; completed tags saved to {partial} (re-run with it).", err=True)
+            # The partial file holds descriptions only: re-running from SOURCE keeps its per-tag thresholds.
+            typer.echo(
+                f"Description writing stopped; completed tags saved to {partial}. "
+                f"Re-run with the same tag list and --descriptions {partial}.",
+                err=True,
+            )
             raise
         finally:
             writer.close()
@@ -542,7 +568,7 @@ def serve(
 
     from argus_cortex import settings
 
-    from argus_lens.server import create_app
+    from argus_lens.server import create_app, is_loopback_host
 
     # Shared values kept in the suite file (HF_TOKEN, CORTEX_PG_URL, a cloud key) reach the code that reads
     # os.environ. Only unset variables are filled, so this service's own environment still wins.
@@ -555,6 +581,8 @@ def serve(
         source_root=source_root,
         read_only=read_only or None,
         allowed_backends=allow_backend or None,
+        # Without ARGUS_ADMIN_TOKEN, /admin/unload stays open only to a server nothing off this machine can reach.
+        admin_open_without_token=is_loopback_host(host),
     )
     uvicorn.run(app, host=host, port=port)
 

@@ -23,6 +23,7 @@ from argus_lens.backends.base import CaptionBackend
 from argus_lens.backends.hybrid import HybridPipeline
 from argus_lens.backends.replay import ReplayBackend, ReplayMiss
 from argus_lens.priority import priority_for_lease_kind, sibling_priority
+from argus_lens.remote_gpu import IrisServices, RemoteLease, make_remote_lease, remote_coordinator, remote_lease
 from argus_lens.retry import clear_gpu_cache, run_with_oom_retry
 from argus_lens.types import (
     CaptionResult,
@@ -383,6 +384,8 @@ class ArgusLens:
         self._oom_retry_max_wait_s = oom_retry_max_wait_s
         self._oom_retry_interval_s = oom_retry_interval_s
         self._loaded = False
+        # What model_state reports once loaded, "cpu" or "gpu": fixed at load (_resolved_state).
+        self._loaded_state = "gpu"
         self._load_lock = threading.Lock()
         # Held from a cold engine's footprint-sized lease until its first inference returns, so
         # concurrent cold requests don't each wait for room the first one's weights now fill.
@@ -414,6 +417,9 @@ class ArgusLens:
             from argus_lens.gpu import coordinator_from_env  # noqa: PLC0415
 
             self._coordinator = coordinator_from_env()
+        # Remote-model leases (#200): the broker client they go through and iris's services, built on first use.
+        self._remote_lock = threading.Lock()
+        self._remote_state: tuple[Any, IrisServices | None] | None = None
 
         self._idle_unload_s = idle_unload_s
         self._reaper_stop: threading.Event | None = None
@@ -444,10 +450,28 @@ class ArgusLens:
     @property
     def model_state(self) -> str:
         """Where the model is, in cortex's ``ResidentState`` terms: ``unloaded``, ``cpu`` (loaded with
-        ``device="cpu"``) or ``gpu`` (loaded on any other device)."""
+        ``device="cpu"``, or ``"auto"`` on a host without CUDA) or ``gpu`` (loaded on any other device)."""
         if not self._loaded:
             return "unloaded"
-        return "cpu" if self._device == "cpu" else "gpu"
+        return self._loaded_state
+
+    def _resolved_state(self) -> str:
+        """``"cpu"`` or ``"gpu"`` for the device the model was just loaded on; called at load, never from /health.
+
+        ``"auto"`` gets the resolution ``LocalBackend.resolve_device`` applies at load (CPU without CUDA). Resolving
+        it imports torch, so it runs here, in the loading thread, not on the event loop that serves ``/health``; a
+        torch whose import fails (a broken CUDA library raises ``OSError``) reads as CPU rather than raising.
+        """
+        device = self._device
+        if device == "auto":
+            from argus_lens import retry  # noqa: PLC0415
+
+            try:
+                device = retry.resolve_device()
+            except Exception as exc:  # noqa: BLE001 - /health must answer whatever torch does
+                logger.warning("device_resolve_failed", error=str(exc))
+                device = "cpu"
+        return "cpu" if device == "cpu" else "gpu"
 
     @property
     def loaded(self) -> bool:
@@ -593,6 +617,7 @@ class ArgusLens:
             if not self._loaded:
                 self._warn_if_low_vram()
                 self._backend.load(self._device)
+                self._loaded_state = self._resolved_state()
                 self._loaded = True
 
     def _ensure_prefetched(self) -> None:
@@ -625,6 +650,13 @@ class ArgusLens:
         self._ensure_prefetched()  # network-bound: never under the GPU lease
         footprint = resolve_min_vram_mb(self._backend.name)
         use_lease = getattr(self._backend, "requires_gpu", False) and footprint > 0
+        # A hybrid whose prose stage is a remote model leases its tag stage alone: the prose call takes its own
+        # lease from iris afterwards (#200), and a lease taken inside another could deadlock.
+        split = (
+            use_lease
+            and isinstance(self._backend, HybridPipeline)
+            and bool(getattr(self._backend.prose_backend, "remote_model", False))
+        )
         # Mark busy *before* reading residency, in the same critical section, so
         # unload()/the idle reaper can't free the model between the read and the
         # lease: a model sized as resident stays resident until this inference ends.
@@ -655,21 +687,51 @@ class ArgusLens:
                     else contextlib.nullcontext()
                 )
                 with lease:
-                    tags, prose = self._infer_locked(pil)
+                    if use_lease:
+                        tags, prose = self._infer_locked(pil, stage="tags" if split else "all")
+                    else:
+                        with self._remote_scope(kind):  # no in-process lease held: a remote call may lease
+                            tags, prose = self._infer_locked(pil)
+            if split:
+                with self._remote_scope(kind):
+                    _, prose = self._infer_locked(pil, stage="prose")
             return self._reconcile(pil, tags, prose, kind)
         finally:
-            with self._load_lock:
-                self._active -= 1
-                self._last_used = time.monotonic()
-                self._drained.notify_all()
+            self._end_inference()
 
-    def _infer_locked(self, pil: Image.Image) -> tuple[str, str]:
-        """Load (if needed) and run inference; retries on CUDA OOM (#9)."""
-        self._ensure_loaded()
+    def _end_inference(self) -> None:
+        """Mark one inference (or replay lookup) finished; the last to finish on a closed engine unloads it.
+
+        ``close()`` unloads only once drained: when its wait times out, ``unload()`` refuses while inferences
+        run, and with the reaper stopped nothing else would free the model. So the straggler that brings the
+        count to zero does the deferred unload.
+        """
+        with self._load_lock:
+            self._active -= 1
+            self._last_used = time.monotonic()
+            self._drained.notify_all()
+            deferred_unload = self._closed and self._active == 0 and self._loaded
+        if deferred_unload:
+            self.unload()
+
+    def _infer_locked(self, pil: Image.Image, stage: str = "all") -> tuple[str, str]:
+        """Load (if needed) and run inference; retries on CUDA OOM (#9).
+
+        *stage* runs one stage of a hybrid alone (``"tags"`` or ``"prose"``, the other side ``""``); ``"all"`` runs
+        the whole backend. The ``"prose"`` stage follows a ``"tags"`` stage of the same inference, which loaded the
+        model and keeps it loaded (it counts as active), so it doesn't load again: a ``close()`` whose drain timed out
+        between the stages must not fail a caption whose tag stage already ran.
+        """
+        if stage != "prose":
+            self._ensure_loaded()
 
         def _call() -> tuple[str, str]:
             """Invoke the backend once, normalising its output into ``(tags, prose)``."""
             if isinstance(self._backend, HybridPipeline):
+                if stage == "tags":
+                    return self._backend.tag_backend.caption_image(pil), ""
+                if stage == "prose":
+                    return "", self._backend.prose_backend.caption_image(pil)
                 return self._backend.caption_image_split(pil)
             raw = self._backend.caption_image(pil)
             # Taggers feed the tag side; anime-style custom backends are treated as taggers too.
@@ -696,6 +758,32 @@ class ArgusLens:
 
         return tags, prose
 
+    def _remote_lease(self, kind: str) -> RemoteLease | None:
+        """The lease for remote-model calls made for work of *kind*, or None when they aren't leased (#200)."""
+        with self._remote_lock:
+            if self._remote_state is None:
+                coordinator = remote_coordinator(self._coordinator)
+                services = None
+                if coordinator is not None:
+                    from argus_cortex import settings  # noqa: PLC0415
+
+                    broker_url = getattr(self._coordinator, "url", None) or settings.get("ARGUS_GPU_BROKER_URL") or ""
+                    services = IrisServices(broker_url, settings.get("ARGUS_GPU_BROKER_TOKEN"))
+                self._remote_state = (coordinator, services)
+            coordinator, services = self._remote_state
+        if coordinator is None or services is None:
+            return None
+        return make_remote_lease(coordinator, services.serves, priority_for_lease_kind(kind))
+
+    @contextlib.contextmanager
+    def _remote_scope(self, kind: str) -> Iterator[None]:
+        """Let remote-model calls inside lease from iris as work of *kind*. Never entered under the caption lease."""
+        token = remote_lease.set(self._remote_lease(kind))
+        try:
+            yield
+        finally:
+            remote_lease.reset(token)
+
     def _reconcile(self, pil: Image.Image, tags: str, prose: str, kind: str) -> tuple[str, str]:
         """Fix prose colour/pose/count/text claims the tags or the image contradict (#36), outside the lease.
 
@@ -715,7 +803,8 @@ class ArgusLens:
         priority = sibling_priority.set(priority_for_lease_kind(kind))
         leasing = verifier_lease.set(lease)
         try:
-            outcome = self._reconciler.reconcile(pil, tags, prose)
+            with self._remote_scope(kind):  # a remote VQA verifier leases its model from iris (#200)
+                outcome = self._reconciler.reconcile(pil, tags, prose)
         finally:
             verifier_lease.reset(leasing)
             sibling_priority.reset(priority)
@@ -751,10 +840,7 @@ class ArgusLens:
             self._ensure_loaded()
             result = self._backend.lookup(sha256=asset.sha256, uri=asset.uri)  # type: ignore[attr-defined]
         finally:
-            with self._load_lock:
-                self._active -= 1
-                self._last_used = time.monotonic()
-                self._drained.notify_all()
+            self._end_inference()
         if result is None:
             raise ReplayMiss(sha256=asset.sha256, uri=asset.uri, name=name or asset.name)
         return result
@@ -818,7 +904,7 @@ class ArgusLens:
                 backend_name=self._backend.name,
                 monochrome=is_monochrome(pil),
             )
-            return self._finish(result, profile, trigger_word, pil, asset, asset.name)
+            return self._finish(result, profile, trigger_word, pil, asset, asset.name, lease_kind)
 
     def _emits_tags(self, backend: CaptionBackend) -> bool:
         """Whether a standalone *backend*'s output is the tag side (as :meth:`_infer_locked` routes it)."""
@@ -847,11 +933,14 @@ class ArgusLens:
             "prompt_preset": prose.prompt_preset if prose is not None else None,
         }
 
-    def _refine(self, result: CaptionResult, profile: Any, trigger_word: str, pil: Image.Image) -> CaptionResult:
-        """Apply the optional LLM refiner (validated, falls back to *result*)."""
+    def _refine(
+        self, result: CaptionResult, profile: Any, trigger_word: str, pil: Image.Image, kind: str = LEASE_KIND_CAPTION
+    ) -> CaptionResult:
+        """Apply the optional LLM refiner (validated, falls back to *result*); a remote rewriter leases as *kind*."""
         if self._refiner is None:
             return result
-        return self._refiner.refine(result, profile, trigger_word=trigger_word, image=pil)
+        with self._remote_scope(kind):
+            return self._refiner.refine(result, profile, trigger_word=trigger_word, image=pil)
 
     def _finish(
         self,
@@ -861,10 +950,11 @@ class ArgusLens:
         pil: Image.Image,
         asset: ImageAsset,
         name: str,
+        kind: str = LEASE_KIND_CAPTION,
     ) -> CaptionResult:
         """Stamp which models made a live caption, refine it, then record it when a recorder is set."""
         result.metadata["backends"] = self._backends_metadata()
-        result = self._refine(result, profile, trigger_word, pil)
+        result = self._refine(result, profile, trigger_word, pil, kind)
         if self._recorder is not None:
             with self._record_lock:
                 if self._closed:
@@ -960,7 +1050,7 @@ class ArgusLens:
                         backend_name=self._backend.name,
                         monochrome=is_monochrome(pil),
                     )
-                    results[name] = self._finish(composed, profile, trigger_word, pil, asset, name)
+                    results[name] = self._finish(composed, profile, trigger_word, pil, asset, name, LEASE_KIND_BATCH)
 
             if progress is not None:
                 progress(idx + 1, total, name, results[name])
@@ -1030,7 +1120,7 @@ class ArgusLens:
                     backend_name=self._backend.name,
                     monochrome=is_monochrome(pil),
                 )
-                result = self._finish(result, profile, trigger_word, pil, asset, name)
+                result = self._finish(result, profile, trigger_word, pil, asset, name, LEASE_KIND_BATCH)
             yield name, result
 
     def caption_directory(

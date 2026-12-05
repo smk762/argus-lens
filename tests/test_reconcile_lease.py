@@ -136,6 +136,7 @@ def test_florence_leases_a_load_then_nothing_while_resident(monkeypatch: pytest.
             return "ids"
 
     monkeypatch.setattr(florence, "load_florence", lambda *a, **k: (_Processor(), _Model()))
+    monkeypatch.setattr(florence, "prefetch_hf_snapshot", lambda repo: None, raising=False)  # no network
     coordinator = _Coordinator()
     verifier = florence.FlorenceGroundingVerifier(device="cuda", trust_remote_code=False)
     claim = AttributeDispute(kind="text", subject="text", tags_say=(), prose_says=("HELLO",))
@@ -160,6 +161,23 @@ def test_a_device_that_can_place_weights_on_a_gpu_leases(device: str, leases: bo
     assert on_gpu(device) is leases
 
 
+class _ContendedLock:
+    """A lock that sets ``contended`` when a caller has to wait for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def __enter__(self) -> _ContendedLock:
+        if not self._lock.acquire(blocking=False):
+            self.contended.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+
+
 def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None:
     """Calls that arrive while the model is cold queue behind the loader and then ask for no room.
 
@@ -169,7 +187,7 @@ def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None
     loaded = threading.Event()
     in_lease = threading.Event()
     release = threading.Event()
-    cold_start_lock = threading.Lock()
+    cold_start_lock = _ContendedLock()
 
     def call(first: bool) -> None:
         token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
@@ -193,7 +211,108 @@ def test_a_cold_load_is_leased_once_while_concurrent_calls_wait_for_it() -> None
     assert in_lease.wait(5)
     follower = threading.Thread(target=call, args=(False,))
     follower.start()
+    # Only let the load finish once the follower is queued on the lock, or it may just find the model loaded.
+    assert cold_start_lock.contended.wait(5), "the follower never waited for the cold-start lock"
     release.set()
     loader.join(5)
     follower.join(5)
+    assert not loader.is_alive() and not follower.is_alive()
     assert [lease["min_vram_mb"] for lease in coordinator.leases] == [16000, 0]
+
+
+# --- weights are downloaded before the first lease, never under it (#191) ---
+
+
+def _florence_fakes(monkeypatch: pytest.MonkeyPatch, coordinator: _Coordinator, events: list) -> None:
+    """Fake Florence's download and load, recording how many leases each saw held."""
+    from argus_lens.reconcile.verifiers import florence
+
+    class _Inputs(dict):
+        def to(self, device: str) -> _Inputs:  # noqa: D102
+            return self
+
+    class _Processor:
+        def __call__(self, **_: Any) -> _Inputs:
+            return _Inputs(input_ids=None, pixel_values=None)
+
+        def batch_decode(self, generated: Any, **_: Any) -> list[str]:  # noqa: D102
+            return ["text"]
+
+        def post_process_generation(self, text: str, **_: Any) -> dict:  # noqa: D102
+            return {"<OCR>": "HELLO"}
+
+    class _Model:
+        def to(self, device: str) -> _Model:  # noqa: D102
+            return self
+
+        def generate(self, **_: Any) -> str:  # noqa: D102
+            return "ids"
+
+    def load(*_: Any, **__: Any) -> tuple[_Processor, _Model]:
+        events.append(("load", coordinator.held))
+        return _Processor(), _Model()
+
+    monkeypatch.setattr(florence, "load_florence", load)
+    monkeypatch.setattr(
+        florence, "prefetch_hf_snapshot", lambda repo: events.append(("download", coordinator.held)), raising=False
+    )
+
+
+def test_florence_downloads_its_weights_with_no_lease_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The download runs once, before the first lease; only the load runs under it."""
+    from argus_lens.reconcile.verifiers import florence
+
+    coordinator, events = _Coordinator(), []
+    _florence_fakes(monkeypatch, coordinator, events)
+    verifier = florence.FlorenceGroundingVerifier(device="cuda", trust_remote_code=False)
+    claim = AttributeDispute(kind="text", subject="text", tags_say=(), prose_says=("HELLO",))
+    token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
+    try:
+        verifier.verify(_IMG, claim)
+        verifier.verify(_IMG, claim)
+    finally:
+        verifier_lease.reset(token)
+    assert events == [("download", 0), ("load", 1)]
+
+
+def test_molmo_downloads_its_weights_with_no_lease_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Molmo's ~16 GB download happens before its first lease, not inside it."""
+    from argus_lens.reconcile.verifiers import molmo
+
+    coordinator, events = _Coordinator(), []
+    monkeypatch.setattr(
+        molmo, "prefetch_hf_snapshot", lambda repo: events.append(("download", repo, coordinator.held)), raising=False
+    )
+
+    def load(self: molmo.MolmoVerifier) -> None:
+        events.append(("load", self.model_id, coordinator.held))
+        raise RuntimeError("stop after the load: generation needs torch")
+
+    monkeypatch.setattr(molmo.MolmoVerifier, "_ensure_model", load)
+    verifier = molmo.MolmoVerifier(device="cuda", trust_remote_code=True)
+    token = verifier_lease.set(lambda caller, mb: coordinator.lease(caller=caller, min_vram_mb=mb))
+    try:
+        with pytest.raises(RuntimeError, match="stop after the load"):
+            verifier._answer(_IMG, "What colour is the dress?")
+    finally:
+        verifier_lease.reset(token)
+    repo = "allenai/Molmo-7B-D-0924"
+    assert events == [("download", repo, 0), ("load", repo, 1)]
+
+
+def test_a_failed_download_is_tried_again_and_a_done_one_is_not() -> None:
+    from argus_lens.reconcile.gpu_lease import Prefetch
+
+    calls: list[int] = []
+
+    def fetch() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("network down")
+
+    prefetch = Prefetch(fetch)
+    with pytest.raises(OSError):
+        prefetch.ensure()
+    prefetch.ensure()
+    prefetch.ensure()
+    assert len(calls) == 2

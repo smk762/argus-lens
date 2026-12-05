@@ -85,42 +85,59 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
     always sends this form). An ``http(s)://`` URL is refused with a 400
     rather than fetched: fetching client-supplied URLs would let anyone who
     can reach /v1 make this server GET internal-only hosts (cloud metadata,
-    LAN services) and read the reply back through the caption (SSRF).
+    LAN services) and read the reply back through the caption (SSRF). Schemes
+    and the media type are matched case-insensitively, and any other form (a
+    ``data:`` URI that isn't a base64 image, another scheme) is a 400 too, so
+    nothing but an inline image can reach the decoder.
     """
     for item in content:
         if item.get("type") != "image_url":
             continue
-        url: str = (item.get("image_url") or {}).get("url", "")
-        if url.startswith("data:"):
-            # Strip the MIME header — everything after the comma is base64
-            _header, _, b64 = url.partition(",")
-            # Some clients line-wrap base64 (MIME style); strict validation below
-            # would reject that whitespace, so drop it first.
-            b64 = "".join(b64.split())
-            if len(b64) > _MAX_B64_CHARS:
-                _openai_error(
-                    413,
-                    f"Inline image is larger than {MAX_IMAGE_BYTES} bytes",
-                    "invalid_request_error",
-                    "image_too_large",
-                    param="messages",
-                )
-            try:
-                return base64.b64decode(b64, validate=True)
-            except binascii.Error:
-                _openai_error(
-                    400,
-                    "Image data URI is not valid base64",
-                    "invalid_request_error",
-                    "invalid_image",
-                    param="messages",
-                )
-        if url.startswith(("http://", "https://")):
+        url: str = ((item.get("image_url") or {}).get("url") or "").strip()
+        if not url:
+            continue
+        scheme = url.partition(":")[0].lower()
+        if scheme in ("http", "https"):
             _openai_error(
                 400,
                 "Remote image URLs are not supported; send the image inline as a data: URI",
                 "invalid_request_error",
                 "remote_url_not_supported",
+                param="messages",
+            )
+        header, _, b64 = url.partition(",")
+        media_type, *params = header[len("data:") :].split(";")
+        if (
+            scheme != "data"
+            or not media_type.strip().lower().startswith("image/")
+            or "base64" not in {p.strip().lower() for p in params}
+        ):
+            _openai_error(
+                400,
+                "Image must be an inline data:image/*;base64 URI",
+                "invalid_request_error",
+                "invalid_image",
+                param="messages",
+            )
+        # Some clients line-wrap base64 (MIME style); strict validation below
+        # would reject that whitespace, so drop it first.
+        b64 = "".join(b64.split())
+        if len(b64) > _MAX_B64_CHARS:
+            _openai_error(
+                413,
+                f"Inline image is larger than {MAX_IMAGE_BYTES} bytes",
+                "invalid_request_error",
+                "image_too_large",
+                param="messages",
+            )
+        try:
+            return base64.b64decode(b64, validate=True)
+        except binascii.Error:
+            _openai_error(
+                400,
+                "Image data URI is not valid base64",
+                "invalid_request_error",
+                "invalid_image",
                 param="messages",
             )
     return b""

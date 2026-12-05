@@ -129,3 +129,8 @@ def test_mood_subclause_stripped_from_concrete_sentence() -> None:
     text, dropped = drop_editorial_sentences("A bus at a curb, captured in a vibrant and well-lit environment.")
     assert text == "A bus at a curb."
     assert dropped == ["captured in a vibrant and well-lit environment"]
+
+
+@pytest.mark.parametrize("spelling", ["ambience", "ambiance"])
+def test_both_spellings_of_ambience_mark_mood(spelling: str) -> None:
+    assert is_editorial_sentence(f"The warm lighting adds a cozy {spelling}.")

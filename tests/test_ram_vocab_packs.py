@@ -286,6 +286,63 @@ def test_cli_inspect(tmp_path):
     assert "replaces 1 built-in tag(s): dress" in result.output
 
 
+def test_cli_build_resumes_from_partial_descriptions_keeping_thresholds(tmp_path, monkeypatch):
+    """A failed build saves the written descriptions; a re-run with the tag list and --descriptions writes only
+    the rest and keeps the tag list's per-tag thresholds (pack 1df5d7f537)."""
+    pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    import argus_lens.backends._ram.build as build_mod
+    import argus_lens.backends._ram.describe as describe_mod
+    import argus_lens.backends._ram.embed as embed_mod
+    from argus_lens.cli import app
+
+    asked: list[list[str]] = []
+
+    class _Writer:
+        fail_after: int | None = 1
+
+        def __init__(self, **_kw) -> None:
+            self.model_id, self.base_url = "llm", "http://llm.test/v1"
+
+        def describe_all(self, tags, on_progress=None, *, into):
+            asked.append(list(tags))
+            for n, tag in enumerate(tags):
+                if _Writer.fail_after is not None and n >= _Writer.fail_after:
+                    raise RuntimeError("the endpoint went away")
+                into[tag] = [f"{tag} desc"]
+            return into
+
+        def close(self) -> None:
+            pass
+
+    built: dict = {}
+
+    def _build_pack(out, **kw):
+        built.update(kw)
+        return type("Manifest", (), {"name": kw["name"], "tags": kw["tags"]})()
+
+    monkeypatch.setattr(describe_mod, "DescriptionWriter", _Writer)
+    monkeypatch.setattr(embed_mod, "ClipTextEmbedder", lambda **_kw: type("E", (), {"embed": None})())
+    monkeypatch.setattr(build_mod, "build_pack", _build_pack)
+    tags = tmp_path / "tags.txt"
+    tags.write_text("alpha\t0.7\nbeta\t0.9\n", encoding="utf-8")
+    out = tmp_path / "pack"
+
+    first = CliRunner().invoke(app, ["ram-vocab", "build", str(tags), "-o", str(out), "-n", "p"])
+    partial = out / "descriptions.partial.json"
+    assert first.exit_code != 0 and partial.is_file()
+    assert "--descriptions" in first.output
+
+    _Writer.fail_after = None
+    args = ["ram-vocab", "build", str(tags), "-o", str(out), "-n", "p", "--descriptions", str(partial)]
+    second = CliRunner().invoke(app, args)
+    assert second.exit_code == 0, second.output
+    assert asked[-1] == ["beta"]  # alpha came from the partial file
+    assert built["thresholds"] == {"alpha": 0.7, "beta": 0.9}
+    assert built["descriptions"] == {"alpha": ["alpha desc"], "beta": ["beta desc"]}
+
+
 # -- torch: building and applying packs --------------------------------------------------------------
 
 

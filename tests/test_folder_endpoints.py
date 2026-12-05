@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -149,6 +150,21 @@ def test_caption_folder_rejects_path_outside_root(tmp_path: Path) -> None:
     assert not (outside / "02.txt").exists()
 
 
+def test_caption_folder_skips_an_image_symlinked_out_of_the_root(tmp_path: Path) -> None:
+    """An image file symlinked to a target outside the source root is not read or captioned; one inside it is."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    _png(root / "01.jpg")
+    _png(outside / "secret.jpg")
+    (root / "leak.jpg").symlink_to(outside / "secret.jpg")
+    (root / "alias.jpg").symlink_to(root / "01.jpg")
+
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    resp = client.post("/caption/folder", json={"folder": "."})
+    assert resp.status_code == 200, resp.text
+    assert {r["rel_path"] for r in resp.json()["results"]} == {"01.jpg", "alias.jpg"}
+    assert not (root / "leak.txt").exists()
+
+
 def test_caption_folder_reports_sidecar_stem_collision(tmp_path: Path) -> None:
     """Same-stem images (cat.jpg + cat.png) don't silently overwrite one sidecar."""
     _png(tmp_path / "cat.jpg")
@@ -278,6 +294,34 @@ def test_folders_browse(tmp_path: Path) -> None:
     assert sub["parent"] == ""
     assert sub["direct_image_count"] == 2
     assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
+
+
+def test_folders_browse_discloses_no_absolute_server_path(tmp_path: Path) -> None:
+    """GET /folders answers with root-relative paths only: neither the root nor any folder's absolute path."""
+    _png(tmp_path / "personA" / "sub" / "01.jpg")
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    for params in ({}, {"path": "personA"}):
+        resp = client.get("/folders", params=params)
+        assert resp.status_code == 200
+        assert str(tmp_path.resolve()) not in resp.text and str(tmp_path) not in resp.text
+        body = resp.json()
+        assert "root" not in body and "abs_path" not in body
+        assert all("abs_path" not in folder for folder in body["folders"])
+    assert client.get("/folders", params={"path": "personA"}).json()["folders"][0]["rel_path"] == "personA/sub"
+
+
+def test_folders_browse_hides_a_symlink_out_of_the_root(tmp_path: Path) -> None:
+    """A child symlinked outside the root is not listed: no resolved target, no count of a foreign tree."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    _png(root / "inside" / "01.jpg")
+    _png(outside / "secret" / "01.jpg")
+    (root / "escape").symlink_to(outside, target_is_directory=True)
+    (root / "alias").symlink_to(root / "inside", target_is_directory=True)
+
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    body = client.get("/folders").json()
+    assert {f["name"] for f in body["folders"]} == {"alias", "inside"}  # an in-root link is still listed
+    assert str(outside) not in json.dumps(body)
 
 
 def test_folders_requires_source_root() -> None:

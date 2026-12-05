@@ -567,6 +567,21 @@ def test_consistent_or_unclear_side_is_kept(prose: str) -> None:
     assert res.prose == prose
 
 
+@pytest.mark.parametrize(
+    ("prose", "expected"),
+    [
+        ("A Confederate soldier beside men in blue and gray uniforms.", None),  # both colours: ambiguous
+        ("A Union soldier in blue/grey jackets.", None),
+        ("A Union soldier in a blue-trimmed gray jacket.", ("Union", "gray")),  # the jacket is gray, the trim blue
+        ("A Confederate soldier wears a blue sash over gray uniform.", None),  # the uniform is gray: consistent
+    ],
+)
+def test_the_uniform_colour_is_the_one_nearest_the_garment(prose: str, expected: tuple[str, str] | None) -> None:
+    """A colour word is never filler: a coordinated pair names both colours, and the colour next to the garment
+    is the uniform's, not an earlier one (pack a069cd0904)."""
+    assert contradicted_side(prose) == expected
+
+
 def test_dropped_side_before_uniform_takes_a_not_an() -> None:
     """ "uniform" starts with a vowel letter but a consonant sound, so the article is "a" (pack 9a35b0d4d8)."""
     prose = "A Union uniform in gray wool hangs by the door. A gray coat lies beside it."

@@ -303,7 +303,11 @@ def test_rewriter_disables_reasoning_and_falls_back_on_400() -> None:
 
 
 def test_rewriter_keeps_reasoning_effort_when_400_is_unrelated() -> None:
-    """A 400 the retry also gets (e.g. oversized request) must not disable ``reasoning_effort``."""
+    """A 400 the retry also gets (e.g. oversized request) must not disable ``reasoning_effort``.
+
+    The one retry is sent without the field to see whether it caused the 400; it fails too, so it did not, and
+    the field stays on: the rewriter keeps it and the next request sends it again.
+    """
     bodies = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -316,7 +320,18 @@ def test_rewriter_keeps_reasoning_effort_when_400_is_unrelated() -> None:
     result, profile = _result("flux")
     Refiner(rewriter).refine(result, profile, trigger_word="sks")
     assert rewriter.reasoning_effort == "none"
-    assert ["reasoning_effort" in b for b in bodies] == [True, False]
+    assert ["reasoning_effort" in b for b in bodies] == [True, False]  # the request, then the probe without it
+    Refiner(rewriter).refine(result, profile, trigger_word="sks")
+    assert bodies[2]["reasoning_effort"] == "none"  # still sent: the unrelated 400 disabled nothing
+
+
+def test_list_rewrite_keeps_an_underscored_trigger_inside_a_phrase() -> None:
+    """The trigger is kept wherever it is a whole token, not only as an item of its own."""
+    rewriter = _ScriptedRewriter({"training": "ohwx_woman in red_dress, kitchen, holding cup, ohwx_womanly_look"})
+    profile = resolve_target_profile(target_backend="flux")
+    result = compose_caption_result(trigger_word="ohwx_woman", tags=TAGS, prose=PROSE, target_profile=profile)
+    refined = Refiner(rewriter, variants=("training",)).refine(result, profile, trigger_word="ohwx_woman")
+    assert refined.caption_variants["training"] == "ohwx_woman, in red dress, kitchen, holding cup, ohwx womanly look"
 
 
 def test_list_rewrite_keeps_underscored_trigger_word() -> None:

@@ -132,6 +132,16 @@ def test_fragment_rows_are_the_buckets() -> None:
     assert any(result_to_rows(a, r).fragments for a, r in _dataset())
 
 
+def test_malformed_buckets_neither_crash_nor_split_into_characters() -> None:
+    """A source that is not a mapping is skipped; a category that is not a list yields no fragments."""
+    buckets = {"tags": ["beach"], "prose": {"setting": "on a beach", "pose": {"k": "v"}, "action": ["walking", 3]}}
+    result = CaptionResult(final_caption="a", metadata={"buckets": buckets})
+    rows = result_to_rows(ExportAsset(sha256="ab" * 32, name="a.jpg"), result)
+    assert [(r["source"], r["category"], r["position"], r["fragment"]) for r in rows.fragments] == [
+        ("prose", "action", 0, "walking")
+    ]
+
+
 def test_location_is_dropped_from_exif_at_any_depth() -> None:
     """GPS and other location fields never reach a row; everything else does, and the input is not modified."""
     before = json.dumps(EXIF, sort_keys=True)
@@ -150,6 +160,27 @@ def test_location_is_dropped_from_mappings_inside_lists() -> None:
     exif = {"regions": [{"GPSLatitude": 1.5, "name": "face"}], "pair": ({"City": "London"}, 3)}
     assert drop_location(exif) == {"regions": [{"name": "face"}], "pair": ({}, 3)}
     assert exif["regions"][0]["GPSLatitude"] == 1.5  # the input is not modified
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["IPTC:City", "XMP-photoshop:City", "XMP-photoshop:Country", "IPTC:Province-State", "Xmp.photoshop.City",
+     "Iptc.Application2.CountryName", "XMP:CountryCode", "IPTC:Sub-location"],
+)  # fmt: skip
+def test_a_namespaced_location_key_is_dropped(key: str) -> None:
+    """exiftool's group prefix or Exiv2's dotted path does not hide a city, state or country."""
+    assert drop_location({key: "London", "XMP-photoshop:Credit": "me"}) == {"XMP-photoshop:Credit": "me"}
+
+
+def test_no_comment_promises_a_unique_name() -> None:
+    """``asset.name`` has no UNIQUE constraint, so the comments an agent reads must not say it is unique."""
+    from argus_lens.exporters.dataset import COMMENT_STATEMENTS, SCHEMA_STATEMENTS
+
+    assert not any("UNIQUE" in statement and "name" in statement for statement in SCHEMA_STATEMENTS)
+    comments = [s for s in COMMENT_STATEMENTS if "lens.asset IS" in s or "lens.asset.name IS" in s]
+    assert len(comments) == 2
+    assert all("(unique)" not in s and "Unique." not in s for s in comments)
+    assert "sha256 is the identity" in comments[1]
 
 
 def test_rows_do_not_alias_the_result() -> None:
@@ -172,6 +203,21 @@ def test_every_row_has_its_tables_primary_key() -> None:
 
 
 # --- the Postgres exporter ---
+
+
+def test_change_feed_trigger_announces_a_moved_key_as_a_delete() -> None:
+    """The feed trigger writes a delete for OLD's key when an UPDATE changes the key, not only a write for NEW's."""
+    from argus_lens.exporters.dataset import SCHEMA_STATEMENTS
+
+    (trigger,) = [s for s in SCHEMA_STATEMENTS if "CREATE OR REPLACE FUNCTION lens.record_caption_change()" in s]
+    body = " ".join(trigger.split())
+    assert (
+        "IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND (OLD.asset_sha256, OLD.version) IS DISTINCT FROM "
+        "(NEW.asset_sha256, NEW.version)) THEN INSERT INTO lens.caption_change (asset_sha256, version, op) "
+        "VALUES (OLD.asset_sha256, OLD.version, 'delete');"
+    ) in body
+    assert "IF TG_OP <> 'DELETE' THEN INSERT INTO lens.caption_change" in body
+
 
 PG_URL = os.environ.get("LENS_TEST_PG_URL")
 needs_pg = pytest.mark.skipif(not PG_URL, reason="set LENS_TEST_PG_URL to run the Postgres exporter tests")
@@ -293,6 +339,26 @@ def test_postgres_change_feed_records_each_write_and_delete_in_order(exporter) -
     ]  # fmt: skip
     assert [r["seq"] for r in feed] == sorted(r["seq"] for r in feed)
     assert exporter.read_changes(after=feed[-1]["seq"]) == []
+
+
+@needs_pg
+def test_postgres_change_feed_announces_a_key_changing_update_as_delete_then_write(exporter) -> None:
+    """An UPDATE that moves a caption to another version deletes the old key in the feed, then writes the new one."""
+    import psycopg
+
+    rows = _all_rows()[0]
+    sha = rows.asset["sha256"]
+    exporter.write(rows)
+    start = max(row["seq"] for row in exporter.read_changes())
+    with psycopg.connect(PG_URL, autocommit=True) as other:
+        for child in ("caption_variant", "caption_fragment"):  # no ON UPDATE CASCADE: the key moves childless
+            other.execute(f"DELETE FROM lens.{child} WHERE asset_sha256 = %s", (sha,))
+        other.execute("UPDATE lens.caption SET version = 5 WHERE asset_sha256 = %s AND version = 1", (sha,))
+        other.execute("UPDATE lens.caption SET final_caption = 'edited' WHERE asset_sha256 = %s", (sha,))
+    feed = exporter.read_changes(after=start)
+    assert [(r["asset_sha256"], r["version"], r["op"]) for r in feed] == [
+        (sha, 1, "delete"), (sha, 5, "write"), (sha, 5, "write"),
+    ]  # fmt: skip
 
 
 @needs_pg

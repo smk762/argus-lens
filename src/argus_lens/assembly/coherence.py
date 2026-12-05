@@ -17,8 +17,10 @@ the CLIP-style variants) and ``"prose"`` (sentences, ``training_prose``).
 from __future__ import annotations
 
 import re
+from typing import Any
 
-# Words that cannot end a fragment ("holding a", "in front of", "and").
+# Words that cannot end a fragment ("holding a", "in front of", "and"). Not "her": unlike "his" or "their" it is
+# also an object pronoun, and "a man embracing her" ends correctly on it.
 _TRAILING_FUNCTION_WORDS: frozenset[str] = frozenset(
     {
         "a",
@@ -46,7 +48,6 @@ _TRAILING_FUNCTION_WORDS: frozenset[str] = frozenset(
         "were",
         "has",
         "have",
-        "her",
         "his",
         "their",
         "its",
@@ -63,18 +64,53 @@ _TRAILING_FUNCTION_WORDS: frozenset[str] = frozenset(
 _LEADING_CONNECTIVES = re.compile(r"^(?:and|or|but|while|whereas|as well as|which is|who is|which|who|also)\s+", re.I)
 _PRONOUN_ONLY = re.compile(r"^(?:she|he|they|it|her|him|them|this|that|there)\W*$", re.I)
 _LEADING_PRONOUN = re.compile(r"^(She|He)\s+(?=\w)")
-_HEDGES: tuple[tuple[re.Pattern[str], str], ...] = (
+# Plural subjects, irregular plural nouns included: they don't end in -s, so "the people may be" would read singular.
+_PLURAL_SUBJECTS = frozenset(
+    {"they", "we", "you", "these", "those", "both", "many", "several", "some"}
+    | {"people", "children", "men", "women", "police", "feet", "teeth", "mice", "geese", "cattle"}
+)
+_SINGULAR_SUBJECTS = frozenset({"he", "she", "it", "this", "that", "one", "someone", "something", "everything"})
+
+
+def _modal_be(match: re.Match[str]) -> str:
+    """``<word> may be`` with the hedge dropped: ``is`` after a singular subject, ``are`` after a plural one.
+
+    A noun's number is only guessed: a plain ``-s`` ending ("trees") reads plural, so the hedge is left alone
+    there rather than risk "the trees is". ``glass``, ``bus`` and ``status`` read singular.
+    """
+    word = match.group(1)
+    lowered = word.lower()
+    if lowered in _PLURAL_SUBJECTS:
+        return f"{word} are"
+    if lowered in _SINGULAR_SUBJECTS or not lowered.endswith("s") or lowered.endswith(("ss", "us", "is")):
+        return f"{word} is"
+    return match.group(0)
+
+
+# A field label at the start of a line: one to three words, the first capitalised and not an article or a
+# pronoun, so "A woman holds a sign reading: Welcome home" is a sentence, not a label.
+_LABEL = re.compile(
+    r"^\s*(?!(?:A|An|The|This|That|These|Those|She|He|It|They|There|Here|We|I)\b)"
+    r"[A-Z][\w&-]*(?:[ /][\w&-]+){0,2}:\s+",
+    re.M,
+)
+# A bare "appear/seem to be" becomes "are" only after a subject: after an auxiliary or a negation
+# ("does not appear to be", "would seem to be") the rewrite would leave "does not are", so it is left alone.
+_AUXILIARIES = ("do", "does", "did", "not", "cannot", "can", "could", "would", "will", "shall", "should", "may")
+_NO_AUX_BEFORE = "".join(rf"(?<!\b{w}\s)" for w in (*_AUXILIARIES, "might", "must")) + r"(?<!n't\s)"
+_HEDGES: tuple[tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\bwhat (?:appears|seems) to be\s+", re.I), ""),
     (re.compile(r"\b(?:appears|seems) to be\b", re.I), "is"),
-    (re.compile(r"\b(?:appear|seem) to be\b", re.I), "are"),
+    (re.compile(_NO_AUX_BEFORE + r"\b(?:appear|seem) to be\b", re.I), "are"),
     (re.compile(r"\b(?:possibly|probably|perhaps|presumably|likely)\s+", re.I), ""),
-    (re.compile(r"\b(?:may|might|could) be\b", re.I), "is"),
+    # The modal says nothing about number, so the word before it decides "is" or "are" (_modal_be).
+    (re.compile(r"\b(\w+)\s+(?:may|might|could) be\b", re.I), lambda m: _modal_be(m)),
 )
 _MARKDOWN = (
     (re.compile(r"\*\*|__|`"), ""),
     (re.compile(r"^\s*#{1,6}\s*", re.M), ""),
     (re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+", re.M), ""),
-    (re.compile(r"^\s*[A-Z][\w /&-]{0,30}:\s+", re.M), ""),  # "Subject: ..." / "Setting: ..."
+    (_LABEL, ""),  # "Subject: ..." / "Setting: ..." / "Hair color: ..."
 )
 # Sentence-initial captioner openers: "In this image, ...", "The photo depicts ...",
 # "Photograph of ...". Removed with the following text re-capitalised.
@@ -102,8 +138,16 @@ _SUBJECTLESS_PREDICATE = re.compile(
     r"^(?!(?:she|he|they|it|the|a|an|this|that|one|another|two|three|her|his|their)\b)[\w\s-]+?\s+and\s+(?:is|are|was|were)\b",
     re.I,
 )
+# Common nouns that end in -ing: a sentence opening on one has its subject ("Ceiling lamps hang overhead.").
+_ING_NOUNS = (
+    "awning", "bedding", "building", "ceiling", "clothing", "earring", "evening", "icing", "king", "landing",
+    "lightning", "morning", "offspring", "painting", "pudding", "railing", "ring", "sibling", "siding", "spring",
+    "string", "thing", "viking", "wedding", "wing",
+)  # fmt: skip
 # Sentence opening on a participle with no subject: "Smiling at the camera."
-_GERUND_START = re.compile(r"^[A-Z]?[a-z]+ing\b(?![^.]*\b(?:is|are|was|were)\b)")
+_GERUND_START = re.compile(
+    r"^(?!(?i:" + "|".join(_ING_NOUNS) + r")\b)[A-Z]?[a-z]+ing\b(?![^.]*\b(?:is|are|was|were)\b)"
+)
 # Person nouns that head a phrase. In a list fragment with no function word,
 # one of these followed by more words means a missing comma: "man beard",
 # "woman geisha kimono", "army soldier horse officer man" (#86).
@@ -207,9 +251,10 @@ def end_sentence(body: str) -> str:
     """
     if not body.strip():
         return body
-    if body.rstrip(_CLOSERS)[-1:] in (".", "!", "?"):
+    stripped = body.rstrip()  # trailing whitespace hides an existing terminator: "A cat sat. " is ended
+    if stripped.rstrip(_CLOSERS)[-1:] in (".", "!", "?"):
         return body
-    return body + "."
+    return stripped + "."
 
 
 def _words(text: str) -> list[str]:
@@ -262,26 +307,54 @@ def clean_prose(prose: str) -> tuple[str, list[str]]:
     ("appears to be" -> "is", drops "possibly"). Returns ``(text, notes)``.
     """
     notes: list[str] = []
-    text = prose
-    for pattern, repl in _MARKDOWN:
-        new = pattern.sub(repl, text)
-        if new != text:
+    # Per line, so a bullet, heading or label line is known for what it was once its marker is gone.
+    lines: list[tuple[str, bool]] = []
+    for raw in prose.splitlines():
+        structured = bool(_STRUCTURED_LINE.match(raw) or _LABEL.match(raw))
+        line = raw
+        for pattern, repl in _MARKDOWN:
+            line = pattern.sub(repl, line)
+        if line != raw:
             notes.append("markdown")
-            text = new
+        if line.strip():
+            lines.append((line.strip(), structured))
+    text = _join_lines(lines)
     for pattern, repl in _HEDGES:
         new = pattern.sub(repl, text)
         if new != text:
             notes.append("hedge")
             text = new
-    # Bullet lines become sentences rather than one run-on line.
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    text = " ".join(line if line[-1] in ".!?" else f"{line}." for line in lines)
     text = re.sub(r"\s+", " ", text).strip()
     new = _OPENER.sub(r"\1", text)
     if new != text:
         notes.append("opener")
         text = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), new)
     return text, sorted(set(notes))
+
+
+# A line that was a bullet, a numbered item or a heading before its marker was stripped.
+_STRUCTURED_LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)]|#{1,6})\s+")
+# A line that already ends a sentence, a closing quote or bracket after the stop included: '"hi."', "(red)."
+_ENDS_SENTENCE = re.compile(r"[.!?][\"'”’)\]]*$")
+
+
+def _join_lines(lines: list[tuple[str, bool]]) -> str:
+    """Join ``(line, was_structured)`` pairs into one text.
+
+    Bullet, heading and label lines become sentences, rather than one run-on line. A plain line that runs on
+    into a plain line starting in lowercase was hard-wrapped and is joined with a space. A trailing ``:``,
+    ``,`` or ``;`` ends a sentence as a full stop, not before one.
+    """
+    out: list[str] = []
+    for index, (line, structured) in enumerate(lines):
+        following = lines[index + 1] if index + 1 < len(lines) else None
+        if _ENDS_SENTENCE.search(line):
+            out.append(line)
+        elif following and not structured and not following[1] and following[0][:1].islower():
+            out.append(line)  # wrapped prose: the sentence continues on the next line
+        else:
+            out.append(line[:-1] + "." if line[-1] in ":,;" else f"{line}.")
+    return " ".join(out)
 
 
 def repair_fragment(fragment: str, *, standalone: bool = True, pronoun_lead: bool = True) -> str:

@@ -211,7 +211,7 @@ def test_folder_endpoint_honours_backend(tmp_path: Path) -> None:
 
 def test_admin_unload_frees_switched_engines_too() -> None:
     """/admin/unload frees every pooled engine, and /health lists what's resident."""
-    client = _client()
+    client = _client(admin_open_without_token=True)  # a loopback serve, no token
     assert _caption(client, backend="alt").status_code == 200
     assert client.get("/health").json()["gpu"]["resident"] == ["alt"]
     assert client.post("/admin/unload").json()["unloaded"] is True

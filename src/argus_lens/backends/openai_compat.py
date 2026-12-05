@@ -138,6 +138,7 @@ class OpenAICompatBackend(CloudBackend):
     name = "openai-compat"
     style = "photo"
     env_var = "ARGUS_OPENAI_COMPAT_API_KEY"
+    remote_model = True  # a model served elsewhere: its calls lease from iris, never under lens's own lease (#200)
     estimated_cost_per_image = 0.0
 
     def __init__(
@@ -227,7 +228,11 @@ class OpenAICompatBackend(CloudBackend):
         if self._temperature is not None:
             payload["temperature"] = self._temperature
 
-        return _extract_content(self._remote.post_json("/chat/completions", payload))
+        from argus_lens.remote_gpu import remote_call  # noqa: PLC0415
+
+        # Under an engine's caption, an Ollama iris serves is leased (ollama:<model>) and maybe placed elsewhere (#200).
+        with remote_call("prose", self.model_id, self._base_url) as url:
+            return _extract_content(self._remote.post_json("/chat/completions", payload, base_url=url))
 
     def unload(self) -> None:
         """Close the HTTP client and drop the reference."""

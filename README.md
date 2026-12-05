@@ -117,7 +117,7 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 - **Tests.** About 1,500, run twice in CI: without torch, and again with CPU torch so the model-gated tests run.
 - **Rules with a named test.** Each thing that must never happen (a batch overwriting a caption on a name
   collision, a fetch reaching an internal address, a failed OCR read silently dropping a claim) is listed in
-  [CLAUDE.md](https://github.com/smk762/argus-lens/blob/dev/CLAUDE.md) beside the test that enforces it.
+  [INVARIANTS.md](https://github.com/smk762/argus-lens/blob/dev/INVARIANTS.md) beside the test that enforces it.
 - **Measured, not asserted.** The caption eval scores a change against a baseline. A second eval asks whether
   an agent can answer questions about exported captions, in three arms over 40 checked tasks:
 
@@ -137,11 +137,18 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 
 - The server binds to `127.0.0.1` by default. Its caption endpoints have no authentication, so expose it only
   on a network you trust. Cross-site writes are refused whatever the CORS setting.
+- `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN`. Without it the route is closed, unless the server is bound to
+  loopback only; the Docker images bind `0.0.0.0`, so set the token there.
 - URL fetches are fenced against internal addresses, and folder and manifest paths cannot leave the source root.
 - No Python from a model repository runs unless `HF_TRUST_REMOTE_CODE=true` is set.
 
 Details are in [HTTP server](https://github.com/smk762/argus-lens/blob/dev/docs/server.md) and
 [Backends and prompts](https://github.com/smk762/argus-lens/blob/dev/docs/backends.md#remote-code-trust_remote_code).
+
+## Decisions
+
+[Architecture decision records](https://github.com/smk762/argus-lens/blob/dev/docs/adr/README.md) say why lens is built
+the way it is, one decision per file.
 
 ## Part of the Argus suite
 

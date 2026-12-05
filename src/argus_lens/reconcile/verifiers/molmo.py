@@ -12,7 +12,8 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from argus_lens.reconcile.gpu_lease import model_lease
+from argus_lens.backends._download import prefetch_hf_snapshot
+from argus_lens.reconcile.gpu_lease import Prefetch, model_lease
 from argus_lens.reconcile.questions import answer_budget, build_question, parse_answer
 from argus_lens.reconcile.types import Verdict
 from argus_lens.remote_code import ENV_VAR, RemoteCodeRefused, resolve_trust_remote_code
@@ -57,11 +58,18 @@ class MolmoVerifier:
         self._processor = None
         self._load_lock = threading.Lock()
         self._cold_start_lock = threading.Lock()  # single-flights a cold load's lease (model_lease)
+        self._prefetch = Prefetch(self.prefetch)
+
+    def prefetch(self) -> None:
+        """Fetch Molmo's weights into the HF cache, outside the GPU lease (#191)."""
+        prefetch_hf_snapshot(self.model_id)
 
     def _answer(self, image: Image.Image, question: str, max_new_tokens: int = 20) -> str:
         """Return Molmo's free-text answer to *question* about *image*."""
         if self._answer_fn is not None:
             return self._answer_fn(image, question)
+        if self._model is None:
+            self._prefetch.ensure()  # network-bound: never under the GPU lease (#191)
         # Reconciling runs outside the caption's lease (#183), so the model call takes its own.
         with model_lease(
             self.device,

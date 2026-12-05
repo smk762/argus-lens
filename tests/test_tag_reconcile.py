@@ -284,6 +284,10 @@ def test_refine_accepts_a_hue_the_prose_states_with_modifiers_between() -> None:
         ("man, white hair", "man", "a man in a white shirt and black hair band.", ["white hair"]),
         ("man, white", "man, white", "", []),
         ("His beard is white. The man smiles", "man, white beard", "", []),  # no "white the" across sentences
+        ("His beard is white, the man smiles", "man, white beard", "", []),  # nor across a comma
+        ("a beard white with age", "man, white beard", "", []),  # a hue before a function word is bare
+        ("a beard white with age", "man, beard", "", ["white"]),  # bare, and still checked
+        ("a black, curly beard", "man, black background, beard", "", ["black curly"]),  # a comma is no break
         ("man, red hair", "man, bored hair", "", ["red hair"]),  # tag match is whole words
         ("man, white hair", "man, white hairband", "", ["white hair"]),
     ],

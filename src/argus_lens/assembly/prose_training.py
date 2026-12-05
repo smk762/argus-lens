@@ -48,7 +48,8 @@ _ID_PIVOT = (
 _ID_NP = (
     # (?![\w-]), not \b: "off-white" and "up-swept" are modifiers, not the pivots "off" and "up".
     rf"(?:{_ID_DETERMINER}\s+)?(?:(?!(?:{_ID_PIVOT}|{_ID_DETERMINER})(?![\w-]))[\w-]+\s+){{0,4}}?"
-    rf"{_IDENTITY_NOUNS}{_ID_TAIL}"
+    # (?![\w-]) after the noun too: "skin-tight sleeves" and "a hair-tie" are not "skin" and "hair".
+    rf"{_IDENTITY_NOUNS}(?![\w-]){_ID_TAIL}"
 )
 _ID_LIST = rf"{_ID_NP}(?:\s*(?:,\s*(?:and\s+)?|\s+and\s+){_ID_NP})*"
 _IDENTITY_PHRASE = re.compile(
@@ -70,7 +71,7 @@ _COORDINATED_IDENTITY = re.compile(
 _ADJECTIVE_COMMA = re.compile(
     r"\b((?:with|has|have|had|a|an|the|his|her|their|its)\s+(?:[\w-]+\s+)?[\w-]+),\s+"
     r"(?=(?!(?:and|or|but|her|his|their|its|the|a|an|she|he|they|it)\b)"
-    rf"(?:[\w-]+,?\s+){{0,3}}(?:{_IDENTITY_NOUNS}|features|face|expression)\b)",
+    rf"(?:[\w-]+,?\s+){{0,3}}(?:{_IDENTITY_NOUNS}|features|face|expression)(?![\w-]))",
     re.IGNORECASE,
 )
 _LEADING_CONJUNCTION = re.compile(r"^(?:and|but|while|whereas)\s+", re.IGNORECASE)

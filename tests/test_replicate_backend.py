@@ -18,11 +18,20 @@ class _FakeClient:
     output: object = "a caption"
 
     def __init__(self, api_token: str) -> None:
-        """Record the token the backend authorised with."""
+        """Record the token the backend authorised with, the refs run and the models looked up."""
         self.api_token = api_token
+        self.ran: list[str] = []
+        self.looked_up: list[str] = []
+        self.models = types.SimpleNamespace(get=self._get_model)
+
+    def _get_model(self, ref: str) -> object:
+        """A model whose latest version is ``v1``."""
+        self.looked_up.append(ref)
+        return types.SimpleNamespace(latest_version=types.SimpleNamespace(id="v1"))
 
     def run(self, ref: str, input: dict) -> object:  # noqa: A002 - mirrors the SDK signature
-        """Return the class-level canned output."""
+        """Record *ref* and return the class-level canned output."""
+        self.ran.append(ref)
         return type(self).output
 
 
@@ -81,3 +90,42 @@ def test_dict_output_without_text_raises(fake_replicate, monkeypatch):
     fake_replicate.output = {"img": "https://example/x.png"}
     with pytest.raises(ValueError, match="no text field"):
         ReplicateBackend().caption_image(_img())
+
+
+@pytest.mark.parametrize(
+    "output",
+    [b"hi", bytearray(b"hi"), [b"chunk", b"chunk"], [{"text": "a"}, {"text": "b"}], iter([1, 2])],
+)
+def test_binary_or_non_text_output_raises(fake_replicate, monkeypatch, output):
+    """Bytes (which iterate as ints) or a stream of non-text items is an error, not a caption like "104105"."""
+    monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
+    fake_replicate.output = output
+    with pytest.raises(ValueError, match="not text"):
+        ReplicateBackend().caption_image(_img())
+
+
+def test_none_output_raises_rather_than_captioning_none(fake_replicate, monkeypatch):
+    """A prediction with no output is an error, never the literal caption "None"."""
+    monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
+    fake_replicate.output = None
+    with pytest.raises(ValueError, match="no output"):
+        ReplicateBackend().caption_image(_img())
+
+
+def test_a_bare_model_ref_runs_pinned_to_its_latest_version(fake_replicate, monkeypatch):
+    """A community model needs ``owner/name:version``: the default is resolved once, then reused."""
+    monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
+    backend = ReplicateBackend()
+    backend.caption_image(_img())
+    backend.caption_image(_img())
+    assert backend._client.ran == ["lucataco/florence-2-large:v1"] * 2
+    assert backend._client.looked_up == ["lucataco/florence-2-large"]
+    assert backend.model_id == "lucataco/florence-2-large"  # provenance still names the configured model
+
+
+def test_a_versioned_model_ref_runs_as_given(fake_replicate, monkeypatch):
+    """An explicit version is never looked up or replaced."""
+    monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
+    backend = ReplicateBackend(model_id="owner/model:abc123")
+    backend.caption_image(_img())
+    assert backend._client.ran == ["owner/model:abc123"] and backend._client.looked_up == []

@@ -20,6 +20,8 @@ docker run -p 8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:lates
 
 Folder browsing and captioning are confined to the mounted `/data` (override with `LENS_SOURCE_PATH`).
 
+It installs the same extras as the compose build (`server,local,openai,replicate,lineage`), so lineage recording (`LENS_RECORD_LINEAGE=1`) works in it. Build with `--build-arg EXTRAS=server,openai,replicate` for a light cloud-only image.
+
 ## Configuration
 
 Copy or create a `.env` file for the Docker deployment:
@@ -36,12 +38,12 @@ Copy or create a `.env` file for the Docker deployment:
 | `ARGUS_ALLOWED_BACKENDS` | -- | Comma-separated backends a caption request may pick with `backend` (the default is always allowed; unset: any registered backend) |
 | `ARGUS_IDLE_UNLOAD_S` | -- | Free the model's VRAM after this many idle seconds; it reloads on the next caption (unset: stay loaded). Leave unset with the broker |
 | `ARGUS_GPU_BROKER_URL` / `ARGUS_GPU_BROKER_TOKEN` | -- | The argus-iris broker and its caller token; the URL alone selects the broker, with the host-wide lease as its fallback. See [GPU sharing](gpu-sharing.md) |
-| `ARGUS_ADMIN_TOKEN` | -- | Bearer token for `POST /admin/unload` (`Authorization: Bearer <token>`, checked by `argus_cortex.auth`; a missing or wrong token is a `401`; unset: open) |
+| `ARGUS_ADMIN_TOKEN` | -- | Bearer token for `POST /admin/unload` (`Authorization: Bearer <token>`, checked by `argus_cortex.auth`; a missing or wrong token is a `401`; unset: `503`, because the images bind `0.0.0.0`. Set it whenever iris evicts lens) |
 | `ARGUS_MODEL_IDLE_SECONDS` | `300` | Idle seconds before the shared WD14/RAM++/BLIP-2 model cache evicts an unused model |
 | `LENS_CORS_ORIGINS` | -- | Comma-separated origins allowed CORS and cross-site writes (the image runs `--cors`, which trusts only `localhost:3000`) |
 | `LENS_TRUSTED_HOSTS` | -- | Comma-separated host names (no port) this server is reached by; a page served from this host may write only when it is an IP, `localhost`, or listed here |
 | `LENS_READ_ONLY` | -- | `1` refuses sidecar/XMP writes, Immich pulls and write-back with a 403 (advertised as `read_only` on `/health`) |
-| `LENS_URL_ALLOWED_HOSTS` | -- | Comma-separated `host` or `host:port` entries `POST /caption/url` may fetch even when they resolve to a private/LAN address, e.g. `immich.lan` or `immich.lan:2283` (a bare host allows any port; unset: only public addresses) |
+| `LENS_URL_ALLOWED_HOSTS` | -- | Comma-separated `host` or `host:port` entries `POST /caption/url` may fetch even when they resolve to a private/LAN address, e.g. `immich.lan` or `immich.lan:2283` (a bare host allows every port on it, admin ports included, so prefer `host:port`; unset: only public addresses) |
 | `LENS_MAX_UPLOAD_MB` | `50` | Largest file a caption request may upload, per file (images on `/caption`, `/caption/batch`, `/caption/stream`; the manifest on `/caption/manifest[/stream]`); over it is a `413` |
 | `LENS_URL_FETCH` | `on` | `off` refuses every `POST /caption/url` fetch (clients upload bytes to `/caption` instead) |
 | `LENS_SOURCE_PATH` | `/data/images` | Host image folder mounted read-write at `/data/images` for the folder picker and `POST /caption/folder`; `.txt` sidecars are written next to the images |

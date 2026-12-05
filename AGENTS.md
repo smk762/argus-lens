@@ -3,8 +3,10 @@
 
 Do not wait for a pasted brief — fetch the audit packs for `argus-lens` yourself.
 
-The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host/IP is in the local `.env`
-(see `.env.example`, placeholder `http://<AUDIT_HOST>:8765`); read it there, don't guess.
+The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`. The real host is in the local `.env`
+(see `.env.example`, placeholder `https://<AUDIT_HOST>:8765`); read it there, don't guess.
+It must be an `https://` URL: never send `X-API-Token` to an `http://` base URL, since anyone on the network
+path could read the token. If the configured URL is `http://`, stop and ask the user instead of calling it.
 
 1. **Bundle (one call):** `GET $AI_AUDIT_PUBLIC_BASE_URL/audit/packs/bundle?repo=argus-lens`
    (world model + ranked specialist packs + token-capped `briefs_markdown`;

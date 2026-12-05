@@ -174,6 +174,24 @@ def _tokens(text: str) -> list[str]:
     return [t for t in (re.sub(r"[^\w]", "", w).lower() for w in text.split()) if t]
 
 
+def _reads_whole(needle: str, transcript: str, *, anywhere: bool) -> bool:
+    """Whether normalised *needle* occurs in normalised *transcript*: *anywhere*, or else on its word boundaries."""
+    if anywhere:
+        return needle in normalize_text(transcript)
+    joined, starts, ends = "", set(), set()
+    for word in transcript.split():
+        if norm := normalize_text(word):
+            starts.add(len(joined))
+            joined += norm
+            ends.add(len(joined))
+    at = joined.find(needle)
+    while at != -1:
+        if at in starts and at + len(needle) in ends:
+            return True
+        at = joined.find(needle, at + 1)
+    return False
+
+
 def is_confirmed(claim: str, transcript: str) -> bool:
     """True when every significant word of *claim* appears (fuzzily) in *transcript*.
 
@@ -182,14 +200,18 @@ def is_confirmed(claim: str, transcript: str) -> bool:
     noise. Words OCR ran together ("HENRIBECQUEREL") still match as substrings,
     and a claim of two or more words also matches whole with spaces and
     punctuation removed (``normalize_text``), so "N.Y. PUBLIC LIBRARY" is read
-    in "N.Y.PUBLIC LIBRARY" although "ny" is no token of its own there. One
-    word never matches that way: "and" is not read in "stand".
+    in "N.Y.PUBLIC LIBRARY" although "ny" is no token of its own there. A
+    claim of short tokens only must match whole on the transcript's word
+    boundaries, or it would be read across words by chance ("Al Ma" is not in
+    "Normal Mail"). One word never matches that way: "and" is not read in "stand".
     """
     claim, transcript = _fold(claim), _fold(transcript)
     words = [t for t in _tokens(claim) if t not in _TITLE_WORDS]
     if not words:
         return True
-    if len(words) > 1 and normalize_text(" ".join(words)) in normalize_text(transcript):
+    if len(words) > 1 and _reads_whole(
+        normalize_text(" ".join(words)), transcript, anywhere=any(len(w) > 3 for w in words)
+    ):
         return True
     read = _tokens(transcript)
     joined = "".join(read)

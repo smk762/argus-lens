@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import json
 import math
 import os
 import threading
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -62,8 +63,20 @@ _PULL_CONCURRENCY = 4  # parallel Immich downloads per /immich/pull request
 _LOCALHOST_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 # Per-file cap on uploaded images and manifests, in MB (LENS_MAX_UPLOAD_MB).
 DEFAULT_MAX_UPLOAD_MB = 50.0
-# /admin/unload: Authorization: Bearer $ARGUS_ADMIN_TOKEN, open when the variable is unset.
-_require_admin = bearer("ARGUS_ADMIN_TOKEN", open_when_unset=True)
+# /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503) unless
+# create_app is told the server listens on loopback only (ADR 0016).
+_ADMIN_TOKEN_VAR = "ARGUS_ADMIN_TOKEN"
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether a bind address listens on loopback only (``127.0.0.1``, ``::1``, ``localhost``)."""
+    host = host.strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class CaptionURLRequest(BaseModel):
@@ -150,8 +163,16 @@ _IMMICH_UPSTREAM_ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyErr
 
 
 def _immich_502(exc: Exception) -> HTTPException:
-    """502 for a failed or garbled Immich exchange."""
-    return HTTPException(status_code=502, detail=f"Immich request failed: {exc!r}")
+    """502 for a failed or garbled Immich exchange.
+
+    The client gets the exception class and any upstream status, never the exception text: that can carry the
+    internal Immich URL or a fragment of the upstream body. The full error is logged here instead.
+    """
+    logger.warning("immich_request_failed", error=repr(exc))
+    detail = f"Immich request failed ({type(exc).__name__}"
+    if isinstance(exc, httpx.HTTPStatusError):
+        detail += f", upstream status {exc.response.status_code}"
+    return HTTPException(status_code=502, detail=detail + ")")
 
 
 def _immich_album_assets(
@@ -192,6 +213,7 @@ class _SharedClients:
         self._clients = [c for c in clients if c is not None]
         self._lock = threading.Lock()
         self._users = 1  # the stream's own hold, given up by release()
+        self._released = False
         self._closed = False
 
     async def run(self, fn: Any, *args: Any) -> Any:
@@ -211,7 +233,15 @@ class _SharedClients:
         return await asyncio.to_thread(_call)
 
     def release(self) -> None:
-        """Give up the stream's hold: the clients close now, or when the last running thread returns."""
+        """Give up the stream's hold: the clients close now, or when the last running thread returns.
+
+        Idempotent: the stream's generator and its response both call it, and only the first call counts, so
+        a second never takes away a running thread's hold.
+        """
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
         self._release()
 
     def _release(self) -> None:
@@ -223,6 +253,26 @@ class _SharedClients:
             self._closed = True
         for client in self._clients:
             client.close()
+
+
+class _ReleasingStreamingResponse(StreamingResponse):
+    """A ``StreamingResponse`` that runs *on_close* once the response is over, whether or not its body ever started.
+
+    A generator's ``finally`` runs only once the generator has started: a client that disconnects before the first
+    chunk would leave whatever that ``finally`` frees (the Immich connection pools) open. Starlette always calls the
+    response, so releasing here as well ties the clean-up to the response's lifetime.
+    """
+
+    def __init__(self, content: Any, *, on_close: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Send the response, then run *on_close*, even when sending failed or was cancelled."""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
 
 
 def _result_to_dict(result: CaptionResult) -> dict[str, Any]:
@@ -543,20 +593,25 @@ def _count_images(directory: Path, cap: int = _COUNT_CAP) -> int:
 
 
 def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
-    """List sub-directories (with recursive image counts) under root/rel."""
+    """List sub-directories (with recursive image counts) under root/rel, by paths relative to *root* only."""
     base = _resolve_within(root, rel)
     if not base.is_dir():
         raise HTTPException(status_code=404, detail=f"not a directory: {rel or '.'}")
 
     folders: list[dict[str, Any]] = []
     direct_images = 0
+    root_resolved = root.resolve()
     try:
         for entry in sorted(base.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_dir() and not entry.name.startswith("."):
                 sub_rel = str(Path(rel) / entry.name) if rel else entry.name
                 try:
+                    resolved = entry.resolve()
+                    if not resolved.is_relative_to(root_resolved):
+                        # A symlink out of the root: listing it would disclose its target and walk a foreign tree.
+                        logger.info("browse_folder_outside_root", path=str(entry))
+                        continue
                     subfolders = sum(1 for c in entry.iterdir() if c.is_dir() and not c.name.startswith("."))
-                    abs_path = str(entry.resolve())
                 except OSError as exc:
                     # One unreadable/vanished child (permissions, stale mount,
                     # deleted mid-scan) must not hide its readable siblings.
@@ -566,7 +621,6 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
                     {
                         "name": entry.name,
                         "rel_path": sub_rel,
-                        "abs_path": abs_path,
                         "image_count": _count_images(entry),
                         "subfolder_count": subfolders,
                     }
@@ -581,10 +635,9 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
         parent_path = str(Path(rel).parent)
         parent = "" if parent_path == "." else parent_path
 
+    # Paths are relative to the source root only: the client never needs (or gets) the server's layout.
     return {
-        "root": str(root.resolve()),
         "path": rel,
-        "abs_path": str(base.resolve()),
         "parent": parent,
         "direct_image_count": direct_images,
         "folders": folders,
@@ -622,6 +675,7 @@ def create_app(
     read_only: bool | None = None,
     allowed_backends: list[str] | None = None,
     trusted_hosts: list[str] | None = None,
+    admin_open_without_token: bool = False,
     **kwargs: Any,
 ) -> FastAPI:
     """Create a FastAPI application for image captioning.
@@ -636,6 +690,11 @@ def create_app(
     name (``http://morpheus:8100``) must name it in *trusted_hosts* (or
     ``LENS_TRUSTED_HOSTS``, comma-separated host names, no port), because a
     bare hostname match is what DNS rebinding forges.
+
+    ``/admin/unload`` requires ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``. With
+    the variable unset it answers 503, unless *admin_open_without_token* is set:
+    ``argus-lens serve`` sets it only when it binds a loopback address, so no
+    unconfigured server that the network can reach unloads models for anyone.
 
     *read_only* (or ``LENS_READ_ONLY=1``) refuses every request that would
     write: ``.txt``/``.xmp`` sidecars, Immich pulls to disk and Immich
@@ -658,6 +717,10 @@ def create_app(
         (``gpu-tenant.yaml``) as soon as the model could load, and the broker learns lens's admin token for
         ``/admin/unload``. A no-op unless ``ARGUS_GPU_BROKER_URL`` selects the broker; it never blocks startup.
         """
+        from argus_lens.remote_gpu import check_remote_models
+
+        # A self-hosted remote model iris doesn't manage is a warning (#200); off the loop, never blocking startup.
+        asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
         async with aregistered(engine.coordinator):
             yield
 
@@ -857,13 +920,14 @@ def create_app(
         extra=_health_fields,
     )
 
-    @app.post("/admin/unload", dependencies=[Depends(_require_admin)])
+    require_admin = bearer(_ADMIN_TOKEN_VAR, open_when_unset=admin_open_without_token)
+
+    @app.post("/admin/unload", dependencies=[Depends(require_admin)])
     async def admin_unload() -> dict[str, Any]:
         """Unload the model to free VRAM for a co-resident GPU tenant (#37).
 
-        The model reloads lazily on the next caption. Set ``ARGUS_ADMIN_TOKEN``
-        to require ``Authorization: Bearer <token>`` (otherwise the endpoint is open —
-        keep it off untrusted networks to avoid unload/reload-thrash abuse).
+        The model reloads lazily on the next caption. Needs ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``; with
+        the variable unset it is a 503, except on a server bound to loopback only (``admin_open_without_token``).
         Every engine is unloaded, including backends a request switched to;
         ``unloaded`` is true when any of them freed a model. The reply is cortex's ``ResidentActionReply``
         (``model_state`` after the call); while a caption runs it is 409 with a ``ResidentBusyReply`` and nothing
@@ -1319,7 +1383,14 @@ def create_app(
             # dwarfed by one model call per image, and a cached index would miss images the user
             # just dropped in. It runs in a worker thread (_run), never on the event loop.
             walker = root.rglob("*") if req.recursive else root.iterdir()  # nosemgrep: handler-scans-all
-            images = sorted(p for p in walker if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS)
+            # A symlinked file is followed only while it stays under the source root: one pointing out of it
+            # would have lens read, and caption back, a file outside the fence (ADR 0009).
+            source_resolved = Path(default_source).resolve()
+            images = sorted(
+                p
+                for p in walker
+                if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS and p.resolve().is_relative_to(source_resolved)
+            )
             written: set[Path] = set()
             results: list[dict[str, Any]] = []
             errors: list[dict[str, Any]] = []
@@ -1447,22 +1518,23 @@ def create_app(
             # progress lines still stream in album order.
             plans: list[tuple[str, str, Any]] = []
             seen_names: set[str] = set()
-            for asset in assets:
-                # basename only: an Immich filename can never climb out of dest
-                name = Path(asset["name"]).name
-                if name in seen_names:
-                    # Two assets in this request share a basename: skipping would
-                    # silently drop the second one, so report it as a failure
-                    # (mirrors the sidecar collision handling in _caption_and_write).
-                    plans.append((name, "collision", None))
-                    continue
-                seen_names.add(name)
-                target = dest / name
-                if target.exists():
-                    plans.append((name, "skip", None))
-                else:
-                    plans.append((name, "fetch", asyncio.create_task(_fetch(asset, target))))
+            # Inside the try: a planning error (a filesystem fault on exists()) must still cancel what started.
             try:
+                for asset in assets:
+                    # basename only: an Immich filename can never climb out of dest
+                    name = Path(asset["name"]).name
+                    if name in seen_names:
+                        # Two assets in this request share a basename: skipping would
+                        # silently drop the second one, so report it as a failure
+                        # (mirrors the sidecar collision handling in _caption_and_write).
+                        plans.append((name, "collision", None))
+                        continue
+                    seen_names.add(name)
+                    target = dest / name
+                    if target.exists():
+                        plans.append((name, "skip", None))
+                    else:
+                        plans.append((name, "fetch", asyncio.create_task(_fetch(asset, target))))
                 for i, (name, action, task) in enumerate(plans):
                     line: dict[str, Any] = {"type": "progress", "done": i + 1, "total": total, "name": name}
                     if action == "collision":
@@ -1510,8 +1582,9 @@ def create_app(
                 await asyncio.gather(*pending, return_exceptions=True)
                 clients.release()  # a download still running in its thread keeps the client open until it ends
 
-        return StreamingResponse(
+        return _ReleasingStreamingResponse(
             _ndjson(),
+            on_close=clients.release,
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -1629,8 +1702,9 @@ def create_app(
             finally:
                 clients.release()  # a caption still in its thread finishes its write-back before the clients close
 
-        return StreamingResponse(
+        return _ReleasingStreamingResponse(
             _ndjson(),
+            on_close=clients.release,
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

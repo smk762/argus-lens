@@ -61,6 +61,8 @@ class _FakeQuery:
     async def execute(self) -> Any:
         """Answer from the fake table, or fail in transport while the client is "down"."""
         self.client.reads += 1
+        if isinstance(self.client.down, BaseException):
+            raise self.client.down
         if self.client.down:
             raise httpx.ConnectError("the API is unreachable")
         rows = sorted((r for r in self.client.rows if r["seq"] > self.after), key=lambda r: r["seq"], reverse=self.desc)
@@ -101,7 +103,8 @@ class _FakeClient:
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
-        self.reads, self.down, self.removed = 0, False, []
+        self.reads, self.removed = 0, []
+        self.down: bool | BaseException = False  # True: a transport failure; an exception: raised as the answer
         self.the_channel = _FakeChannel()
 
     def schema(self, name: str) -> _FakeClient:
@@ -266,6 +269,88 @@ def test_an_unreachable_api_loses_nothing_and_the_subscriber_keeps_going() -> No
     asyncio.run(scenario())
 
 
+def _api_error(code: str) -> Exception:
+    """A postgrest APIError as a non-JSON gateway answer (or a PostgREST code) produces it."""
+    from postgrest.exceptions import APIError
+
+    return APIError({"message": "error", "code": code, "hint": None, "details": None})
+
+
+@pytest.mark.parametrize("code", ["502", "503", "504", "429", "PGRST001"])
+def test_a_gateway_error_is_retried_like_an_outage(code: str) -> None:
+    """A 5xx/429 from the gateway (an APIError, not a transport error) keeps the subscriber going."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client, poll_interval=0.05))
+        await collector.settle()
+        client.down = _api_error(code)
+        client.rows += [_row(2), _row(3)]
+        client.the_channel.on_state("CHANNEL_ERROR", RuntimeError("socket dropped"))
+        assert await collector.settle(0.1) == [] and not collector.task.done()
+        client.down = False
+        assert [c.seq for c in await collector.until(2)] == [2, 3]
+        await collector.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_gateway_error_on_the_first_read_is_retried() -> None:
+    """latest_seq replays a 503 instead of raising it, then reads the answer."""
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(4)])
+        client.down = _api_error("503")
+
+        async def recover(_seconds: float) -> None:
+            """The retry wait, during which the gateway comes back."""
+            client.down = False
+
+        subscriber = CaptionChangeSubscriber(client, sleep=recover, base_delay=0.01, poll_interval=60)
+        assert await subscriber.latest_seq() == 4
+        assert client.reads == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("code", ["PGRST301", "42501", "401", "404"])
+def test_an_auth_or_schema_error_still_ends_the_subscriber(code: str) -> None:
+    """A 4xx-class PostgREST error won't clear by waiting: it propagates and the channel is removed."""
+    from postgrest.exceptions import APIError
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        collector = _Collector(_subscriber(client, poll_interval=0.05))
+        await collector.settle()
+        client.down = _api_error(code)
+        client.the_channel.on_state("CHANNEL_ERROR", RuntimeError("socket dropped"))
+        await asyncio.sleep(0.1)
+        assert collector.task.done()
+        with pytest.raises(APIError):
+            collector.task.result()
+        assert client.removed == [client.the_channel]
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_subscribe_still_removes_the_channel() -> None:
+    """A subscribe that raises leaves no channel registered on the shared client."""
+
+    async def refuse(_callback: Any) -> None:
+        raise ConnectionError("the socket would not open")
+
+    async def scenario() -> None:
+        client = _FakeClient([_row(1)])
+        client.the_channel.subscribe = refuse  # type: ignore[method-assign]
+        with pytest.raises(ConnectionError):
+            async with contextlib.aclosing(_subscriber(client).changes()) as changes:
+                async for _change in changes:
+                    pass
+        assert client.removed == [client.the_channel]
+
+    asyncio.run(scenario())
+
+
 def test_resume_from_a_saved_cursor_and_bad_settings() -> None:
     """``after`` picks the starting point; a saved cursor resumes without repeating or skipping."""
 
@@ -282,8 +367,8 @@ def test_resume_from_a_saved_cursor_and_bad_settings() -> None:
         await second.stop()
 
     asyncio.run(scenario())
-    for bad in ({"poll_interval": 0}, {"page": 0}, {"attempts": 0}):
-        with pytest.raises(ValueError, match="poll_interval"):
+    for bad, name in (({"poll_interval": 0}, "poll_interval"), ({"page": 0}, "page"), ({"attempts": 0}, "attempts")):
+        with pytest.raises(ValueError, match=rf"^{name} must"):  # each bad setting is named for itself
             CaptionChangeSubscriber(object(), **bad)
 
 
@@ -310,12 +395,19 @@ class _Proxy:
         if not self.accepting:
             writer.transport.abort()
             return
+        self.writers.add(writer)  # before the upstream dial, so a cut() while it is pending aborts this one too
         try:
             up_reader, up_writer = await asyncio.open_connection(self.host, self.port)
         except OSError:
+            self.writers.discard(writer)
             writer.transport.abort()
             return
-        self.writers |= {writer, up_writer}
+        if not self.accepting or writer.transport.is_closing():
+            self.writers.discard(writer)
+            writer.transport.abort()
+            up_writer.transport.abort()
+            return
+        self.writers.add(up_writer)
 
         async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter, count: bool) -> None:
             try:
@@ -347,6 +439,46 @@ class _Proxy:
         self.cut()
         self.server.close()
         await self.server.wait_closed()
+
+
+async def test_proxy_cut_drops_a_connection_still_dialing_upstream(monkeypatch) -> None:
+    """A connection whose upstream dial is pending when cut() runs must not come up proxied once the dial lands."""
+
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while data := await reader.read(100):
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    upstream = await asyncio.start_server(echo, "127.0.0.1", 0)
+    proxy = _Proxy(f"http://127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
+    port = int((await proxy.start()).rsplit(":", 1)[1])
+    real_open = asyncio.open_connection
+    dialing, go = asyncio.Event(), asyncio.Event()
+
+    async def slow_dial(*args: Any, **kwargs: Any) -> Any:
+        dialing.set()
+        await go.wait()
+        return await real_open(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "open_connection", slow_dial)
+    reader, writer = await real_open("127.0.0.1", port)
+    try:
+        await asyncio.wait_for(dialing.wait(), 5)
+        proxy.cut()
+        go.set()
+        try:
+            writer.write(b"ping")
+            await writer.drain()
+            data = await asyncio.wait_for(reader.read(100), 5)
+        except ConnectionError:
+            data = b""
+        assert data == b"", "the connection was proxied after cut()"
+    finally:
+        writer.transport.abort()
+        await proxy.close()
+        upstream.close()
+        await upstream.wait_closed()
 
 
 async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], version: int = 1) -> None:
