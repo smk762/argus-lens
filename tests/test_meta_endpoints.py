@@ -130,6 +130,28 @@ def test_model_state_is_cpu_when_auto_resolves_to_cpu(monkeypatch) -> None:
     assert ResidentHealth.model_validate(client.get("/health").json()).model_state == "cpu"
 
 
+def test_health_answers_200_when_torch_cannot_import(monkeypatch) -> None:
+    """device="auto" is resolved at load, not per /health: a torch whose import raises OSError (a broken CUDA
+    library) reads as CPU, and /health never imports torch on the event loop or answers 500 over it."""
+    import io
+
+    from argus_cortex.gpu_wire import ResidentHealth
+
+    def broken() -> str:
+        raise OSError("libcudart.so: cannot open shared object file")
+
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
+    monkeypatch.setattr("argus_lens.retry.resolve_device", broken)
+    client = TestClient(create_app(default_backend=_StubBackend()))
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="PNG")
+    buf.seek(0)
+    assert client.post("/caption", files={"file": ("x.png", buf, "image/png")}).status_code == 200
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert ResidentHealth.model_validate(health.json()).model_state == "cpu"
+
+
 def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
     """A caption in flight: /health says busy and /admin/unload answers 409 without unloading anything."""
     import io

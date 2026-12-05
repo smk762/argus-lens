@@ -64,7 +64,11 @@ _TRAILING_FUNCTION_WORDS: frozenset[str] = frozenset(
 _LEADING_CONNECTIVES = re.compile(r"^(?:and|or|but|while|whereas|as well as|which is|who is|which|who|also)\s+", re.I)
 _PRONOUN_ONLY = re.compile(r"^(?:she|he|they|it|her|him|them|this|that|there)\W*$", re.I)
 _LEADING_PRONOUN = re.compile(r"^(She|He)\s+(?=\w)")
-_PLURAL_SUBJECTS = frozenset({"they", "we", "you", "these", "those", "both", "many", "several", "some"})
+# Plural subjects, irregular plural nouns included: they don't end in -s, so "the people may be" would read singular.
+_PLURAL_SUBJECTS = frozenset(
+    {"they", "we", "you", "these", "those", "both", "many", "several", "some"}
+    | {"people", "children", "men", "women", "police", "feet", "teeth", "mice", "geese", "cattle"}
+)
 _SINGULAR_SUBJECTS = frozenset({"he", "she", "it", "this", "that", "one", "someone", "something", "everything"})
 
 

@@ -32,7 +32,6 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -45,13 +44,26 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _TIMEOUT_S = 3.0
 
 
-@lru_cache(maxsize=256)
+_RESOLVED: dict[str, frozenset[str]] = {}
+_RESOLVED_MAX = 256
+
+
 def _resolve(host: str) -> frozenset[str]:
-    """The addresses a name resolves to, cached: a lease asks per call, and DNS answers rarely change."""
+    """The addresses a name resolves to, cached: a lease asks per call, and DNS answers rarely change.
+
+    Only an answer is cached. A lookup that fails (DNS not up yet at startup, a resolver blip) is asked again next
+    time: caching the empty set would leave the URL unleased, as not self-hosted, until lens restarts.
+    """
+    cached = _RESOLVED.get(host)
+    if cached is not None:
+        return cached
     try:
-        return frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
+        addresses = frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
     except (OSError, UnicodeError):
         return frozenset()
+    if addresses and len(_RESOLVED) < _RESOLVED_MAX:
+        _RESOLVED[host] = addresses
+    return addresses
 
 
 def _addresses(host: str) -> set[str]:
@@ -298,6 +310,9 @@ def remote_coordinator(coordinator: Any) -> Any:
         fallback=NullCoordinator(),
         container_id=coordinator.container_id,
         detect_container=False,
+        # The mirror posts the same manifest to /tenants: without lens's admin token it would re-register the tenant
+        # without X-Argus-Admin-Token, and iris could lose the token it calls /admin/unload with.
+        admin_token=getattr(coordinator, "_admin_token", None),
     )
 
 

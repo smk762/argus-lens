@@ -159,3 +159,22 @@ def test_serve_runs_the_check_at_startup(monkeypatch) -> None:
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     with TestClient(create_app(default_backend=_StubBackend())):
         assert ran.wait(5)
+
+
+def test_a_failed_lookup_is_not_cached(monkeypatch) -> None:
+    """A DNS failure (resolver not up yet) is asked again: caching it would leave the URL unleased until restart."""
+    import socket
+
+    answers = [OSError("no resolver yet"), [(socket.AF_INET, 0, 0, "", ("10.0.0.7", 0))]]
+
+    def fake_getaddrinfo(host, port):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    assert remote_gpu._resolve("ollama-box") == frozenset()
+    assert remote_gpu._resolve("ollama-box") == {"10.0.0.7"}
+    assert remote_gpu._resolve("ollama-box") == {"10.0.0.7"}  # an answer is cached: no third lookup

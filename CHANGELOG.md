@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-05
+
 ### Upgrading
 
 - **The Docker images run as an unprivileged user (`lens`, uid/gid 1000, `HOME=/home/lens`), not root.** In
@@ -18,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
   must be writable by uid 1000: `sudo install -d -m 1777 /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`).
   For another uid, set compose's `user:` and make those paths writable by it.
+
+### Added
+
+- **Remote models lease from argus-iris (#200, ADR 0017).** With the broker configured, each call the `openai-compat`
+  prose backend, the refiner and the `openai_compat` verifier make to an Ollama iris serves leases `ollama:<model>`
+  (new kinds `prose`, `refine`, `verify` in `gpu-tenant.yaml`) at the caption's priority, and goes to the Ollama
+  the grant names. Cloud URLs, an Ollama iris doesn't serve, no broker, or an unreachable one: unleased, as before.
+  A hybrid whose prose stage is remote now leases its tag stage alone and the prose call separately, so the GPU is
+  free between the two stages.
+- **A warning for a self-hosted remote model iris doesn't serve (#200).** With `ARGUS_GPU_BROKER_URL` set, `serve`
+  (at startup, off the event loop) and `caption` compare the prose, refine and verifier URLs with iris's `ollama`
+  services (`GET /services`) and log `remote_model_not_iris_managed` for a self-hosted one (a host that is not
+  globally routable) that none serves: its calls stay unleased, so iris can't queue them or see an Ollama with no
+  GPU. A public (cloud) URL is never flagged, and the check never fails or blocks startup.
 
 ### Changed
 
@@ -34,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`/health` reports `model_state: "cpu"` for a model that `device="auto"` loaded on the CPU**, not `"gpu"`, so a
+  broker isn't told GPU memory is held. The device is resolved once at load, never by `/health` itself.
+- Hedge removal keeps the verb plural after irregular plurals: "two women may be dancing" becomes "two women are
+  dancing", not "... is dancing".
 - **The published GHCR image can record lineage (#199).** `Dockerfile.standalone`, which `release.yml` pushes,
   installed only `[server,local]`, so `LENS_RECORD_LINEAGE=1` failed with `StoreError` and the `openai`/`replicate`
   backends were missing. It now installs the same extras as `Dockerfile` (`server,local,openai,replicate,lineage`),
@@ -69,19 +89,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.17.0] - 2026-12-02
 
 ### Added
-- **Remote models lease from argus-iris (#200, ADR 0017).** With the broker configured, each call the `openai-compat`
-  prose backend, the refiner and the `openai_compat` verifier make to an Ollama iris serves leases `ollama:<model>`
-  (new kinds `prose`, `refine`, `verify` in `gpu-tenant.yaml`) at the caption's priority, and goes to the Ollama
-  the grant names. Cloud URLs, an Ollama iris doesn't serve, no broker, or an unreachable one: unleased, as before.
-  A hybrid whose prose stage is remote now leases its tag stage alone and the prose call separately, so the GPU is
-  free between the two stages.
-- **A warning when a self-hosted remote model runs outside argus-iris (#200, interim).** With
-  `ARGUS_GPU_BROKER_URL` set, `serve` (at startup, off the event loop) and `caption` compare the `openai-compat`
-  prose, refine and verifier URLs with iris's `ollama` services (`GET /services`), and log
-  `remote_model_not_iris_managed` for a self-hosted one (a host that is not globally routable) that none serves.
-  Those calls still take no lease, so iris can't queue them or see an Ollama with no GPU; the warning catches that
-  until they lease `ollama:<model>` themselves. A public (cloud) URL is never flagged, and the check never fails or
-  blocks startup.
 - **`metadata.backends` records which models made a caption** (#188): `{tag, tag_model, prose, prose_model,
   prompt_preset}` on every live caption, and so in the lineage store. A hybrid names both stages, and a prose-only
   backend or a tagger alone leaves the other side `null`. Model ids come from the backend (`qwen3-vl:8b-instruct`, the
@@ -1089,7 +1096,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/smk762/argus-lens/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/smk762/argus-lens/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/smk762/argus-lens/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/smk762/argus-lens/compare/v0.14.0...v0.15.0
