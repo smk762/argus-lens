@@ -40,5 +40,6 @@ The records below were backfilled from `CLAUDE.md` and merged PRs (#194). They w
 | [0014](0014-lens-backends-specialise-cortex-backends.md) | Lens's backend classes specialise cortex's, and model calls go through cortex's `RemoteBackend` | accepted | 2026-11-30 |
 | [0015](0015-refine-by-default-and-keep-only-rewrites-that-pass-the-checks.md) | Refine every variant with an LLM by default, and keep a rewrite only if it passes the caption checks | accepted | 2026-10-24 |
 | [0016](0016-close-admin-unload-without-a-token-unless-bound-to-loopback.md) | Close `/admin/unload` without a token unless the server is bound to loopback | accepted | 2026-12-04 |
+| [0017](0017-lease-remote-ollama-models-from-argus-iris.md) | Lease the remote Ollama models lens calls (prose, refine, verify) from argus-iris, never nested in lens's own lease | accepted | 2026-12-05 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.

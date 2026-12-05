@@ -1,0 +1,77 @@
+---
+status: accepted
+date: 2026-12-05
+deciders: [smk762]
+supersedes: []
+superseded-by: []
+tags: [gpu, backends, refine, reconcile]
+---
+
+# 0017. Lease the remote Ollama models lens calls from argus-iris
+
+## Context and problem
+
+The suite rule is that every Argus GPU job goes through argus-iris, unless the job is a call to a third-party cloud
+API. Lens leased only the models it runs in-process (kinds `caption` and `caption-batch`). Its `openai-compat`
+prose backend, the refiner and the `openai_compat` verifier called `/v1/chat/completions` on a configured URL with no
+lease, though that URL is usually an Ollama running the model on a GPU. iris could not queue that work, make room for
+it, place it on a node that has the model, or notice an Ollama with no GPU. A lightbox tape run captioned 205 photos
+on a CPU Ollama for about 4.5 hours, and nothing flagged it (#200, smk762/argus-lightbox#68). The interim fix (#209)
+logs a warning; this decision makes the calls lease.
+
+## Decision drivers
+
+- #200, and argus-darkroom's `expand` kind, which already leases `ollama:<model>` per call and calls the grant's
+  `base_url`.
+- [ADR 0008](0008-reconcile-after-the-captions-gpu-lease-is-released.md): a lease is never taken inside another, and
+  the flock fallback would deadlock against itself if one were.
+- A deployment whose Ollama iris doesn't serve must keep captioning. A lease iris refuses must not become a failed
+  caption that worked yesterday.
+
+## Considered options
+
+1. **Lease each remote call on `ollama:<model>` when the broker is the coordinator and iris serves the URL.** Chosen.
+2. **Lease every self-hosted URL whenever a broker is configured.** Rejected: an Ollama iris doesn't serve would be
+   refused, or sent to another Ollama the operator didn't choose, and captions that worked would start failing.
+3. **Keep the warning only.** Rejected: iris still can't queue, place or make room for the work.
+
+## Decision
+
+- New kinds in `gpu-tenant.yaml`, `prose`, `refine` and `verify`, each on an `ollama:` target. The figures are in
+  `remote_gpu.REMOTE_FOOTPRINTS`, and `test_gpu_tenant` keeps the two in step. Each call leases
+  `ollama:<configured model>` at the caption's priority: `interactive` for one image, `batch` for `caption-batch`.
+- A call is leased only when all of these hold:
+  - the coordinator is the broker;
+  - the URL is self-hosted: its host is not globally routable, or has a local name;
+  - one of iris's live `ollama` services (`GET /services`, cached for five minutes) has the URL's host and port.
+  Otherwise the call runs unleased at its configured URL, as before, and the #209 warning names an unserved
+  self-hosted URL.
+- The grant's `base_url` (an Ollama root) is where the call goes, with the configured URL's path (`/v1`) kept. cortex's
+  `RemoteBackend` drops credential headers on another origin.
+- Remote leases go through a copy of the broker client with no fallback. While iris is unreachable a remote call runs
+  unleased. The host-local `flock` would wait for free VRAM on a GPU the model doesn't use.
+- Leases never nest. The engine sets the remote lease (a context variable) only outside its in-process lease. A
+  hybrid whose prose stage is remote (`remote_model = True`) leases its tag stage alone, then runs prose under its
+  own lease. Reconciling and refining already run after the caption's lease.
+
+## Consequences
+
+- Good: iris sees, queues and places lens's Ollama work, and spreads it over the Ollamas that serve the model.
+- Good: nothing changes for a deployment without a broker, a cloud URL, or an Ollama iris doesn't serve.
+- Bad: with iris placing calls, a caption's prose may come from a different Ollama than the one configured (same
+  model name). That is the point, but it is a change.
+- Bad: a hybrid with remote prose now releases the GPU between its tag and prose stages, so another tenant can take
+  it in between. The tag model stays resident, so only the lock is lost.
+- Bad: the kinds' figures are for the usual models. A larger model is caught by iris's learned p95 only after a few
+  leases.
+
+## When to revisit
+
+If iris's grant starts carrying the full OpenAI-compatible URL, or cortex grows a "does iris serve this URL" call
+that replaces the `/services` match.
+
+## Sources
+
+- #200, #209 (the interim warning); smk762/argus-lightbox#68.
+- argus-darkroom `gpu.py` / `engine.py` (`expand`), argus-iris `GET /services`, cortex `gpu_wire.LeaseStatus.base_url`,
+  `RemoteBackend.post_json(base_url=)`.

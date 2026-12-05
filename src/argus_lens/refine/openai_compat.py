@@ -130,8 +130,14 @@ class OpenAICompatRewriter:
         self._remote._http = client  # cortex's injection point; None means "build on first use"
 
     def _post(self, payload: dict[str, Any]) -> dict:
-        """POST one chat completion, once: the refiner has its own retry loop and an outage cooldown."""
-        return self._remote.post_json("/chat/completions", payload, attempts=1)
+        """POST one chat completion, once: the refiner has its own retry loop and an outage cooldown.
+
+        Under an engine's caption, an Ollama iris serves is leased (``ollama:<model>``) for the call (#200).
+        """
+        from argus_lens.remote_gpu import remote_call  # noqa: PLC0415
+
+        with remote_call("refine", self.model_id, self.base_url) as url:
+            return self._remote.post_json("/chat/completions", payload, attempts=1, base_url=url)
 
     def rewrite(self, request: RefineRequest, image: Image.Image | None = None) -> dict[str, str]:
         """POST one chat completion and parse the JSON caption map."""
