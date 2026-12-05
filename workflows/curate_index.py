@@ -18,6 +18,7 @@ settings never re-runs the GPU stage.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -25,10 +26,11 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 DEFAULT_LAYOUT = "{name}/pics/{shoot_id}/{file}"
@@ -109,31 +111,43 @@ def _durable(fh: Any) -> None:
     os.fsync(fh.fileno())
 
 
+@contextlib.contextmanager
+def _atomic_open(path: Path, **open_kwargs: Any) -> Iterator[TextIO]:
+    """Open a temp file beside *path* for writing; on success it replaces *path*, on error it is removed.
+
+    The temp name is unique per writer (a fixed ``<name>.tmp`` let two concurrent writers of one file truncate
+    and interleave each other's rows), and it sits in the same directory, so the replace is atomic.
+    """
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8", **open_kwargs) as fh:
+            yield fh
+            _durable(fh)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
     """Atomically write *rows* to *path*; return the row count."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
     count = 0
-    with tmp.open("w", encoding="utf-8") as fh:
+    with _atomic_open(path) as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             count += 1
-        _durable(fh)
-    tmp.replace(path)
     return count
 
 
 def write_csv(path: Path, header: list[str], rows: Iterable[Iterable[Any]]) -> int:
     """Atomically write a CSV; return the row count."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
     count = 0
-    with tmp.open("w", newline="", encoding="utf-8") as fh:
+    with _atomic_open(path, newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(header)
         for row in rows:
             writer.writerow(row)
             count += 1
-        _durable(fh)
-    tmp.replace(path)
     return count
 
 
@@ -261,8 +275,10 @@ _NO_PEOPLE = re.compile(
 # A run of digits with any inner "," or "." ("1,000", "1.5"), so a separator never splits one number in two.
 _NUMBER = r"\d(?:[\d,.]*\d)?"
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
-# "2-3 people", "2 to 3", "2 or 3": a range, not a count.
-_RANGE_AFTER = re.compile(r"\s*(?:-|\u2013|to\b|or\b)\s*\d")
+# "2-3 people", "2 to 3", "two or three": a range, not a count. The second number may be digits or a word.
+_RANGE_AFTER = re.compile(
+    r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+)
 
 
 def _parse_count(text: str) -> int | None:
@@ -271,7 +287,7 @@ def _parse_count(text: str) -> int | None:
     Digits and number words are read in order, so a later number never overrides the
     headcount ("One person, around 30 years old" -> 1). A thousands-separated number is
     read whole ("1,000 people" -> 1000). An answer that leads with a decimal ("1.5") or
-    a range ("2-3 people") has no single count, so it is None, never a truncated value.
+    a range ("2-3 people", "two or three") has no single count, so it is None, never a truncated value.
     """
     words = {"zero": 0, "none": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
     text = text.lower()
@@ -291,7 +307,7 @@ def _parse_count(text: str) -> int | None:
                 return int(value.replace(",", ""))
             return None
         if value in words:
-            return words[value]
+            return None if _RANGE_AFTER.match(text, token.end()) else words[value]
     return 0 if negation else None
 
 
@@ -685,6 +701,18 @@ def cmd_query(args: argparse.Namespace) -> None:
 # --------------------------------------------------------------------------- export
 
 
+def _stale_copy(copy: Path, src: Path) -> bool:
+    """Whether *copy*, a regular file an earlier ``--copy`` export made, no longer matches *src*.
+
+    ``shutil.copy2`` keeps the source's mtime, so a size or mtime that differs means the source changed since,
+    or the earlier copy was cut short.
+    """
+    if copy.is_symlink() or not copy.is_file():
+        return False
+    have, want = copy.stat(), src.stat()
+    return (have.st_size, have.st_mtime_ns) != (want.st_size, want.st_mtime_ns)
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
@@ -715,8 +743,12 @@ def cmd_export(args: argparse.Namespace) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
         image_out = out_dir / f"{stem}{src.suffix.lower()}"
-        # exists() follows links: drop a dangling or stale link from an earlier export so it is recreated.
-        if image_out.is_symlink() and (args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src):
+        # exists() follows links: drop a dangling or stale link, or a stale copy, from an earlier export so it is
+        # made again.
+        stale_link = image_out.is_symlink() and (
+            args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src
+        )
+        if stale_link or (args.copy and _stale_copy(image_out, src)):
             image_out.unlink()
         if not image_out.exists():
             if args.copy:
