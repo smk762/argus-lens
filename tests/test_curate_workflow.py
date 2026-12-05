@@ -160,7 +160,20 @@ def test_parse_count_reads_a_thousands_separated_number_whole(answer: str, count
     assert curate._parse_count(answer) == count
 
 
-@pytest.mark.parametrize("answer", ["1.5 people", "2-3 people", "2 to 3 people", "2 or 3 people", "1,5 people"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "1.5 people",
+        "2-3 people",
+        "2 to 3 people",
+        "2 or 3 people",
+        "1,5 people",
+        "Two or three people.",
+        "two-three people",
+        "two to 3 people",
+        "one or two people",
+    ],
+)
 def test_parse_count_decimals_and_ranges_are_none(answer: str) -> None:
     """A decimal or a range has no single headcount: None, not the truncated first number."""
     assert curate._parse_count(answer) is None
@@ -233,6 +246,49 @@ def test_export_replaces_dangling_symlink(tmp_path) -> None:
     assert link.is_symlink() and link.resolve() == image.resolve()
     curate.main(["export", str(run), str(dest), "--copy"])  # copy mode replaces the link with a real file
     assert not link.is_symlink() and link.read_bytes() == image.read_bytes()
+
+
+def test_a_copy_export_refreshes_a_copy_whose_source_changed(tmp_path) -> None:
+    """--copy must re-copy an earlier copy that no longer matches its source, not keep it because it exists."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest), "--copy"])
+    copy = next(dest.rglob("*.jpg"))
+    Image.new("RGB", (16, 16), "red").save(image)  # the source was replaced since
+    curate.main(["export", str(run), str(dest), "--copy"])
+    assert copy.read_bytes() == image.read_bytes()
+    copy.write_bytes(image.read_bytes()[:10])  # an earlier copy cut short
+    curate.main(["export", str(run), str(dest), "--copy"])
+    assert copy.read_bytes() == image.read_bytes()
+
+
+def test_concurrent_writers_of_one_file_each_use_their_own_temp(tmp_path) -> None:
+    """Two writers of one path at once: each publishes whole rows, and neither loses its temp file to the other."""
+    path = tmp_path / "captions.jsonl"
+
+    def outer():
+        yield {"writer": "a", "n": 1}
+        assert curate.write_jsonl(path, [{"writer": "b", "n": 1}]) == 1  # the other writer runs and finishes
+        yield {"writer": "a", "n": 2}
+
+    assert curate.write_jsonl(path, outer()) == 2
+    assert list(curate.read_jsonl(path)) == [{"writer": "a", "n": 1}, {"writer": "a", "n": 2}]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["captions.jsonl"]
+
+
+def test_a_failed_write_leaves_the_old_file_and_no_temp(tmp_path) -> None:
+    """A writer that fails mid-way publishes nothing and cleans up its temp file."""
+    path = tmp_path / "index.csv"
+    curate.write_csv(path, ["a"], [[1]])
+
+    def rows():
+        yield [2]
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        curate.write_csv(path, ["a"], rows())
+    assert path.read_bytes() == b"a\r\n1\r\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["index.csv"]
 
 
 def test_run_json_records_env_configured_settings(library, monkeypatch) -> None:

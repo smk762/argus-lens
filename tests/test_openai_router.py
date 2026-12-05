@@ -246,7 +246,7 @@ def test_image_decode_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -
     import asyncio
 
     _recording_engine(monkeypatch)
-    on_loop: list[str] = []
+    calls: list[tuple[str, bool]] = []
     real_open, real_b64 = compat.Image.open, compat.base64.b64decode
 
     def _on_loop() -> bool:
@@ -258,22 +258,22 @@ def test_image_decode_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -
         return True
 
     def _open(*a, **k):
-        """Record whether Image.open ran on the loop."""
-        if _on_loop():
-            on_loop.append("Image.open")
+        """Record each Image.open and whether it ran on the loop."""
+        calls.append(("Image.open", _on_loop()))
         return real_open(*a, **k)
 
     def _b64(*a, **k):
-        """Record whether b64decode ran on the loop."""
-        if _on_loop():
-            on_loop.append("b64decode")
+        """Record each b64decode and whether it ran on the loop."""
+        calls.append(("b64decode", _on_loop()))
         return real_b64(*a, **k)
 
     monkeypatch.setattr(compat.Image, "open", _open)
     monkeypatch.setattr(compat.base64, "b64decode", _b64)
     resp = _client().post("/v1/chat/completions", json=_body(_png_data_uri()))
     assert resp.status_code == 200, resp.text
-    assert on_loop == []
+    # Both decodes were seen (else the patches missed the router's decode path and prove nothing), none on the loop.
+    assert {name for name, _ in calls} == {"Image.open", "b64decode"}, calls
+    assert [name for name, on_loop in calls if on_loop] == []
 
 
 def test_backend_error_detail_is_not_echoed(monkeypatch: pytest.MonkeyPatch) -> None:

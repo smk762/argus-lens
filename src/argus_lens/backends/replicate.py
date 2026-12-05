@@ -95,7 +95,8 @@ def _output_text(output: Any) -> str:
 
     Language models stream tokens (a list or iterator) that carry their own spacing, so
     they are joined with ``""``. A dict output yields its text field (a dict without one is
-    an error, not a caption of its repr); ``None`` (a prediction with no output) is an error too;
+    an error, not a caption of its repr); ``None`` (a prediction with no output) is an error too,
+    and so is binary output (bytes, or a stream of anything but text, such as a file's chunks);
     anything else is stringified.
     """
     if output is None:
@@ -107,6 +108,12 @@ def _output_text(output: Any) -> str:
             if isinstance(output.get(field), str):
                 return output[field].strip()
         raise ValueError(f"replicate output has no text field (keys: {sorted(output)})")
+    if isinstance(output, (bytes, bytearray, memoryview)):
+        raise ValueError(f"replicate output is binary ({type(output).__name__}), not text")
     if isinstance(output, Iterable):
-        return "".join(str(o) for o in output).strip()
+        parts = list(output)
+        wrong = next((type(p).__name__ for p in parts if not isinstance(p, str)), None)
+        if wrong is not None:
+            raise ValueError(f"replicate output streamed a {wrong}, not text")
+        return "".join(parts).strip()
     return str(output).strip()

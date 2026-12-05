@@ -1,5 +1,6 @@
 """CLI tests: single-image --output path and the serve bind address."""
 
+import re
 import sys
 import types
 
@@ -36,6 +37,23 @@ def test_caption_output_writes_the_named_file(tmp_path, monkeypatch):
     assert out.exists()
     assert not (out.parent / "captions.json").exists()
     assert f"Exported to {out}" in res.output
+
+
+def test_caption_output_with_a_directory_is_refused_not_ignored(tmp_path, monkeypatch):
+    """-o on a directory was dropped while the command reported success: it is a usage error before any model."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    (tmp_path / "img.png").write_bytes(b"")
+    out = tmp_path / "results.jsonl"
+    res = CliRunner().invoke(app, ["caption", str(tmp_path), "-f", "jsonl", "-o", str(out), "--no-refine"])
+    assert res.exit_code == 2  # click's usage error
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())  # CI renders rich colour
+    assert "single image" in plain
+    assert not out.exists()
 
 
 def _capture_serve(monkeypatch, args):

@@ -395,12 +395,19 @@ class _Proxy:
         if not self.accepting:
             writer.transport.abort()
             return
+        self.writers.add(writer)  # before the upstream dial, so a cut() while it is pending aborts this one too
         try:
             up_reader, up_writer = await asyncio.open_connection(self.host, self.port)
         except OSError:
+            self.writers.discard(writer)
             writer.transport.abort()
             return
-        self.writers |= {writer, up_writer}
+        if not self.accepting or writer.transport.is_closing():
+            self.writers.discard(writer)
+            writer.transport.abort()
+            up_writer.transport.abort()
+            return
+        self.writers.add(up_writer)
 
         async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter, count: bool) -> None:
             try:
@@ -432,6 +439,46 @@ class _Proxy:
         self.cut()
         self.server.close()
         await self.server.wait_closed()
+
+
+async def test_proxy_cut_drops_a_connection_still_dialing_upstream(monkeypatch) -> None:
+    """A connection whose upstream dial is pending when cut() runs must not come up proxied once the dial lands."""
+
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while data := await reader.read(100):
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    upstream = await asyncio.start_server(echo, "127.0.0.1", 0)
+    proxy = _Proxy(f"http://127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
+    port = int((await proxy.start()).rsplit(":", 1)[1])
+    real_open = asyncio.open_connection
+    dialing, go = asyncio.Event(), asyncio.Event()
+
+    async def slow_dial(*args: Any, **kwargs: Any) -> Any:
+        dialing.set()
+        await go.wait()
+        return await real_open(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "open_connection", slow_dial)
+    reader, writer = await real_open("127.0.0.1", port)
+    try:
+        await asyncio.wait_for(dialing.wait(), 5)
+        proxy.cut()
+        go.set()
+        try:
+            writer.write(b"ping")
+            await writer.drain()
+            data = await asyncio.wait_for(reader.read(100), 5)
+        except ConnectionError:
+            data = b""
+        assert data == b"", "the connection was proxied after cut()"
+    finally:
+        writer.transport.abort()
+        await proxy.close()
+        upstream.close()
+        await upstream.wait_closed()
 
 
 async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], version: int = 1) -> None:

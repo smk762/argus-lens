@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`argus-lens caption <directory> --output FILE` is a usage error.** `--output` names the file for a single
+  image; with a directory it was silently ignored while the command reported success. Use `--format`, which
+  writes into the directory.
 - **`/admin/unload` is closed without `ARGUS_ADMIN_TOKEN` unless the server is bound to loopback** (ADR 0016). It
   was open whenever the token was unset, and the Docker images bind `0.0.0.0`, so an unconfigured deployment let
   anyone on the network unload every model. It now answers `503` there; `argus-lens serve` on its `127.0.0.1`
