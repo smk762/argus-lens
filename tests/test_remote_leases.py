@@ -87,7 +87,7 @@ def _ollama_leases(broker: _Broker) -> list[dict[str, Any]]:
 
 
 def test_granted_url_keeps_the_configured_path() -> None:
-    """iris grants an Ollama root; lens calls /v1 under it. No grant means the configured URL."""
+    """iris grants an Ollama root; lens calls /v1 under it. No grant is None: the caller keeps the configured URL."""
     assert remote_gpu.granted_url("http://10.0.0.9:11434", _PROSE_URL) == "http://10.0.0.9:11434/v1"
     assert remote_gpu.granted_url("http://10.0.0.9:11434/", _PROSE_URL) == "http://10.0.0.9:11434/v1"
     assert remote_gpu.granted_url("http://10.0.0.9:8080/v1/", _PROSE_URL) == "http://10.0.0.9:8080/v1"
@@ -215,6 +215,42 @@ def test_a_failed_refresh_keeps_the_last_good_services_and_retries_sooner(monkey
     assert services.serves(_PROSE_URL) and len(reads) == 2  # not retried before retry_s
     clock[0] += 5.0
     assert services.serves(_PROSE_URL) and len(reads) == 3  # retried after retry_s, not a whole TTL
+
+
+def test_a_slow_refresh_does_not_hold_up_callers_with_a_snapshot(monkeypatch) -> None:
+    """While one thread waits on a stalled GET /services, another caller answers from the last snapshot."""
+    import threading
+
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    live = [{"adapter": "ollama", "base_url": "http://192.168.1.20:11434"}]
+    stalled, release = threading.Event(), threading.Event()
+    reads: list[int] = []
+
+    def _read(*_args):
+        reads.append(1)
+        if len(reads) > 1:  # the refresh: the broker stalls until the test lets it go
+            stalled.set()
+            release.wait(5)
+        return live
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _read)
+    services = remote_gpu.IrisServices("http://iris:8700", None, ttl_s=300.0)
+    assert services.serves(_PROSE_URL)
+    clock[0] += 300.0  # stale: the next caller refreshes, and the broker stalls
+    refresher = threading.Thread(target=services.serves, args=(_PROSE_URL,))
+    refresher.start()
+    try:
+        assert stalled.wait(5)
+        answers: list[bool] = []
+        other = threading.Thread(target=lambda: answers.append(services.serves(_PROSE_URL)))
+        other.start()
+        other.join(1)
+        assert answers == [True], "a caller with a snapshot waited on another thread's refresh"
+        assert len(reads) == 2  # one refresh in flight, not one per caller
+    finally:
+        release.set()
+        refresher.join(5)
 
 
 def test_remote_leases_mirror_the_broker_without_its_flock_fallback() -> None:

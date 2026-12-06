@@ -485,6 +485,16 @@ def test_a_cut_off_last_record_is_dropped_so_the_eval_resumes(tmp_path: Path) ->
     assert run_eval.load_runs(tmp_path / "missing.jsonl") == []
 
 
+def test_a_last_record_cut_mid_character_is_dropped_too(tmp_path: Path) -> None:
+    """A kill inside a multi-byte UTF-8 character leaves bytes that don't decode: the same cut-off repair, not a crash."""
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1}, ensure_ascii=False)
+    torn = json.dumps({"task": "t2", "answer": "caf\u00e9"}, ensure_ascii=False).encode()
+    runs.write_bytes(whole.encode() + b"\n" + torn[: torn.index("\u00e9".encode()) + 1])
+    assert run_eval.load_runs(runs) == [json.loads(whole)]
+    assert runs.read_bytes() == (whole + "\n").encode()
+
+
 def test_a_complete_last_record_without_its_newline_gets_one(tmp_path: Path) -> None:
     """A kill between the record and its newline leaves a line that parses: the next append must not join it."""
     runs = tmp_path / "runs.jsonl"

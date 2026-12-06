@@ -44,25 +44,35 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _TIMEOUT_S = 3.0
 
 
-_RESOLVED: dict[str, frozenset[str]] = {}
+_RESOLVED: dict[str, tuple[float, frozenset[str]]] = {}
 _RESOLVED_MAX = 256
+_RESOLVED_TTL_S = 300.0
 
 
 def _resolve(host: str) -> frozenset[str]:
-    """The addresses a name resolves to, cached: a lease asks per call, and DNS answers rarely change.
+    """The addresses a name resolves to, cached for :data:`_RESOLVED_TTL_S`: a lease asks per call.
 
-    Only an answer is cached. A lookup that fails (DNS not up yet at startup, a resolver blip) is asked again next
-    time: caching the empty set would leave the URL unleased, as not self-hosted, until lens restarts.
+    An answer is kept for a bounded time, so a host that is re-addressed (a GPU box moved, a record re-pointed) is
+    classified by its new addresses within minutes, not when lens restarts. Only an answer is cached. A lookup that
+    fails (DNS not up yet at startup, a resolver blip) is asked again next time: caching the empty set would leave
+    the URL unleased, as not self-hosted, until it expired. A full cache drops its expired answers, then its oldest.
     """
+    now = time.monotonic()
     cached = _RESOLVED.get(host)
-    if cached is not None:
-        return cached
+    if cached is not None and now - cached[0] < _RESOLVED_TTL_S:
+        return cached[1]
     try:
         addresses = frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
     except (OSError, UnicodeError):
         return frozenset()
-    if addresses and len(_RESOLVED) < _RESOLVED_MAX:
-        _RESOLVED[host] = addresses
+    if addresses:
+        _RESOLVED.pop(host, None)
+        if len(_RESOLVED) >= _RESOLVED_MAX:
+            for name in [name for name, (at, _) in _RESOLVED.items() if now - at >= _RESOLVED_TTL_S]:
+                del _RESOLVED[name]
+        if len(_RESOLVED) >= _RESOLVED_MAX:
+            del _RESOLVED[next(iter(_RESOLVED))]  # insertion order: the oldest answer
+        _RESOLVED[host] = (now, addresses)
     return addresses
 
 
@@ -269,21 +279,41 @@ class IrisServices:
         self.token = token
         self.ttl_s = ttl_s
         self.retry_s = retry_s
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # guards the snapshot and its deadline, never held across a read
+        self._refresh = threading.Lock()  # held by the one thread reading GET /services
         self._services: list[dict[str, Any]] = []
         self._next_read: float | None = None
 
     def _current(self) -> list[dict[str, Any]]:
-        """The cached services, read again once due; a failed read keeps the last good ones and retries sooner."""
+        """The cached services, read again once due; a failed read keeps the last good ones and retries sooner.
+
+        The read happens outside the cache lock, so a slow broker never holds up a caller that has a snapshot to
+        use: one thread refreshes while the others keep using the last snapshot. Only before the first read has
+        finished do callers wait for it, as there is nothing to use yet.
+        """
         with self._lock:
-            if self._next_read is None or time.monotonic() >= self._next_read:
-                try:
-                    self._services = _iris_services(self.broker_url, self.token)
-                    self._next_read = time.monotonic() + self.ttl_s
-                except Exception as exc:  # noqa: BLE001 - a remote call then runs unleased; never fail a caption
-                    logger.warning("remote_lease_services_unreadable", reason=str(exc), kept=len(self._services))
-                    self._next_read = time.monotonic() + min(self.retry_s, self.ttl_s)
-            return self._services
+            if self._next_read is not None and time.monotonic() < self._next_read:
+                return self._services
+            first = self._next_read is None
+        if not self._refresh.acquire(blocking=first):
+            with self._lock:  # another thread is refreshing: use the snapshot meanwhile
+                return self._services
+        try:
+            with self._lock:  # a refresh that finished while this thread waited makes this one unnecessary
+                if self._next_read is not None and time.monotonic() < self._next_read:
+                    return self._services
+            try:
+                services, delay = _iris_services(self.broker_url, self.token), self.ttl_s
+            except Exception as exc:  # noqa: BLE001 - a remote call then runs unleased; never fail a caption
+                logger.warning("remote_lease_services_unreadable", reason=str(exc), kept=len(self._services))
+                services, delay = None, min(self.retry_s, self.ttl_s)
+            with self._lock:
+                if services is not None:
+                    self._services = services
+                self._next_read = time.monotonic() + delay
+                return self._services
+        finally:
+            self._refresh.release()
 
     def serves(self, url: str) -> bool:
         """Whether *url* is self-hosted and one of iris's live ollama services has its host and port."""

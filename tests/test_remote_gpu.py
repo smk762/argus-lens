@@ -178,3 +178,45 @@ def test_a_failed_lookup_is_not_cached(monkeypatch) -> None:
     assert remote_gpu._resolve("ollama-box") == frozenset()
     assert remote_gpu._resolve("ollama-box") == {"10.0.0.7"}
     assert remote_gpu._resolve("ollama-box") == {"10.0.0.7"}  # an answer is cached: no third lookup
+
+
+def test_a_cached_dns_answer_expires(monkeypatch) -> None:
+    """A re-addressed host is classified by its new address once the cached answer's TTL has passed."""
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_TTL_S", 300.0, raising=False)
+    answer = ["192.168.1.20"]
+    lookups: list[str] = []
+
+    def _getaddrinfo(host, *_args):
+        lookups.append(host)
+        return [(2, 1, 6, "", (answer[0], 0))]
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", _getaddrinfo)
+    assert remote_gpu._resolve("gpu-box") == {"192.168.1.20"}
+    answer[0] = "8.8.8.8"  # the record is re-pointed
+    clock[0] += 299.0
+    assert remote_gpu._resolve("gpu-box") == {"192.168.1.20"} and len(lookups) == 1  # still cached
+    clock[0] += 1.0
+    assert remote_gpu._resolve("gpu-box") == {"8.8.8.8"} and len(lookups) == 2  # expired: asked again
+
+
+def test_a_full_dns_cache_still_caches_new_hosts(monkeypatch) -> None:
+    """A full cache makes room (expired answers first, then the oldest) instead of never caching a new host."""
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_MAX", 2)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_TTL_S", 300.0, raising=False)
+    lookups: list[str] = []
+
+    def _getaddrinfo(host, *_args):
+        lookups.append(host)
+        return [(2, 1, 6, "", ("192.168.1.20", 0))]
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", _getaddrinfo)
+    for host in ("a", "b", "c", "c"):
+        remote_gpu._resolve(host)
+    assert lookups == ["a", "b", "c"]  # c was cached although the cache was full
+    assert set(remote_gpu._RESOLVED) == {"b", "c"}  # the oldest answer made room

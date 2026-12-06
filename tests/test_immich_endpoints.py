@@ -213,15 +213,18 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
 ) -> None:
     """A filesystem error while planning the second asset must cancel the first asset's download, not orphan it.
 
-    An orphan still runs on the loop after the stream failed: whether it writes into dest depends on whether the
-    response has closed the clients yet, and its error is never retrieved.
+    The first asset's download task is created before the second asset is planned, so "started" here means
+    scheduled. Planning fails before that task first runs, so a cancelled task never reaches the worker thread
+    (``ran`` stays empty) and its file never lands. An orphan would still run on the loop after the stream failed:
+    whether it writes into dest depends on whether the response has closed the clients yet, and its error is never
+    retrieved. An orphan is caught on reaching the worker, before it could write.
     """
     import threading
     import time
 
     from argus_lens import server
 
-    started: list[str] = []
+    ran: list[str] = []
     real_exists, real_run = Path.exists, server._SharedClients.run
 
     def _exists(self: Path, *args, **kwargs) -> bool:
@@ -232,7 +235,7 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
 
     async def _run(self, fn, *args):
         """Record each download that got as far as the worker thread."""
-        started.append(args[1].name)
+        ran.append(args[1].name)
         return await real_run(self, fn, *args)
 
     monkeypatch.setattr(Path, "exists", _exists)
@@ -242,9 +245,9 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
         with contextlib.suppress(OSError):
             client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
         deadline = time.monotonic() + 0.5  # give an orphaned download time to run on the still-open loop
-        while time.monotonic() < deadline and not started:
+        while time.monotonic() < deadline and not ran:
             threading.Event().wait(0.02)
-    assert started == []
+    assert ran == []  # the cancelled download never ran
     assert not (tmp_path / "trip" / "01.jpg").exists()
 
 
