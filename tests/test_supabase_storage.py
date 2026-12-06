@@ -182,13 +182,23 @@ def _open(flavour: str, transport: Any = None) -> _Store:
 
 
 def _remove_bucket(store: _Store) -> list[str]:
-    """Delete the test bucket and everything in it, if it exists; return the keys it held."""
+    """Delete the test bucket and everything in it, if it exists; return the top-level keys it held.
+
+    The listing is paged (one ``list()`` returns a page, 100 entries by default), and ``empty_bucket`` removes every
+    object, nested ones included, before the bucket is deleted: a bucket left non-empty can't be deleted, and the
+    next run would start on stale objects.
+    """
     storage = store.client.storage
     names: list[str] = []
     try:
-        names = [item["name"] for item in store.exporter.run(storage.from_(BUCKET).list())]
-        if names:
-            store.exporter.run(storage.from_(BUCKET).remove(names))
+        offset, page_size = 0, 1000
+        while True:
+            page = store.exporter.run(storage.from_(BUCKET).list(None, {"limit": page_size, "offset": offset}))
+            names += [item["name"] for item in page if item.get("id")]  # a folder entry has no id
+            offset += len(page)
+            if len(page) < page_size:
+                break
+        store.exporter.run(storage.empty_bucket(BUCKET))
         store.exporter.run(storage.delete_bucket(BUCKET))
     except StorageApiError as error:
         if str(error.status) != "404":
@@ -221,6 +231,19 @@ def store(request):
     yield opened
     _remove_own_assets(opened, _remove_bucket(opened))
     opened.exporter.close()
+
+
+@needs_stack
+def test_teardown_removes_a_bucket_with_nested_objects(store) -> None:
+    """A nested object (a folder entry in the top-level listing) doesn't stop the teardown deleting the bucket."""
+    key = store.put(THUMB)
+    files = store.client.storage.from_(BUCKET)
+    store.exporter.run(files.upload("nested/dir/x.jpg", THUMB, {"content-type": "image/jpeg"}))
+    assert key in _remove_bucket(store)
+    with pytest.raises(StorageApiError) as caught:
+        store.exporter.run(store.client.storage.get_bucket(BUCKET))
+    assert str(caught.value.status) in ("400", "404")  # gone
+    store.ensure_bucket()  # the fixture's own teardown expects a bucket
 
 
 @needs_stack

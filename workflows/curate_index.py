@@ -750,13 +750,26 @@ def cmd_export(args: argparse.Namespace) -> None:
         rows = [r for r in rows if r["image_id"] in wanted]
     if args.single_person:
         rows = [r for r in rows if not r["subjects"].get("multiple")]
-    written = 0
+    written = missing = outside = 0
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
         caption = row["variants"].get(args.variant)
         if caption is None:
             raise SystemExit(f"unknown variant {args.variant!r}; have {sorted(row['variants'])}")
-        src = root / row["rel_path"]
+        rel = Path(row["rel_path"])
+        if rel.is_absolute() or ".." in rel.parts:
+            # An absolute path would replace root, and ".." climb out of it: the link would expose a file the
+            # inventory never walked.
+            print(f"skipping {row['rel_path']!r}: not a path under the source root", file=sys.stderr)
+            outside += 1
+            continue
+        src = root / rel
+        if not src.is_file():
+            # Moved or deleted since the inventory: a link to it would dangle (kohya fails or skips it) and its
+            # caption would describe no image. Not kept, so an earlier export's pair for it is pruned below.
+            print(f"skipping {row['rel_path']!r}: the source image is missing", file=sys.stderr)
+            missing += 1
+            continue
         out_dir = dest / row["name"]
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
@@ -778,6 +791,10 @@ def cmd_export(args: argparse.Namespace) -> None:
         written += 1
     pruned = _prune_export(dest, names_in_scope, kept)
     note = f", removed {pruned} files an earlier export left that this selection excludes" if pruned else ""
+    if missing:
+        note += f", skipped {missing} whose source image is missing"
+    if outside:
+        note += f", skipped {outside} whose path is outside the source root"
     print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
 
 

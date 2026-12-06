@@ -410,3 +410,11 @@ def test_a_malformed_ocr_url_is_refused_not_read_as_unset(monkeypatch: pytest.Mo
     with pytest.raises(PeerRefused, match="LENS_OCR_URL") as refused:
         ocr_url_from_env()
     assert "ocr.test" not in str(refused.value)
+
+
+@pytest.mark.parametrize("claim", ["", "Professor", "Dr. Prof."])
+def test_a_claim_with_no_name_is_neither_confirmed_nor_contradicted(claim: str) -> None:
+    """Titles alone name no one: nothing in any transcript backs them, and nothing contradicts them (pack cf4d579c0b)."""
+    for transcript in ("", "PROFESSOR HENRI BECQUEREL"):
+        assert not is_confirmed(claim, transcript)
+        assert not is_contradicted(claim, transcript)

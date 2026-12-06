@@ -274,6 +274,33 @@ def test_export_replaces_dangling_symlink(tmp_path) -> None:
     assert not link.is_symlink() and link.read_bytes() == image.read_bytes()
 
 
+def test_export_skips_a_missing_source_and_prunes_its_old_pair(tmp_path, capsys) -> None:
+    """A source image gone since the inventory gets no link and no caption, an earlier export's pair for it is
+    removed, and the summary says so (pack fbe8136117)."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert len(list(dest.rglob("*"))) == 3  # alice/, the link, the caption
+    image.unlink()
+    for copy in (False, True):
+        curate.main(["export", str(run), str(dest), *(["--copy"] if copy else [])])
+        assert [p.name for p in dest.rglob("*")] == ["alice"]  # no dangling link, no orphan caption
+        assert "skipped 1 whose source image is missing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rel_path", ["/etc/hostname", "../outside.jpg", "alice/../../outside.jpg"])
+def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, capsys) -> None:
+    """A rel_path that is absolute or climbs out with .. is skipped, never linked (pack 057a7d7508)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    Image.new("RGB", (8, 8)).save(tmp_path / "outside.jpg")
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"alice/pics/s1/IMG_1.jpg"', json.dumps(rel_path)))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in dest.rglob("*") if p.is_file() or p.is_symlink()]
+    assert "skipped 1 whose path is outside the source root" in capsys.readouterr().out
+
+
 def test_a_copy_export_refreshes_a_copy_whose_source_changed(tmp_path) -> None:
     """--copy must re-copy an earlier copy that no longer matches its source, not keep it because it exists."""
     run, image = _export_run(tmp_path, str(tmp_path / "src"))

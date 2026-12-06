@@ -42,7 +42,7 @@ from argus_lens.connectors.filesystem import IMAGE_SUFFIXES
 from argus_lens.connectors.immich import ImmichSink, ImmichSource
 from argus_lens.connectors.xmp import XmpSink
 from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
-from argus_lens.openai_compat import create_openai_router
+from argus_lens.openai_compat import _EnginePool, create_openai_router
 from argus_lens.types import (
     BACKEND_TOKEN_BUDGETS,
     CAPTION_TARGET_STYLES,
@@ -722,7 +722,10 @@ def create_app(
         # A self-hosted remote model iris doesn't manage is a warning (#200); off the loop, never blocking startup.
         asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
         async with aregistered(engine.coordinator):
-            yield
+            try:
+                yield
+            finally:
+                await asyncio.to_thread(_shutdown_engines)
 
     app = FastAPI(
         title="Argus Lens",
@@ -834,6 +837,30 @@ def create_app(
             return engine
         return await asyncio.to_thread(_engine_for_sync, name)
 
+    def _all_engines() -> list[tuple[str, ArgusLens]]:
+        """Every engine this server holds: the caption pool's and the /v1 router's (``v1:<model>``)."""
+        # A snapshot without engines_lock, which a first-use backend build holds for seconds: /health runs on the loop.
+        return list(engines.items()) + [(f"v1:{model}", eng) for model, eng in v1_pool.engines().items()]
+
+    def _shutdown_engines() -> None:
+        """At shutdown: let running captions finish, unload every model, then close the shared lineage recorder.
+
+        The engines drain side by side, so the wait is one drain timeout, not one per engine; the recorder is
+        closed once, after all of them, as they share it.
+        """
+        pool = [eng for _, eng in _all_engines()]
+        if pool:
+            from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+            with ThreadPoolExecutor(max_workers=len(pool), thread_name_prefix="lens-close") as closer:
+                for future in [closer.submit(eng.close, close_recorder=False) for eng in pool]:
+                    try:
+                        future.result()
+                    except Exception as exc:  # noqa: BLE001 - one engine's failure must not leave the rest loaded
+                        logger.warning("engine_close_failed", error=str(exc))
+        if recorder is not None:
+            recorder.close()
+
     # Root for GET /folders browsing + relative folder captioning (UI folder picker).
     default_source = source_root or os.environ.get("LENS_SOURCE_PATH")
     if read_only is None:
@@ -850,14 +877,16 @@ def create_app(
     # OpenAI-compatible /v1 endpoints (Frigate GenAI provider).
     # Always mounted — Frigate's genai block uses POST /v1/chat/completions.
     # Engine kwargs are forwarded so model_dir / florence_model_id are honoured.
-    app.include_router(create_openai_router(allowed_backends=allowed, **kwargs), prefix="/v1")
+    v1_pool = _EnginePool(**kwargs)
+    app.include_router(create_openai_router(allowed_backends=allowed, pool=v1_pool, **kwargs), prefix="/v1")
 
     _STATE_RANK = {"unloaded": 0, "cpu": 1, "gpu": 2}
 
     def _resident_health() -> dict[str, Any]:
         """cortex's ``ResidentHealth`` fields over every pooled engine, which argus-iris reads: the furthest-loaded
-        engine's ``model_state``, ``busy`` while any caption runs, and the most recent use as ``idle_s``."""
-        pool = list(engines.values())
+        engine's ``model_state``, ``busy`` while any caption runs, and the most recent use as ``idle_s``. The /v1
+        router's engines count too: a Frigate caption holds VRAM like any other."""
+        pool = [eng for _, eng in _all_engines()]
         idles = [i for i in (eng.idle_s for eng in pool) if i is not None]
         return {
             "model_state": max((eng.model_state for eng in pool), key=_STATE_RANK.__getitem__),
@@ -891,7 +920,7 @@ def create_app(
         """
         immich = _immich_configured()
         gpu = await asyncio.to_thread(engine.vram_status)
-        gpu["resident"] = sorted(name for name, eng in list(engines.items()) if eng.loaded)
+        gpu["resident"] = sorted(name for name, eng in _all_engines() if eng.loaded)
         return {
             **_resident_health(),
             "backend": default_name,
@@ -928,18 +957,18 @@ def create_app(
 
         The model reloads lazily on the next caption. Needs ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``; with
         the variable unset it is a 503, except on a server bound to loopback only (``admin_open_without_token``).
-        Every engine is unloaded, including backends a request switched to;
+        Every engine is unloaded, including backends a request switched to and the /v1 router's;
         ``unloaded`` is true when any of them freed a model. The reply is cortex's ``ResidentActionReply``
         (``model_state`` after the call); while a caption runs it is 409 with a ``ResidentBusyReply`` and nothing
         is unloaded.
         """
-        active = sum(eng.active for eng in list(engines.values()))
+        active = sum(eng.active for _, eng in _all_engines())
         if active:
             return JSONResponse(status_code=409, content={"status": "busy", "active": active})
 
         def _unload_all() -> bool:
             """Unload each pooled engine; True if any was resident."""
-            return any([eng.unload() for eng in list(engines.values())])
+            return any([eng.unload() for _, eng in _all_engines()])
 
         unloaded = await asyncio.to_thread(_unload_all)
         return {

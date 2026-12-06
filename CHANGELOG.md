@@ -28,6 +28,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
+  says `unloaded` and `gpu.resident` drops it, and the next caption reloads it as a cold start, leasing its full
+  footprint instead of asking the coordinator for no room.
+- The `/v1` (Frigate) router's engines count like the rest: `/health` lists them in `gpu.resident` (as
+  `v1:<model>`) and reports them busy, `/admin/unload` frees them and answers 409 while a `/v1` caption runs.
+- Stopping the server drains running captions, unloads every engine (`/v1` ones included) and closes the lineage
+  recorder's connection pool once, after them.
+- `workflows/curate_index.py export` skips a row whose source image is missing (no dangling link, no orphan
+  caption; an earlier export's pair for it is pruned) or whose `rel_path` is absolute or climbs out with `..`, and
+  says how many it skipped.
+- A text claim with no name in it (empty, or titles only) is no longer reported as confirmed by the transcript.
 - Rewriting a caption with a different `final_caption` under the same asset and version deletes its embeddings
   (a new trigger, `lens.drop_stale_embeddings`), so `match_captions` no longer ranks it by its old text; the change
   feed's `write` row is the cue to embed it again. The same text written again keeps them. Existing databases get
@@ -69,7 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
   must be writable by uid 1000: `sudo install -d -m 1777 /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`).
-  For another uid, set compose's `user:` and make those paths writable by it.
+  For another uid, set compose's `user:` and make those paths writable by it. The suite settings file
+  `/etc/argus/suite.env` stays owned by root, group `argus` (gid 8120), mode 640: the container joins group 8120
+  (`group_add`), which is how uid 1000 reads it. The 0.16.0 note that it must be root-owned because the image ran
+  as root no longer applies.
 
 ### Added
 
@@ -218,7 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the suite file (`HF_TOKEN`, `CORTEX_PG_URL`, a cloud key) reach the code that reads the environment; a variable
   already set is never replaced. `compose.suite.yaml` is an opt-in override that mounts the file read-only at
   `/etc/argus/suite.env` (`COMPOSE_FILE=docker-compose.yaml:compose.suite.yaml`). The lens image runs as root, so the
-  mounted file must be root-owned today (argus-cortex#218).
+  mounted file must be root-owned today (argus-cortex#218). (Superseded in 0.18.0: the image runs as uid 1000 and
+  reads the file through group `argus`, gid 8120.)
 - `docker-compose.yaml` labels the container for argus-iris's service directory (`argus.peer: lens`,
   `argus.service: argus-lens`, `argus.health: /health`, `argus.port: "8080"`) and sets `ARGUS_PEER=lens`.
 
