@@ -11,6 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 
+### Upgrading
+
+- **A `WD14_MODEL_REPO` that isn't one of the five pinned SmilingWolf v3 repos is refused** unless
+  `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
+  then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
+  the model. It used to be fetched from `main` unverified, with a warning.
+
+### Fixed
+
+- WD14 model files already in the cache are checked against their pin once per process, as a fresh download is. A
+  truncated, corrupted or replaced model or tag CSV now fails with `DigestMismatch` naming the file, instead of
+  being served from the cache indefinitely.
+- A model download with no pinned digest that ends short of its `Content-Length`, or is empty, is refused
+  (`IncompleteDownload`) and never renamed into place, where it would have been cached as complete.
+- `/v1` answers a `data:image/*;base64` URI with no payload (no comma, or nothing after it) with a 400
+  `invalid_image`, not a 422 "no image found".
+- A failed read of iris's `GET /services` keeps the last good list and retries after 15 s, instead of clearing it
+  for five minutes: a transient error no longer sends calls to iris-managed Ollamas unleased.
+- `workflows/curate_index.py` reads headcount words up to ninety-nine ("Seven people, two of them children" is 7,
+  not 2), and a count it can't read ("a hundred people", "dozens") is unknown rather than the next number.
+- `eval/agent_query/load_fixture.py` downloads only `https` originals.
+- CI pins `actions/checkout` and `astral-sh/setup-uv` to commit SHAs.
+
 ## [0.18.0] - 2026-12-05
 
 ### Upgrading

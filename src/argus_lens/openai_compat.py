@@ -87,8 +87,8 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
     can reach /v1 make this server GET internal-only hosts (cloud metadata,
     LAN services) and read the reply back through the caption (SSRF). Schemes
     and the media type are matched case-insensitively, and any other form (a
-    ``data:`` URI that isn't a base64 image, another scheme) is a 400 too, so
-    nothing but an inline image can reach the decoder.
+    ``data:`` URI that isn't a base64 image, one with no payload, another scheme)
+    is a 400 too, so nothing but an inline image can reach the decoder.
     """
     for item in content:
         if item.get("type") != "image_url":
@@ -105,10 +105,15 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
                 "remote_url_not_supported",
                 param="messages",
             )
-        header, _, b64 = url.partition(",")
+        header, comma, b64 = url.partition(",")
         media_type, *params = header[len("data:") :].split(";")
+        # Some clients line-wrap base64 (MIME style); strict validation below
+        # would reject that whitespace, so drop it first.
+        b64 = "".join(b64.split())
         if (
             scheme != "data"
+            or not comma
+            or not b64
             or not media_type.strip().lower().startswith("image/")
             or "base64" not in {p.strip().lower() for p in params}
         ):
@@ -119,9 +124,6 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
                 "invalid_image",
                 param="messages",
             )
-        # Some clients line-wrap base64 (MIME style); strict validation below
-        # would reject that whitespace, so drop it first.
-        b64 = "".join(b64.split())
         if len(b64) > _MAX_B64_CHARS:
             _openai_error(
                 413,

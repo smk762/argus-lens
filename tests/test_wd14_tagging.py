@@ -170,6 +170,8 @@ def test_ensure_model_never_touches_files_in_caller_model_dir(tmp_path: Any, mon
 
     calls: list = []
     monkeypatch.setattr(wd14_mod, "_download_model", _fake_download_into(calls))
+    # The fake files carry no real digest.
+    monkeypatch.setattr(wd14_mod, "_check_digest", lambda path, sha256: None, raising=False)
     monkeypatch.delenv("WD14_MODEL_DIR", raising=False)
     monkeypatch.setattr(wd14_mod, "_DEFAULT_CACHE_DIR", tmp_path / "cache")
     (tmp_path / wd14_mod._MODEL_FILENAME).write_text("vit-model")
@@ -212,13 +214,83 @@ def test_every_known_repo_downloads_a_pinned_commit_with_digests(
         assert sha256 is not None and len(sha256) == 64
 
 
-def test_an_unknown_repo_downloads_from_main_unverified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A WD14_MODEL_REPO override has no pin: it is still fetched (from main), without a digest."""
+def test_an_unknown_repo_without_digests_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A WD14_MODEL_REPO override with no pin and no digests downloads nothing: main is never run unverified."""
     from argus_lens.backends import _download
 
+    monkeypatch.delenv("WD14_MODEL_SHA256", raising=False)
+    monkeypatch.setenv("WD14_TAGS_SHA256", "a" * 64)  # one digest alone is not enough
+    calls: list[str] = []
+    monkeypatch.setattr(_download, "stream_download", lambda url, dest, **_: calls.append(url))
+    with pytest.raises(RuntimeError, match="WD14_MODEL_SHA256"):  # UnpinnedRepo
+        wd14_mod._download_model(tmp_path, "someone/custom-tagger")
+    assert calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_unknown_repo_with_digests_downloads_from_main_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With WD14_MODEL_SHA256 and WD14_TAGS_SHA256 set, an unpinned repo is fetched from main against them."""
+    from argus_lens.backends import _download
+
+    monkeypatch.setenv("WD14_MODEL_SHA256", "A" * 64)
+    monkeypatch.setenv("WD14_TAGS_SHA256", "b" * 64)
     calls: list[tuple[str, str | None]] = []
     monkeypatch.setattr(
         _download, "stream_download", lambda url, dest, *, event, sha256=None, **_: calls.append((url, sha256))
     )
     wd14_mod._download_model(tmp_path, "someone/custom-tagger")
-    assert [(url.split("/resolve/")[1].split("/")[0], sha) for url, sha in calls] == [("main", None), ("main", None)]
+    assert [(url.split("/resolve/")[1], sha) for url, sha in calls] == [
+        ("main/model.onnx", "a" * 64),
+        ("main/selected_tags.csv", "b" * 64),
+    ]
+
+
+def _pin_default_repo_to(monkeypatch: pytest.MonkeyPatch, model: bytes, tags: bytes) -> None:
+    """Pin the default repo to the digests of *model* and *tags*."""
+    import hashlib
+
+    commit = wd14_mod._PINNED[wd14_mod._HF_REPO][0]
+    monkeypatch.setitem(wd14_mod._PINNED, wd14_mod._HF_REPO, (commit, hashlib.sha256(model).hexdigest()))
+    monkeypatch.setattr(wd14_mod, "_PINNED_TAGS_SHA256", hashlib.sha256(tags).hexdigest())
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", set(), raising=False)
+
+
+@pytest.mark.parametrize("bad", ["model", "tags"])
+def test_a_cached_file_that_is_not_the_pinned_one_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    """A truncated or replaced model or CSV already on disk is refused, not served from the cache."""
+    from argus_lens.backends import _download
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    (tmp_path / wd14_mod._MODEL_FILENAME).write_bytes(b"the-mod" if bad == "model" else b"the-model")
+    (tmp_path / wd14_mod._TAGS_FILENAME).write_bytes(b"other-tags" if bad == "tags" else b"the-tags")
+    with pytest.raises(_download.DigestMismatch, match="delete it"):
+        WD14Backend(model_dir=tmp_path)._ensure_model()
+    with pytest.raises(_download.DigestMismatch):
+        wd14_mod._download_model(tmp_path)
+
+
+def test_a_cached_pinned_file_is_hashed_once_per_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached file matching its pin is used, and later loads in the same process don't hash it again."""
+    import hashlib
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    model = tmp_path / wd14_mod._MODEL_FILENAME
+    model.write_bytes(b"the-model")
+    (tmp_path / wd14_mod._TAGS_FILENAME).write_bytes(b"the-tags")
+    hashed: list[int] = []
+    real_sha256 = hashlib.sha256
+
+    def _counting_sha256(*a: Any) -> Any:
+        """Count each hash started, then hash for real."""
+        hashed.append(1)
+        return real_sha256(*a)
+
+    monkeypatch.setattr(hashlib, "sha256", _counting_sha256)
+    backend = WD14Backend(model_dir=tmp_path)
+    assert backend._ensure_model() == model
+    assert backend._ensure_model() == model
+    assert len(hashed) == 2  # the model and the CSV, once each

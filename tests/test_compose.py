@@ -56,12 +56,49 @@ def test_compose_suite_overlay_repeats_only_the_mount() -> None:
     assert "group_add" not in service
 
 
-@pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example"])
+def _compose_env_keys(compose: dict) -> set[str]:
+    """Every variable any service's ``environment`` sets, in the list (``- VAR=v``) or the mapping (``VAR: v``) form."""
+    keys: set[str] = set()
+    for service in (compose.get("services") or {}).values():
+        env = (service or {}).get("environment") or {}
+        if isinstance(env, dict):
+            keys.update(str(k) for k in env)
+        else:
+            keys.update(str(item).split("=", 1)[0].strip() for item in env)
+    return keys
+
+
+def _dotenv_keys(text: str) -> set[str]:
+    """The variables a .env-style file assigns (``VAR=``, ``export VAR=``), ignoring comment lines."""
+    return set(re.findall(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=", text, re.MULTILINE))
+
+
+@pytest.mark.parametrize(
+    ("compose", "found"),
+    [
+        ({"services": {"a": {"environment": ["ARGUS_GPU_COORDINATOR=lease"]}}}, {"ARGUS_GPU_COORDINATOR"}),
+        ({"services": {"a": {"environment": {"ARGUS_GPU_COORDINATOR": "1"}}}}, {"ARGUS_GPU_COORDINATOR"}),
+        ({"services": {"a": {"environment": ["ARGUS_GPU_COORDINATOR"]}}}, {"ARGUS_GPU_COORDINATOR"}),  # passthrough
+        ({"services": {"a": {}}}, set()),
+    ],
+)
+def test_compose_env_keys_reads_every_form(compose: dict, found: set[str]) -> None:
+    """The check below must see a variable set in the mapping form, not only ``VAR=`` in a list."""
+    assert _compose_env_keys(compose) == found
+
+
+def test_dotenv_keys_reads_assignments_not_comments() -> None:
+    """``export VAR=`` counts; a documented ``# VAR=`` does not."""
+    text = "export ARGUS_GPU_COORDINATOR=lease\n  ARGUS_GPU_BROKER_FALLBACK = none\n# ARGUS_GPU_TENANT_MANIFEST=x\n"
+    assert _dotenv_keys(text) == {"ARGUS_GPU_COORDINATOR", "ARGUS_GPU_BROKER_FALLBACK"}
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yaml", "compose.suite.yaml", ".env.example"])
 def test_legacy_gpu_variables_are_not_set(name: str) -> None:
     """The broker URL selects the coordinator (cortex 0.15+); lens's files don't carry the old knobs."""
     text = (ROOT / name).read_text()
-    for var in LEGACY_GPU_VARS:
-        assert f"{var}=" not in text, f"{name} still sets {var}"
+    keys = _dotenv_keys(text) if name.startswith(".env") else _compose_env_keys(yaml.safe_load(text))
+    assert not keys & set(LEGACY_GPU_VARS), f"{name} still sets {sorted(keys & set(LEGACY_GPU_VARS))}"
 
 
 def _extras(text: str, pattern: str) -> set[str]:

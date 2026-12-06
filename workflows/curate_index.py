@@ -275,10 +275,18 @@ _NO_PEOPLE = re.compile(
 # A run of digits with any inner "," or "." ("1,000", "1.5"), so a separator never splits one number in two.
 _NUMBER = r"\d(?:[\d,.]*\d)?"
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
+# Spelled-out counts: 0-19 and the tens. "twenty-one" / "twenty one" is read as a tens word plus a unit.
+_UNITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_TEENS = ("ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_NUMBER_WORDS = {w: i for i, w in enumerate(_UNITS + _TEENS)} | _TENS | {"none": 0}
+# A word that scales or approximates a count ("a hundred", "dozens"): no number this reader can give.
+_MAGNITUDE_WORDS = {"hundred", "hundreds", "thousand", "thousands", "million", "millions", "dozen", "dozens"}
 # "2-3 people", "2 to 3", "two or three": a range, not a count. The second number may be digits or a word.
 _RANGE_AFTER = re.compile(
-    r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+    r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:" + "|".join(w for w in _NUMBER_WORDS if w != "none") + r")\b)"
 )
+_UNIT_AFTER = re.compile(r"[-\s]+(" + "|".join(_UNITS[1:]) + r")\b")
 
 
 def _parse_count(text: str) -> int | None:
@@ -288,8 +296,9 @@ def _parse_count(text: str) -> int | None:
     headcount ("One person, around 30 years old" -> 1). A thousands-separated number is
     read whole ("1,000 people" -> 1000). An answer that leads with a decimal ("1.5") or
     a range ("2-3 people", "two or three") has no single count, so it is None, never a truncated value.
+    Number words run from zero to ninety-nine; a count this can't read ("a hundred", "dozens") is None too,
+    so a later number never stands in for it.
     """
-    words = {"zero": 0, "none": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
     text = text.lower()
     # A negation counts as 0 where it appears, and its own words are skipped, or
     # "No one is visible" would match the word "one".
@@ -306,8 +315,17 @@ def _parse_count(text: str) -> int | None:
             if _THOUSANDS.fullmatch(value):
                 return int(value.replace(",", ""))
             return None
-        if value in words:
-            return None if _RANGE_AFTER.match(text, token.end()) else words[value]
+        if value in _MAGNITUDE_WORDS:
+            return None
+        if value in _NUMBER_WORDS:
+            end, count = token.end(), _NUMBER_WORDS[value]
+            if value in _TENS and (unit := _UNIT_AFTER.match(text, end)):
+                end, count = unit.end(), count + _UNITS.index(unit.group(1))
+            if _RANGE_AFTER.match(text, end):
+                return None
+            if _MAGNITUDE_WORDS & set(re.findall(r"[a-z]+", text[end : end + 12])[:1]):
+                return None  # "two hundred people", "three dozen"
+            return count
     return 0 if negation else None
 
 

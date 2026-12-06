@@ -42,6 +42,17 @@ EXIF = {
 }
 
 
+# What a leak of EXIF's location would look like in stored text: its coordinates as numbers (decimal and the
+# seconds of the DMS form) and the names of its location keys, lower-cased.
+LOCATION_MARKERS = ("51.5074", "-0.1278", "26.4", "39.6", "gps", "latitude", "longitude", "location", "london")
+
+
+def _location_leaks(text: str) -> list[str]:
+    """The :data:`LOCATION_MARKERS` found in *text*, ignoring case."""
+    text = text.lower()
+    return [marker for marker in LOCATION_MARKERS if marker in text]
+
+
 @functools.cache
 def _composed() -> tuple[tuple[ExportAsset, CaptionResult], ...]:
     """The caption corpus run through the real assembly pipeline, each with a made-up asset.
@@ -153,6 +164,7 @@ def test_location_is_dropped_from_exif_at_any_depth() -> None:
     row = result_to_rows(ExportAsset(sha256="cd" * 32, name="a.jpg", exif=EXIF), CaptionResult(final_caption="a"))
     dumped = json.dumps(row.as_dict()).lower()
     assert "gps" not in dumped and "51.5" not in dumped and "london" not in dumped
+    assert _location_leaks(dumped) == []
 
 
 def test_location_is_dropped_from_mappings_inside_lists() -> None:
@@ -364,7 +376,10 @@ def test_postgres_change_feed_announces_a_key_changing_update_as_delete_then_wri
 @needs_pg
 def test_postgres_stores_no_location(exporter) -> None:
     """What is in the database has no GPS: checked on the stored text, not on the rows we built."""
+    # The search must be able to see a leak: every marker is in the EXIF the fixture rows were built from.
+    assert _location_leaks(json.dumps(EXIF)) == list(LOCATION_MARKERS)
+    assert any(asset.exif == EXIF for asset, _ in _dataset())
     exporter.write_many(_all_rows())
-    stored = json.dumps([exporter.read_rows(t) for t in TABLES]).lower()
-    assert "gps" not in stored and "london" not in stored
+    stored = json.dumps([exporter.read_rows(t) for t in TABLES], default=str)
+    assert _location_leaks(stored) == []
     assert any(row["camera"] == "FUJIFILM X-T5" for row in exporter.read_rows("asset"))

@@ -257,26 +257,32 @@ def remote_call(role: str, model: str, base_url: str) -> Iterator[str | None]:
 
 
 class IrisServices:
-    """iris's live ``ollama`` services, read from ``GET /services`` and kept for *ttl_s*."""
+    """iris's live ``ollama`` services, read from ``GET /services`` and kept for *ttl_s*.
 
-    def __init__(self, broker_url: str, token: str | None, *, ttl_s: float = 300.0) -> None:
+    A failed read keeps the last good snapshot (a transient error must not hide services iris is managing, so
+    their calls would run unleased) and tries again after *retry_s* instead of a whole *ttl_s*. Only when no read
+    has ever succeeded is the list empty, and then nothing is leased.
+    """
+
+    def __init__(self, broker_url: str, token: str | None, *, ttl_s: float = 300.0, retry_s: float = 15.0) -> None:
         self.broker_url = broker_url
         self.token = token
         self.ttl_s = ttl_s
+        self.retry_s = retry_s
         self._lock = threading.Lock()
         self._services: list[dict[str, Any]] = []
-        self._read_at: float | None = None
+        self._next_read: float | None = None
 
     def _current(self) -> list[dict[str, Any]]:
-        """The cached services, read again once stale; a failed read keeps none (so nothing is leased) for a while."""
+        """The cached services, read again once due; a failed read keeps the last good ones and retries sooner."""
         with self._lock:
-            if self._read_at is None or time.monotonic() - self._read_at >= self.ttl_s:
+            if self._next_read is None or time.monotonic() >= self._next_read:
                 try:
                     self._services = _iris_services(self.broker_url, self.token)
+                    self._next_read = time.monotonic() + self.ttl_s
                 except Exception as exc:  # noqa: BLE001 - a remote call then runs unleased; never fail a caption
-                    logger.warning("remote_lease_services_unreadable", reason=str(exc))
-                    self._services = []
-                self._read_at = time.monotonic()
+                    logger.warning("remote_lease_services_unreadable", reason=str(exc), kept=len(self._services))
+                    self._next_read = time.monotonic() + min(self.retry_s, self.ttl_s)
             return self._services
 
     def serves(self, url: str) -> bool:

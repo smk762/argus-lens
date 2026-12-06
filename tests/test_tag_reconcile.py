@@ -293,7 +293,9 @@ def test_refine_accepts_a_hue_the_prose_states_with_modifiers_between() -> None:
     ],
 )
 def test_ungrounded_hue_pairs(text: str, tags: str, prose: str, ungrounded: list[str]) -> None:
-    """A hue+noun pair is grounded by a tag holding both, or a prose sentence with the noun just after the hue."""
+    """Each hue in *text* is paired with the word right after it (a comma between them is skipped, so "a black,
+    curly beard" checks ``black curly``), not with a parsed noun. The pair is grounded by a tag holding both words,
+    or by a prose sentence where that word follows the hue within a few words."""
     assert _ungrounded_hue_pairs(text, tags, prose) == ungrounded
 
 

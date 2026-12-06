@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import io
 import os
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -44,6 +45,14 @@ def local_images(root: Path | None) -> dict[str, Path]:
     return {_sha256(path.read_bytes()): path for path in root.rglob("*") if path.is_file()}
 
 
+def public_url(photo: dict) -> str:
+    """The photo's public original URL, refused unless it is ``https``: urllib also opens ``file:`` and ``ftp:``."""
+    url = str(photo.get("url") or "")
+    if urllib.parse.urlsplit(url).scheme.lower() != "https" or not urllib.parse.urlsplit(url).netloc:
+        raise SystemExit(f"{photo.get('id', photo.get('sha256'))}: the fixture's url {url!r} is not an https URL")
+    return url
+
+
 def original(photo: dict, local: dict[str, Path]) -> bytes:
     """Bytes to make the photo's thumbnail from: the captioned file when it is local, else the public original.
 
@@ -52,7 +61,8 @@ def original(photo: dict, local: dict[str, Path]) -> bytes:
     """
     if photo["sha256"] in local:
         return local[photo["sha256"]].read_bytes()
-    with urllib.request.urlopen(photo["url"], timeout=120) as response:  # noqa: S310 - a fixed public https URL
+    url = public_url(photo)
+    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - https only, checked above
         data = response.read()
     if _sha256(data) != photo["source_sha256"]:
         raise SystemExit(f"{photo['url']} no longer matches the fixture's source_sha256")

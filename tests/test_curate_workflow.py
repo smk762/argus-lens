@@ -145,6 +145,32 @@ def test_parse_count_takes_the_first_count(answer: str, count: int) -> None:
     assert curate._parse_count(answer) == count
 
 
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [
+        ("Seven people, two of them children.", 7),
+        ("Eight people, one holding a camera.", 8),
+        ("Nine.", 9),
+        ("Eleven people, three seated.", 11),
+        ("Nineteen", 19),
+        ("Twenty people, one on stage.", 20),
+        ("Twenty-one people, two dancing.", 21),
+        ("thirty two people, one waving", 32),
+    ],
+)
+def test_parse_count_reads_every_number_word_up_to_ninety_nine(answer: str, count: int) -> None:
+    """A spelled-out headcount above six is read, not skipped so a later number becomes the count."""
+    assert curate._parse_count(answer) == count
+
+
+@pytest.mark.parametrize(
+    "answer", ["A hundred people, two of them children.", "Two hundred people.", "Dozens of people, one waving."]
+)
+def test_parse_count_a_count_it_cannot_read_is_none(answer: str) -> None:
+    """A count past the number words is unknown (None), never replaced by a later, smaller number."""
+    assert curate._parse_count(answer) is None
+
+
 @pytest.mark.parametrize("answer", ["No one is visible in the image.", "Nobody.", "no people", "No person is shown."])
 def test_parse_count_negations_are_zero(answer: str) -> None:
     """'No one' must not parse as 1 via the word 'one'."""
