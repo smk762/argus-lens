@@ -231,6 +231,21 @@ def test_change_feed_trigger_announces_a_moved_key_as_a_delete() -> None:
     assert "IF TG_OP <> 'DELETE' THEN INSERT INTO lens.caption_change" in body
 
 
+def test_a_changed_final_caption_drops_its_embeddings() -> None:
+    """The embeddings schema carries a trigger that deletes a caption's embeddings when its text changes, and only
+    then: an embedding describes the final_caption it was computed from (pack 600c90fa49)."""
+    from argus_lens.exporters.dataset import VECTOR_STATEMENTS
+
+    (trigger,) = [s for s in VECTOR_STATEMENTS if "CREATE OR REPLACE TRIGGER" in s]
+    body = " ".join(trigger.split())
+    assert "AFTER UPDATE OF final_caption ON lens.caption" in body
+    assert "WHEN (OLD.final_caption IS DISTINCT FROM NEW.final_caption)" in body
+    (function,) = [s for s in VECTOR_STATEMENTS if "CREATE OR REPLACE FUNCTION lens.drop_stale_embeddings()" in s]
+    assert "DELETE FROM lens.caption_embedding WHERE asset_sha256 = NEW.asset_sha256 AND version = NEW.version" in (
+        " ".join(function.split())
+    )
+
+
 PG_URL = os.environ.get("LENS_TEST_PG_URL")
 needs_pg = pytest.mark.skipif(not PG_URL, reason="set LENS_TEST_PG_URL to run the Postgres exporter tests")
 
@@ -383,3 +398,20 @@ def test_postgres_stores_no_location(exporter) -> None:
     stored = json.dumps([exporter.read_rows(t) for t in TABLES], default=str)
     assert _location_leaks(stored) == []
     assert any(row["camera"] == "FUJIFILM X-T5" for row in exporter.read_rows("asset"))
+
+
+@needs_pg
+def test_postgres_rewritten_caption_text_drops_its_embeddings(exporter) -> None:
+    """Rewriting a caption with the same text keeps its embeddings; new text drops them, for that version only."""
+    from argus_lens.exporters.dataset import embedding_row
+
+    exporter.ensure_vector_schema()
+    asset, result = _dataset()[0]
+    for version in (1, 2):
+        exporter.write(result_to_rows(asset, result, version=version))
+    exporter.write_embeddings([embedding_row(asset.sha256, version, "m", [1.0, 0.0]) for version in (1, 2)])
+    exporter.write(result_to_rows(asset, result, version=1))  # the same text again
+    assert [row["version"] for row in exporter.read_embeddings()] == [1, 2]
+    changed = dataclasses.replace(result, final_caption=result.final_caption + " at dusk")
+    exporter.write(result_to_rows(asset, changed, version=1))
+    assert [row["version"] for row in exporter.read_embeddings()] == [2]
