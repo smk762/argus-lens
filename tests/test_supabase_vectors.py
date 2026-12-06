@@ -167,3 +167,24 @@ def test_stack_and_plain_postgres_paths_agree_on_embeddings(stack) -> None:  # n
         for query in (_vector(0), _vector(6)):
             assert plain.nearest(query, MODEL, 5) == stack.run(stack._exporter.nearest(query, MODEL, 5))
             assert [r["asset_sha256"] for r in plain.nearest(query, MODEL, 5)] == _expected(query, 5)
+
+
+@needs_pg
+def test_stack_rewritten_caption_text_drops_its_embeddings(stack) -> None:  # noqa: F811
+    """write_captions with new text for a caption drops its embeddings; the same text again keeps them."""
+    import dataclasses
+
+    from argus_lens.exporters.dataset import result_to_rows
+    from argus_lens.exporters.postgres import PostgresDatasetExporter
+
+    with PostgresDatasetExporter(PG_URL) as plain:
+        plain.ensure_vector_schema()  # the trigger, on a stack whose migration ran before it existed
+    stack.write_many(_all_rows())
+    stack.run(stack._exporter.write_embeddings(_embeddings()))
+    stack.write_many(_all_rows())  # the same text again
+    assert len(stack.run(stack._exporter.read_embeddings())) == len(_dataset())
+    asset, result = _dataset()[0]
+    changed = dataclasses.replace(result, final_caption=result.final_caption + " at dusk")
+    stack.write_many([result_to_rows(asset, changed, lens_version="9.9.9")])
+    left = stack.run(stack._exporter.read_embeddings())
+    assert len(left) == len(_dataset()) - 1 and asset.sha256 not in {r["asset_sha256"] for r in left}

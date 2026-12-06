@@ -34,6 +34,7 @@ from argus_lens.types import CaptionResult
 
 try:
     import psycopg
+    from psycopg import sql
     from psycopg.rows import dict_row
     from psycopg.types.json import Jsonb
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
@@ -164,7 +165,13 @@ class PostgresDatasetExporter:
         # In a transaction block of its own: a bare SELECT would leave psycopg's implicit transaction open, and
         # a later write() would then be a savepoint inside it, never committed.
         with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(f"SELECT * FROM {SCHEMA}.{table} ORDER BY {', '.join(PRIMARY_KEYS[table])}")
+            # *table* is a caller's argument (checked against TABLES above), so it is quoted as an identifier.
+            query = sql.SQL("SELECT * FROM {}.{} ORDER BY {}").format(
+                sql.Identifier(SCHEMA),
+                sql.Identifier(table),
+                sql.SQL(", ").join(sql.Identifier(key) for key in PRIMARY_KEYS[table]),
+            )
+            cur.execute(query)
             return list(cur.fetchall())
 
     def read_results(self) -> Iterator[tuple[str, int, CaptionResult]]:

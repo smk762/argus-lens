@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
+
 ### Upgrading
 
 - **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
@@ -24,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rewriting a caption with a different `final_caption` under the same asset and version deletes its embeddings
+  (a new trigger, `lens.drop_stale_embeddings`), so `match_captions` no longer ranks it by its old text; the change
+  feed's `write` row is the cue to embed it again. The same text written again keeps them. Existing databases get
+  the trigger from `ensure_vector_schema()` or by applying the Supabase migration again.
 - WD14 model files already in the cache are checked against their pin once per process, as a fresh download is. A
   truncated, corrupted or replaced model or tag CSV now fails with `DigestMismatch` naming the file, instead of
   being served from the cache indefinitely.
@@ -37,6 +45,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not 2), and a count it can't read ("a hundred people", "dozens") is unknown rather than the next number.
 - `eval/agent_query/load_fixture.py` downloads only `https` originals.
 - CI pins `actions/checkout` and `astral-sh/setup-uv` to commit SHAs.
+- The release workflow pins every action to a commit SHA too.
+- The agent-query eval resumes from a `runs.jsonl` whose last record was cut inside a multi-byte character: the
+  torn line is dropped like any other cut-off record instead of stopping the resume with `UnicodeDecodeError`.
+- A remote model host's DNS answer is cached for five minutes, not for the life of the process, so a re-addressed
+  GPU box is classified (self-hosted or not) by its new address; a full cache makes room instead of never caching
+  a new host.
+- A slow or stalled iris `GET /services` read no longer holds up every caption: one thread refreshes while the
+  others use the last snapshot.
+- The affiliation check reads a hyphenated "blue-gray uniform" as both colours (ambiguous), not as gray alone, so it
+  no longer drops "Union" from such a caption.
+- uv resolves no release younger than seven days (`exclude-newer`), with `argus-cortex` exempt.
 
 ## [0.18.0] - 2026-12-05
 

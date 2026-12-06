@@ -182,6 +182,11 @@ exporter.nearest(query_vector, "my-model", k=10)   # [{"asset_sha256", "version"
   made them, as cortex's vector store does.
 - **One row per caption and model.** Writing it again replaces it. It needs its caption to exist and is deleted
   with it.
+- **An embedding is valid only for the text it was computed from.** Rewriting a caption under the same key with a
+  different `final_caption` deletes its embeddings (a trigger, `lens.drop_stale_embeddings`), so a search never
+  ranks it by its old text. The change feed's `write` row for that caption is the cue to embed it again. Writing
+  the same text again keeps them. A database set up before this trigger existed gets it from
+  `ensure_vector_schema()`, or on Supabase by applying the migration again (every statement in it is repeatable).
 - **Search is exact, by cosine distance**, closest first, through one SQL function (`lens.match_captions`) that
   both paths call, so they return the same answer. There is no approximate index yet: every search reads all of
   that model's rows, which is fine for thousands and will not be for millions.

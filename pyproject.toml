@@ -98,6 +98,11 @@ Changelog = "https://github.com/smk762/argus-lens/blob/main/CHANGELOG.md"
 # 0.13.4 removed the compromised emSign root from uv's own trust store.
 # 0.13.5 also ships CPython builds whose bundled pip is 26.2.2.
 required-version = ">=0.13.5"
+# A dependency cooldown: resolve no release younger than a week, so a malicious or broken upload has time to be
+# caught and yanked first.
+exclude-newer = "7 days"
+# argus-cortex is this suite's own library, released in step with lens, so it is exempt.
+exclude-newer-package = { argus-cortex = false }
 
 [tool.hatch.version]
 source = "vcs"

@@ -406,7 +406,7 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
         if line.strip():
             try:
                 runs.append(json.loads(line))
-            except json.JSONDecodeError as exc:
+            except ValueError as exc:  # JSONDecodeError, or UnicodeDecodeError for a write cut mid-character
                 if any(rest.strip() for rest in lines[n + 1 :]):
                     raise SystemExit(
                         f"{path}:{n + 1} is not a JSON record ({exc}); fix or remove it to resume"

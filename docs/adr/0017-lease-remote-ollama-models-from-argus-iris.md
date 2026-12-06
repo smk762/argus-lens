@@ -19,6 +19,10 @@ it, place it on a node that has the model, or notice an Ollama with no GPU. A li
 on a CPU Ollama for about 4.5 hours, and nothing flagged it (#200, smk762/argus-lightbox#68). The interim fix (#209)
 logs a warning; this decision makes the calls lease.
 
+This decision keeps one exception to the suite rule, by choice: while iris is unreachable, a call to an Ollama iris
+serves runs unleased (see Decision and Consequences). Without it, an iris outage would stop every caption that uses a
+remote model.
+
 ## Decision drivers
 
 - #200, and argus-darkroom's `expand` kind, which already leases `ollama:<model>` per call and calls the grant's
@@ -64,6 +68,13 @@ logs a warning; this decision makes the calls lease.
   it in between. The tag model stays resident, so only the lock is lost.
 - Bad: the kinds' figures are for the usual models. A larger model is caught by iris's learned p95 only after a few
   leases.
+- Bad: an exception to the every-GPU-job-through-iris rule. While iris is unreachable (the broker refuses the
+  connection, times out or answers 5xx), a call to an Ollama iris serves runs unleased: no queueing, no VRAM
+  accounting and no placement, while other tenants that reach iris may be granted the same GPU. The Ollama can then
+  load the model over VRAM another tenant's lease holds, so one of them fails or is slowed. It applies only to URLs
+  iris served at its last good `GET /services` read, only while the broker can't be reached, and each call asks the
+  broker again, so leasing resumes with the first call after iris is back. Failing or deferring the call instead was
+  rejected: it would turn an iris outage into failed captions on a deployment whose GPU may well be idle.
 
 ## When to revisit
 
