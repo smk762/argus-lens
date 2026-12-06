@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rewriting a caption with a different `final_caption` under the same asset and version deletes its embeddings
+  (a new trigger, `lens.drop_stale_embeddings`), so `match_captions` no longer ranks it by its old text; the change
+  feed's `write` row is the cue to embed it again. The same text written again keeps them. Existing databases get
+  the trigger from `ensure_vector_schema()` or by applying the Supabase migration again.
 - WD14 model files already in the cache are checked against their pin once per process, as a fresh download is. A
   truncated, corrupted or replaced model or tag CSV now fails with `DigestMismatch` naming the file, instead of
   being served from the cache indefinitely.

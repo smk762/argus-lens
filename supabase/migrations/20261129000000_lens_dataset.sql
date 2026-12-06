@@ -121,6 +121,18 @@ LANGUAGE sql STABLE SET search_path = extensions, public AS $$
     LIMIT match_count
 $$;
 
+CREATE OR REPLACE FUNCTION lens.drop_stale_embeddings() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+    DELETE FROM lens.caption_embedding WHERE asset_sha256 = NEW.asset_sha256 AND version = NEW.version;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE TRIGGER drop_stale_embeddings AFTER UPDATE OF final_caption ON lens.caption
+    FOR EACH ROW WHEN (OLD.final_caption IS DISTINCT FROM NEW.final_caption)
+    EXECUTE FUNCTION lens.drop_stale_embeddings();
+
 COMMENT ON SCHEMA lens IS 'Photos and the captions argus-lens wrote for them. A photo (asset) has one or more captions, numbered by version; variants, fragments and embeddings hang off a caption.';
 COMMENT ON TABLE lens.asset IS 'One row per photo, keyed by sha256. People refer to a photo by name, but two photos can share one.';
 COMMENT ON COLUMN lens.asset.sha256 IS 'sha256 of the image bytes; the photo''s identity and the join key (caption.asset_sha256).';
@@ -171,6 +183,7 @@ COMMENT ON COLUMN lens.caption_embedding.version IS 'The caption''s version (see
 COMMENT ON COLUMN lens.caption_embedding.model IS 'The embedding model. Only compare vectors of the same model.';
 COMMENT ON COLUMN lens.caption_embedding.embedding IS 'pgvector vector (type extensions.vector).';
 COMMENT ON FUNCTION lens.match_captions(text, text, integer) IS 'Nearest captions to a query embedding by cosine distance (0 = same direction), for one model. Pass the query as pgvector text, e.g. (SELECT embedding::text FROM lens.caption_embedding WHERE ...). Returns asset_sha256, version, distance, nearest first.';
+COMMENT ON FUNCTION lens.drop_stale_embeddings() IS 'Trigger: when a caption''s final_caption changes, its embeddings are deleted, because an embedding is valid only for the text it was computed from. The caption_change write row for that caption is the cue to embed it again.';
 
 GRANT USAGE ON SCHEMA lens TO service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA lens TO service_role;
