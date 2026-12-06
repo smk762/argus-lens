@@ -3,7 +3,7 @@ status: accepted
 date: 2026-12-04
 deciders: [smk762]
 supersedes: []
-superseded-by: []
+superseded-by: [18]
 tags: [security, server, gpu]
 ---
 

@@ -15,10 +15,22 @@ This builds a CUDA 12.4 base image, installs all extras into it, and runs `argus
 A self-contained image built from `Dockerfile.standalone` is published to GHCR on each release — no local build needed:
 
 ```bash
-docker run -p 8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
+docker run -p 127.0.0.1:8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
 ```
 
-Folder browsing and captioning are confined to the mounted `/data` (override with `LENS_SOURCE_PATH`).
+This example is local-only: the server binds `0.0.0.0` inside the container, and the caption endpoints have no
+auth, so anyone who reaches the published port can write `.txt` sidecars into `/data`. `-p 127.0.0.1:8100:8100`
+publishes it on this host's loopback alone. A bare `-p 8100:8100` publishes it on every interface (Docker's default,
+and Docker's published ports bypass `ufw`). To serve the LAN, put a TLS reverse proxy in front, as in
+[Reaching lens from other machines](#configuration), and set `ARGUS_ADMIN_TOKEN`.
+
+If you only read captions back over HTTP and want nothing written next to the images, mount the folder read-only
+and say so: `-v /path/to/images:/data:ro -e LENS_READ_ONLY=1`.
+
+Folder browsing and captioning are confined to `LENS_SOURCE_PATH`, which the image sets to the mounted `/data`.
+Setting `LENS_SOURCE_PATH` moves that boundary: every directory under the new path becomes readable through the
+folder and manifest endpoints and writable by sidecars. Keep it inside the mounted volume unless you mean to expose
+more of the container's filesystem.
 
 It installs the same extras as the compose build (`server,local,openai,replicate,lineage`), so lineage recording (`LENS_RECORD_LINEAGE=1`) works in it. Build with `--build-arg EXTRAS=server,openai,replicate` for a light cloud-only image.
 

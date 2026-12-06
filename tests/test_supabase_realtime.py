@@ -520,7 +520,15 @@ def test_stack_every_change_arrives_once_across_a_dropped_connection() -> None:
             proxy.cut()
             await _write(exporter, [3, 4, 5, 6])  # written while the subscriber has no connection at all
             await _write(exporter, [0], version=2)
-            await direct.schema("lens").table("caption").delete().eq("version", 2).execute()
+            # Only the test's own caption: an unscoped version-2 delete would remove every version 2 on the stack.
+            await (
+                direct.schema("lens")
+                .table("caption")
+                .delete()
+                .eq("version", 2)
+                .eq("asset_sha256", _dataset_shas()[0])
+                .execute()
+            )
             assert await collector.settle(1.0) == [c.seq for c in collector.seen[:3]]  # nothing can arrive
             proxy.restore()
 

@@ -61,24 +61,30 @@ SUPABASE_SKIP_MCP := imgproxy,supavisor,vector,logflare
 LIGHTBOX_DATA ?= ../argus-lightbox/web/public/data
 
 # The CLI publishes the stack's ports on every interface (0.0.0.0), and Docker's published ports bypass ufw, so
-# the database (stock postgres login) is reachable from any network the host is on. To pin it to one address,
-# create a Docker network that binds there and name it, with the hostname the CLI should report:
+# the database (stock postgres login) is reachable from any network the host is on. So the targets that start the
+# stack refuse to run until it is pinned to one address: create a Docker network that binds there (127.0.0.1 for
+# this machine alone) and name it, with the hostname the CLI should report:
 #   docker network create -o com.docker.network.bridge.host_binding_ipv4=<address> <name>
 #   SUPABASE_NETWORK=<name> SUPABASE_SERVICES_HOSTNAME=<address> make supabase-start
-# (SUPABASE_SERVICES_HOSTNAME is also needed for `make test-supabase`.)
+# (SUPABASE_SERVICES_HOSTNAME is also needed for `make test-supabase`.) SUPABASE_PUBLISH_ALL=1 starts it on every
+# interface anyway.
 SUPABASE_NETWORK ?=
+SUPABASE_PUBLISH_ALL ?=
 SUPABASE_NETWORK_FLAG := $(if $(SUPABASE_NETWORK),--network-id $(SUPABASE_NETWORK))
+SUPABASE_NETWORK_GUARD = $(if $(or $(SUPABASE_NETWORK),$(filter 1,$(SUPABASE_PUBLISH_ALL))),,$(error \
+	SUPABASE_NETWORK is unset, so the stack would publish its database (stock postgres login) on every interface. \
+	See the comment above supabase-start, or set SUPABASE_PUBLISH_ALL=1 to do it anyway))
 
-supabase-start:  ## Start the local Supabase stack (applies supabase/migrations)
-	$(SUPABASE) start -x $(SUPABASE_SKIP) $(SUPABASE_NETWORK_FLAG)
+supabase-start:  ## Start the local Supabase stack (applies supabase/migrations); needs SUPABASE_NETWORK
+	$(SUPABASE_NETWORK_GUARD)$(SUPABASE) start -x $(SUPABASE_SKIP) $(SUPABASE_NETWORK_FLAG)
 
 supabase-start-mcp:  ## Start the local stack with Studio, which serves its MCP endpoint (for eval/agent_query)
-	$(SUPABASE) start -x $(SUPABASE_SKIP_MCP) $(SUPABASE_NETWORK_FLAG)
+	$(SUPABASE_NETWORK_GUARD)$(SUPABASE) start -x $(SUPABASE_SKIP_MCP) $(SUPABASE_NETWORK_FLAG)
 
 # `db reset` recreates the database container, and without --network-id it goes back on the CLI's own network:
 # published on every interface again, and unreachable by the other services. Always reset through this target.
 supabase-reset:  ## Recreate the local database and reapply supabase/migrations (deletes its data)
-	$(SUPABASE) db reset $(SUPABASE_NETWORK_FLAG)
+	$(SUPABASE_NETWORK_GUARD)$(SUPABASE) db reset $(SUPABASE_NETWORK_FLAG)
 
 supabase-stop:  ## Stop the local Supabase stack (keeps its data volumes)
 	$(SUPABASE) stop

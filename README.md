@@ -143,8 +143,9 @@ so a caption can be audited. The [caption result reference](https://github.com/s
   whatever the CORS setting.
 - `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN`. Without it the route is closed, unless the server is bound to
   loopback only; the server in the Docker images binds `0.0.0.0` inside the container, so set the token there.
-  Set it as well for a loopback `serve` behind a reverse proxy or tunnel on the same host, whose requests
-  arrive from loopback.
+  A request that carries a proxy's forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
+  `X-Real-IP`) gets no loopback exemption, so a same-host reverse proxy that sends one is closed without the token;
+  set the token for a proxy or tunnel that forwards without such a header too.
 - `ARGUS_GPU_BROKER_TOKEN` and `ARGUS_ADMIN_TOKEN` are sent to argus-iris as bearer tokens. Over an `http://`
   broker URL they cross the network in clear text, so use an `https://` one unless the network is trusted.
 - URL fetches are fenced against internal addresses, and folder and manifest paths cannot leave the source root.

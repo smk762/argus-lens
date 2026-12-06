@@ -211,6 +211,24 @@ def test_admin_unload_is_closed_without_a_token_off_loopback(monkeypatch) -> Non
         assert TestClient(loopback, client=caller).post("/admin/unload").status_code == 200, caller
 
 
+@pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP"])
+def test_admin_unload_without_a_token_is_closed_to_a_proxied_request_on_loopback(monkeypatch, header: str) -> None:
+    """A reverse proxy on this host makes every caller arrive from loopback: a request carrying a forwarding header
+    gets no loopback exemption, so with ARGUS_ADMIN_TOKEN unset it is a 503 and unloads nothing (ADR 0018, pack
+    4689a1c94f). With the token set, the token decides as before."""
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
+    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    client = TestClient(create_app(default_backend=_StubBackend(), admin_open_without_token=True))
+    refused = client.post("/admin/unload", headers={header: "203.0.113.7"})
+    assert refused.status_code == 503
+    assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
+    assert client.post("/admin/unload").status_code == 200  # the same server, called directly
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
+    proxied = {header: "203.0.113.7"}
+    assert client.post("/admin/unload", headers=proxied).status_code == 401
+    assert client.post("/admin/unload", headers={**proxied, "Authorization": "Bearer secret"}).status_code == 200
+
+
 def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
     """With ARGUS_ADMIN_TOKEN set, /admin/unload rejects unauthenticated calls (#42)."""
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")

@@ -322,6 +322,24 @@ def test_a_verified_file_replaced_with_its_mtime_put_back_is_hashed_again(
         WD14Backend(model_dir=tmp_path)._ensure_model()
 
 
+def test_a_file_verified_against_one_pin_is_checked_again_against_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cache vouches for a file only against the digest it was checked with: the same unchanged file asked
+    about under a different pin is hashed and refused (pack 0f562cd1fe)."""
+    import hashlib
+
+    from argus_lens.backends import _download
+
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", set(), raising=False)
+    model = tmp_path / wd14_mod._MODEL_FILENAME
+    model.write_bytes(b"the-model")
+    wd14_mod._check_digest(model, hashlib.sha256(b"the-model").hexdigest().upper())
+    with pytest.raises(_download.DigestMismatch):
+        wd14_mod._check_digest(model, hashlib.sha256(b"another-model").hexdigest())
+    wd14_mod._check_digest(model, hashlib.sha256(b"the-model").hexdigest())  # the pin itself, in either case
+
+
 def test_a_file_changed_while_it_is_hashed_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The cache key comes from the hashed handle and must hold after reading; a file that changed mid-hash is
     checked but never cached, so the next load hashes it again (pack 371ec1c272)."""

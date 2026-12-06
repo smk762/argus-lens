@@ -94,6 +94,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       sha: ${{ steps.tag.outputs.sha }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'repository_dispatch'
@@ -104,6 +105,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != repository_dispatch ]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            # The same classification as github-release: a pre-release gets only its exact version tag.
+            prerelease=false
+            case "$GITHUB_REF_NAME" in *-*|*rc*|*a[0-9]*|*b[0-9]*) prerelease=true ;; esac
+            echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           refs=$(git ls-remote --tags origin 'refs/tags/v*')
@@ -144,8 +149,8 @@ jobs:
           labels: org.opencontainers.image.revision=${{ needs.release-tag.outputs.sha }}
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-tag.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }}
-            type=raw,value=latest
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }},enable=${{ needs.release-tag.outputs.prerelease != 'true' }}
+            type=raw,value=latest,enable=${{ needs.release-tag.outputs.prerelease != 'true' }}
       # Dockerfile.standalone excludes .git from the context, so hatch-vcs can't
       # infer the version — hand it in via the VERSION build arg (the tag, sans "v").
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

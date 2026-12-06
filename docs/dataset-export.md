@@ -106,9 +106,11 @@ How this path works:
   rewrite leaves the old caption whole. This matches the plain-Postgres path, which writes a caption in one
   transaction.
 - **Transport failures are retried.** A timeout or dropped connection during a write is sent again, up to
-  `attempts` times (default 3). The server may already have applied the lost request; replaying it changes
-  nothing, because the function upserts on the primary keys and replaces each caption's variant and fragment
-  rows. An error the API returns (a constraint, a missing table) is never retried.
+  `attempts` times (default 3). The server may already have applied the lost request; replaying it leaves the
+  dataset as it was, because the function upserts on the primary keys and replaces each caption's variant and
+  fragment rows. It does not leave the change feed as it was: each caption in the replayed batch is a write again,
+  and gets a second `write` row in `lens.caption_change` (see [Changes as they happen](#changes-as-they-happen)).
+  An error the API returns (a constraint, a missing table) is never retried.
 - **Reads are paged.** The API caps a response at 1000 rows by default and does not say when it has cut one short,
   so `read_rows` reads `chunk` rows at a time (default 500), ordered by primary key.
 
@@ -157,7 +159,10 @@ async for change in subscriber.changes():
     ...                                                 # change.seq, .asset_sha256, .version, .op
 ```
 
-Each change is yielded exactly once, in order, including across a dropped connection. Realtime does not replay
+Each feed row is yielded exactly once, in order, including across a dropped connection. That is once per
+`seq`, not once per distinct caption state: a repeated or replayed write has its own `seq`, so a consumer that
+re-embeds or re-exports on every `write` should compare the caption with what it last handled, or tolerate doing
+the work twice. Realtime does not replay
 what a client missed, and it reports a subscription as ready before it is sending changes, so the subscriber
 treats the socket as a wake-up only and reads the feed table whenever something may have been missed: on
 joining, when the server confirms the Postgres subscription, when an event is not the next `seq`, and every
@@ -210,9 +215,18 @@ make test-supabase     # the exporters' and the thumbnail store's tests, sync an
 make supabase-stop
 ```
 
-The CLI publishes the stack on every network interface, and Docker's published ports are not covered by `ufw`.
-On a machine with more than one network, pin it to one address: the `Makefile` comment above `supabase-start`
-has the two commands (`SUPABASE_NETWORK`, `SUPABASE_SERVICES_HOSTNAME`).
+Left to itself, the CLI publishes the stack on every network interface, Docker's published ports are not covered
+by `ufw`, and the stack accepts the stock postgres login and the secret key. So `make supabase-start`,
+`supabase-start-mcp` and `supabase-reset` refuse to run unless `SUPABASE_NETWORK` names a Docker network pinned to
+one address. Create it once, for loopback or the one address you mean to serve on:
+
+```bash
+docker network create -o com.docker.network.bridge.host_binding_ipv4=127.0.0.1 lens-local
+SUPABASE_NETWORK=lens-local SUPABASE_SERVICES_HOSTNAME=127.0.0.1 make supabase-start
+```
+
+`SUPABASE_SERVICES_HOSTNAME` is needed for `make test-supabase` too. `SUPABASE_PUBLISH_ALL=1` starts the stack on
+every interface anyway, for a machine with no network you need to keep it off.
 
 `supabase/config.jsonc` lists `lens` in the API's schemas. `supabase/migrations/` holds the output of
 `migration_sql()`, and a test fails if the two differ. What using the platform from Python was like is logged in
