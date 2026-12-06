@@ -8,7 +8,10 @@ optional (``wd14``) extra, so the tests skip when it is unavailable.
 from __future__ import annotations
 
 import contextlib
+import itertools
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -294,3 +297,46 @@ def test_a_cached_pinned_file_is_hashed_once_per_process(tmp_path: Path, monkeyp
     assert backend._ensure_model() == model
     assert backend._ensure_model() == model
     assert len(hashed) == 2  # the model and the CSV, once each
+
+
+def test_a_verified_file_replaced_with_its_mtime_put_back_is_hashed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same-size bytes written over a verified file, with os.utime restoring its mtime, are refused: the ctime
+    moved, so the cache doesn't vouch for them (pack e2dd55653b)."""
+    import time
+
+    from argus_lens.backends import _download
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    model = tmp_path / wd14_mod._MODEL_FILENAME
+    model.write_bytes(b"the-model")
+    (tmp_path / wd14_mod._TAGS_FILENAME).write_bytes(b"the-tags")
+    WD14Backend(model_dir=tmp_path)._ensure_model()
+    st = model.stat()
+    time.sleep(0.01)  # so the rewrite's ctime differs from the first one's
+    model.write_bytes(b"bad-model")
+    os.utime(model, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert (model.stat().st_size, model.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+    with pytest.raises(_download.DigestMismatch):
+        WD14Backend(model_dir=tmp_path)._ensure_model()
+
+
+def test_a_file_changed_while_it_is_hashed_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache key comes from the hashed handle and must hold after reading; a file that changed mid-hash is
+    checked but never cached, so the next load hashes it again (pack 371ec1c272)."""
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    model = tmp_path / wd14_mod._MODEL_FILENAME
+    model.write_bytes(b"the-model")
+    ctimes = itertools.count()
+    real_fstat = os.fstat
+
+    def _moving_fstat(fd: int) -> SimpleNamespace:
+        """The real stat, with a ctime that moves on every call, as if the file were being written."""
+        st = real_fstat(fd)
+        return SimpleNamespace(st_dev=st.st_dev, st_ino=st.st_ino, st_size=st.st_size,
+                               st_mtime_ns=st.st_mtime_ns, st_ctime_ns=next(ctimes))  # fmt: skip
+
+    monkeypatch.setattr(wd14_mod.os, "fstat", _moving_fstat)
+    wd14_mod._check_digest(model, wd14_mod._PINNED[wd14_mod._HF_REPO][1])
+    assert not wd14_mod._VERIFIED

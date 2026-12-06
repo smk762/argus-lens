@@ -192,14 +192,23 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
 
 def test_admin_unload_is_closed_without_a_token_off_loopback(monkeypatch) -> None:
     """With ARGUS_ADMIN_TOKEN unset, /admin/unload is a 503 and unloads nothing, unless the server is bound to
-    loopback only: an unconfigured server the network can reach must not evict models for anyone (ADR 0016)."""
+    loopback only: an unconfigured server the network can reach must not evict models for anyone (ADR 0016).
+
+    The rule is the server's bind address, which `serve` passes as ``admin_open_without_token``
+    (``is_loopback_host``, tested in test_cli_io), never the caller's address: so both sides are set here
+    explicitly, and the same caller, loopback or not, gets 503 from a network-bound server and 200 from a
+    loopback-bound one (pack 35a9a7caaa)."""
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend()))
-    refused = client.post("/admin/unload")
-    assert refused.status_code == 503
-    assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
-    assert client.post("/admin/unload", headers={"Authorization": "Bearer anything"}).status_code == 503
+    for caller in (("203.0.113.7", 50000), ("127.0.0.1", 50000)):
+        exposed = create_app(default_backend=_StubBackend(), admin_open_without_token=False)
+        client = TestClient(exposed, client=caller)
+        refused = client.post("/admin/unload")
+        assert refused.status_code == 503, caller
+        assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
+        assert client.post("/admin/unload", headers={"Authorization": "Bearer anything"}).status_code == 503
+        loopback = create_app(default_backend=_StubBackend(), admin_open_without_token=True)
+        assert TestClient(loopback, client=caller).post("/admin/unload").status_code == 200, caller
 
 
 def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:

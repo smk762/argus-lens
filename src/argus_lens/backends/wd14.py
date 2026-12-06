@@ -94,9 +94,15 @@ def _digests(repo: str) -> tuple[str, str, str]:
     return "main", model_sha256, tags_sha256
 
 
-# Files whose digest has been checked in this process, keyed by (path, size, mtime) so a changed file is checked
-# again but a model is hashed once per process, not on every load.
-_VERIFIED: set[tuple[str, int, int]] = set()
+# Files whose digest has been checked in this process, so a model is hashed once per process, not on every load.
+# The key is the file's identity and change stamps: device, inode, size, mtime and ctime. os.utime can put an mtime
+# back, but any write or utime moves the ctime, so a file replaced with same-size bytes is hashed again.
+_VERIFIED: set[tuple[str, int, int, int, int, int]] = set()
+
+
+def _stat_key(path: Path, st: os.stat_result) -> tuple[str, int, int, int, int, int]:
+    """The :data:`_VERIFIED` key for *path* with stat *st*."""
+    return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _check_digest(path: Path, sha256: str) -> None:
@@ -105,19 +111,22 @@ def _check_digest(path: Path, sha256: str) -> None:
 
     from argus_lens.backends._download import DigestMismatch
 
-    st = path.stat()
-    key = (str(path), st.st_size, st.st_mtime_ns)
-    if key in _VERIFIED:
-        return
-    digest = hashlib.sha256()
     with path.open("rb") as fh:
+        # The stat comes from the handle that is hashed, so the key names the bytes read, and it is taken again
+        # after reading: a file changed mid-hash is checked but never cached.
+        key = _stat_key(path, os.fstat(fh.fileno()))
+        if key in _VERIFIED:
+            return
+        digest = hashlib.sha256()
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
+        unchanged = _stat_key(path, os.fstat(fh.fileno())) == key
     if digest.hexdigest() != sha256.lower():
         raise DigestMismatch(
             f"{path}: sha256 {digest.hexdigest()} is not the pinned {sha256}; delete it to download it again"
         )
-    _VERIFIED.add(key)
+    if unchanged:
+        _VERIFIED.add(key)
 
 
 def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:

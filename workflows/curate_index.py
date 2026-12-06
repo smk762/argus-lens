@@ -289,6 +289,11 @@ _RANGE_AFTER = re.compile(
 _UNIT_AFTER = re.compile(r"[-\s]+(" + "|".join(_UNITS[1:]) + r")\b")
 
 
+def _magnitude_after(text: str, end: int) -> bool:
+    """Whether the word right after *end* scales the number before it ("hundred", "dozen")."""
+    return bool(_MAGNITUDE_WORDS & set(re.findall(r"[a-z]+", text[end : end + 12])[:1]))
+
+
 def _parse_count(text: str) -> int | None:
     """First count in a headcount answer ("2", "Two people." -> 2; "No one is visible." -> 0).
 
@@ -310,6 +315,8 @@ def _parse_count(text: str) -> int | None:
         if value[0].isdigit():
             if _RANGE_AFTER.match(text, token.end()):
                 return None
+            if _magnitude_after(text, token.end()):
+                return None  # "3 dozen", "2 hundred people"
             if value.isdigit():
                 return int(value)
             if _THOUSANDS.fullmatch(value):
@@ -323,7 +330,7 @@ def _parse_count(text: str) -> int | None:
                 end, count = unit.end(), count + _UNITS.index(unit.group(1))
             if _RANGE_AFTER.match(text, end):
                 return None
-            if _MAGNITUDE_WORDS & set(re.findall(r"[a-z]+", text[end : end + 12])[:1]):
+            if _magnitude_after(text, end):
                 return None  # "two hundred people", "three dozen"
             return count
     return 0 if negation else None
@@ -775,11 +782,12 @@ def cmd_export(args: argparse.Namespace) -> None:
         stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
         image_out = out_dir / f"{stem}{src.suffix.lower()}"
         # exists() follows links: drop a dangling or stale link, or a stale copy, from an earlier export so it is
-        # made again.
+        # made again. A symlink export also replaces any copy an earlier --copy export left, stale or not.
         stale_link = image_out.is_symlink() and (
             args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src
         )
-        if stale_link or (args.copy and _stale_copy(image_out, src)):
+        old_copy = not image_out.is_symlink() and image_out.is_file()
+        if stale_link or (old_copy and (not args.copy or _stale_copy(image_out, src))):
             image_out.unlink()
         if not image_out.exists():
             if args.copy:

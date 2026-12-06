@@ -8,11 +8,14 @@ of ``make test-supabase``: the exporter tests there write to the same tables the
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
 import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -495,6 +498,18 @@ def test_a_last_record_cut_mid_character_is_dropped_too(tmp_path: Path) -> None:
     assert runs.read_bytes() == (whole + "\n").encode()
 
 
+def test_a_bad_last_record_that_ends_in_a_newline_stops_the_resume(tmp_path: Path) -> None:
+    """A cut-off write never reaches its newline, so a bad last line that has one is corruption: the resume stops
+    and the file is left alone, never cut (pack 198193ded7)."""
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
+    runs.write_text(whole + "\n" + "not json\n\n")
+    before = runs.read_bytes()
+    with pytest.raises(SystemExit, match=r"runs.jsonl:2 is not a JSON record"):
+        run_eval.load_runs(runs)
+    assert runs.read_bytes() == before
+
+
 def test_a_complete_last_record_without_its_newline_gets_one(tmp_path: Path) -> None:
     """A kill between the record and its newline leaves a line that parses: the next append must not join it."""
     runs = tmp_path / "runs.jsonl"
@@ -514,13 +529,30 @@ def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path,
     whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
     runs.write_text(whole + "\n" + '{"task": "t2", "ar')
 
+    inode = runs.stat().st_ino
+    real_open = io.open
+
     def _no_rewrite(self, *args, **kwargs):
         raise AssertionError("runs.jsonl was rewritten")
 
+    def _no_truncating_open(file, mode="r", *args, **kwargs):
+        """open() with every mode but one that empties the file first ("w")."""
+        if "w" in mode:
+            raise AssertionError(f"{file} was opened for rewriting ({mode!r})")
+        return real_open(file, mode, *args, **kwargs)
+
+    # Every way to rewrite it: the Path helpers, open(..., "w") through builtins or Path.open (which calls io.open),
+    # and a new file swapped in with os.replace (the inode would change) (pack 7b4c2d788b).
     monkeypatch.setattr(Path, "write_text", _no_rewrite)
     monkeypatch.setattr(Path, "write_bytes", _no_rewrite)
+    monkeypatch.setattr(builtins, "open", _no_truncating_open)
+    monkeypatch.setattr(io, "open", _no_truncating_open)
+    monkeypatch.setattr(os, "replace", _no_rewrite)
+    monkeypatch.setattr(os, "rename", _no_rewrite)
     assert run_eval.load_runs(runs) == [json.loads(whole)]
+    monkeypatch.undo()
     assert runs.read_bytes() == (whole + "\n").encode()
+    assert runs.stat().st_ino == inode
 
 
 def test_a_bad_record_before_the_last_stops_the_resume(tmp_path: Path) -> None:
@@ -549,4 +581,5 @@ def test_load_fixture_every_fixture_original_is_https(data: fixture_module.Fixtu
     import load_fixture
 
     for photo in data.photos:
-        assert load_fixture.public_url(photo)
+        url = load_fixture.public_url(photo)  # raises for anything but https
+        assert url == photo["url"] and urlsplit(url).scheme == "https" and urlsplit(url).netloc  # pack b1047f6356

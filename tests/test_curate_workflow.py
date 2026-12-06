@@ -171,6 +171,12 @@ def test_parse_count_a_count_it_cannot_read_is_none(answer: str) -> None:
     assert curate._parse_count(answer) is None
 
 
+@pytest.mark.parametrize("answer", ["3 dozen people.", "2 hundred people, one waving.", "5 thousand fans"])
+def test_parse_count_a_digit_count_with_a_magnitude_is_none(answer: str) -> None:
+    """A digit scaled by a magnitude word is no headcount this can read, never the bare digit (pack 97242a5a19)."""
+    assert curate._parse_count(answer) is None
+
+
 @pytest.mark.parametrize("answer", ["No one is visible in the image.", "Nobody.", "no people", "No person is shown."])
 def test_parse_count_negations_are_zero(answer: str) -> None:
     """'No one' must not parse as 1 via the word 'one'."""
@@ -286,6 +292,18 @@ def test_export_skips_a_missing_source_and_prunes_its_old_pair(tmp_path, capsys)
         curate.main(["export", str(run), str(dest), *(["--copy"] if copy else [])])
         assert [p.name for p in dest.rglob("*")] == ["alice"]  # no dangling link, no orphan caption
         assert "skipped 1 whose source image is missing" in capsys.readouterr().out
+
+
+def test_a_symlink_export_replaces_an_earlier_copy(tmp_path) -> None:
+    """A symlink export over an earlier --copy export's file makes the link asked for, so a source changed since
+    the copy is what gets trained on (pack 50517822e6)."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest), "--copy"])
+    out = next(dest.rglob("*.jpg"))
+    Image.new("RGB", (16, 16)).save(image)  # the source changes after the copy
+    curate.main(["export", str(run), str(dest)])
+    assert out.is_symlink() and out.resolve() == image.resolve()
 
 
 @pytest.mark.parametrize("rel_path", ["/etc/hostname", "../outside.jpg", "alice/../../outside.jpg"])
