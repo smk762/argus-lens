@@ -134,11 +134,15 @@ def test_oversized_data_uri_is_413_without_decoding(monkeypatch: pytest.MonkeyPa
     assert resp.json()["detail"]["error"]["code"] == "image_too_large"
 
 
-def test_invalid_base64_data_uri_is_400() -> None:
-    """Malformed base64 is a 400 invalid_image, not a server error."""
+@pytest.mark.parametrize("payload", ["@@not*base64@@", "QUJD\u00e9RA=="], ids=["malformed", "non-ascii"])
+def test_invalid_base64_data_uri_is_400(payload: str) -> None:
+    """Malformed base64, or a payload with a non-ASCII character (pack 0cbb576459), is a 400 invalid_image, not a
+    server error."""
     app = FastAPI()
     app.include_router(compat.create_openai_router(), prefix="/v1")
-    resp = TestClient(app).post("/v1/chat/completions", json=_body("data:image/png;base64,@@not*base64@@"))
+    resp = TestClient(app, raise_server_exceptions=False).post(
+        "/v1/chat/completions", json=_body("data:image/png;base64," + payload)
+    )
     assert resp.status_code == 400
     assert resp.json()["detail"]["error"]["code"] == "invalid_image"
 

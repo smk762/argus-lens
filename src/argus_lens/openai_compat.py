@@ -134,7 +134,7 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
             )
         try:
             return base64.b64decode(b64, validate=True)
-        except binascii.Error:
+        except (binascii.Error, ValueError):  # ValueError: a non-ASCII character in the payload
             _openai_error(
                 400,
                 "Image data URI is not valid base64",

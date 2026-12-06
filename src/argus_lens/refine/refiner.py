@@ -288,14 +288,16 @@ def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     pairs: list[tuple[str, str]] = []
     # Pair per sentence/clause, so "His beard is white. The man ..." never yields "white the". A comma is no break:
     # "a black, curly beard" still pairs "black" with what follows rather than passing as a bare hue. A hue before a
-    # function word ("white with age", "is white, the man") is bare.
+    # function word ("white with age", "is white, the man") is bare. Every hue in a run of them pairs with the word
+    # after the run, so "red black beard" checks red beard as well as black beard.
     for chunk in re.split(r"[.;:!?]", text.lower().replace("_", " ")):
         words = _WORD.findall(chunk)
-        for w, nxt in zip(words, words[1:], strict=False):
-            if w in tag_reconcile.HUE_WORDS and nxt not in tag_reconcile.HUE_WORDS and nxt not in _MEDIUM_WORDS:
+        for i, w in enumerate(words):
+            if w not in tag_reconcile.HUE_WORDS:
+                continue
+            nxt = next((n for n in words[i + 1 :] if n not in tag_reconcile.HUE_WORDS), "")
+            if nxt not in _MEDIUM_WORDS:
                 pairs.append((w, "" if nxt in _HUE_STOP_WORDS else nxt))
-        if words and words[-1] in tag_reconcile.HUE_WORDS:
-            pairs.append((words[-1], ""))
 
     def grounded(hue: str, noun: str) -> bool:
         if not noun:  # a bare trailing hue word: any mention of it will do

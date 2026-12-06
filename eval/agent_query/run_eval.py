@@ -393,6 +393,7 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
     Records are appended a line at a time, so a run killed mid-write can leave a cut-off last line. That line is
     dropped with a warning, and cut from the file too, or the next append would continue it and corrupt the file;
     its run is simply done again. A complete last record that lost only its newline gets one, for the same reason.
+    A bad last line that does end in a newline was written whole, so it is corruption and stops the resume too.
     The file is cut in place at the bad line's offset, never rewritten, so a second kill during the repair cannot
     lose the records before it. A bad line anywhere else is not a cut-off write, so it stops the resume.
     """
@@ -407,7 +408,8 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
             try:
                 runs.append(json.loads(line))
             except ValueError as exc:  # JSONDecodeError, or UnicodeDecodeError for a write cut mid-character
-                if any(rest.strip() for rest in lines[n + 1 :]):
+                # A write cut off never reached its newline: a bad line that has one is corruption, not a kill.
+                if line.endswith(b"\n") or any(rest.strip() for rest in lines[n + 1 :]):
                     raise SystemExit(
                         f"{path}:{n + 1} is not a JSON record ({exc}); fix or remove it to resume"
                     ) from exc

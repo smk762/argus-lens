@@ -67,6 +67,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The affiliation check reads a hyphenated "blue-gray uniform" as both colours (ambiguous), not as gray alone, so it
   no longer drops "Union" from such a caption.
 - uv resolves no release younger than seven days (`exclude-newer`), with `argus-cortex` exempt.
+- `/v1/chat/completions` answers a data URI whose base64 holds a non-ASCII character with `400 invalid_image`,
+  not a 500.
+- The curate workflow's headcount reads "3 dozen" or "2 hundred people" as no count it can read (null), like
+  "three dozen", instead of 3 or 2. A symlink `export` over an earlier `--copy` export replaces the copy with the
+  link, so a source changed since the copy is what gets trained on.
+- On a monochrome image, the refiner checks every hue in a run of them ("red black beard" checks red beard too),
+  so an invented colour placed before a grounded one is rejected.
+- The WD14 digest cache also keys on inode and ctime, so a verified file replaced with same-size bytes and its
+  mtime put back is hashed again; the key comes from the hashed handle, and a file changed mid-hash isn't cached.
+- The agent-query eval's resume stops on a bad last record that ends in a newline (it was written whole, so it
+  is corruption), instead of dropping it as a cut-off write.
+- Dependabot waits seven days after a release before proposing it.
+- The docs list only `host:port` in the `LENS_URL_ALLOWED_HOSTS` example, and document `ARGUS_GPU_LOCK_DIR`
+  (compose only: the host directory mounted for the GPU lock; its mode is advised, not checked).
+- The Supabase stack tests delete only the assets they wrote, never the rest of the stack's `lens.asset`.
 
 ## [0.18.0] - 2026-12-05
 

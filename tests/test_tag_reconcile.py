@@ -290,6 +290,9 @@ def test_refine_accepts_a_hue_the_prose_states_with_modifiers_between() -> None:
         ("a black, curly beard", "man, black background, beard", "", ["black curly"]),  # a comma is no break
         ("man, red hair", "man, bored hair", "", ["red hair"]),  # tag match is whole words
         ("man, white hair", "man, white hairband", "", ["white hair"]),
+        ("man, red black beard", "man, black beard", "", ["red beard"]),  # a hue before a hue is checked too
+        ("silver grey hair", "silver hair, grey hair", "", []),  # pack acdcc0d3b3
+        ("a black and white photo", "man", "", []),  # the medium still names no colour
     ],
 )
 def test_ungrounded_hue_pairs(text: str, tags: str, prose: str, ungrounded: list[str]) -> None:

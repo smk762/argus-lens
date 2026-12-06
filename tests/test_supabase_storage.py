@@ -264,7 +264,7 @@ def test_stack_put_get_and_exists(store) -> None:
 @needs_stack
 def test_stack_replayed_and_repeated_uploads_leave_one_object(store) -> None:
     """Every upload is delivered and its response lost, then replayed: still one object per thumbnail."""
-    transport = _DropFirstResponse(by_body=False)
+    transport = _DropFirstResponse()
     flaky = _open(store.exporter.flavour, transport)
     flaky.ensure_bucket()  # the replayed create is answered "already exists"
     assert flaky.put(THUMB) == thumbnail_key(THUMB)

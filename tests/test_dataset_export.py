@@ -395,8 +395,15 @@ def test_postgres_stores_no_location(exporter) -> None:
     assert _location_leaks(json.dumps(EXIF)) == list(LOCATION_MARKERS)
     assert any(asset.exif == EXIF for asset, _ in _dataset())
     exporter.write_many(_all_rows())
-    stored = json.dumps([exporter.read_rows(t) for t in TABLES], default=str)
-    assert _location_leaks(stored) == []
+    tables = {t: exporter.read_rows(t) for t in TABLES}
+    # And it must search real stored rows: every table holds what was written, so none passes by being empty
+    # (pack 2abbd865b8). write_payload gives the rows per table, one per key, as the upserts leave them.
+    from argus_lens.exporters.supabase import write_payload
+
+    written = write_payload(_all_rows())
+    assert {t: len(rows) for t, rows in tables.items()} == {t: len(written[t]) for t in TABLES}
+    assert all(tables.values())
+    assert _location_leaks(json.dumps(list(tables.values()), default=str)) == []
     assert any(row["camera"] == "FUJIFILM X-T5" for row in exporter.read_rows("asset"))
 
 

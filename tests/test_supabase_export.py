@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +129,11 @@ def test_checked_in_migration_is_the_generated_one() -> None:
     for table in TABLES:
         assert f"CREATE TABLE IF NOT EXISTS lens.{table} (" in sql
         assert f"ALTER TABLE lens.{table} ENABLE ROW LEVEL SECURITY;" in sql
-    assert "TO anon" not in sql and "TO authenticated" not in sql  # only the secret key reaches the dataset
+    # Only the secret key reaches the dataset: no policy at all (RLS with none denies every other role), and every
+    # GRANT names only the roles below, so no list, PUBLIC or default grant can let anon or authenticated in.
+    assert "CREATE POLICY" not in sql.upper()
+    for grantee in re.findall(r"\bGRANT\b[^;]*?\bTO\b([^;]*);", sql, flags=re.IGNORECASE):
+        assert {r.strip().lower() for r in grantee.split(",")} <= {"service_role", "supabase_read_only_user"}, grantee
     assert "CREATE OR REPLACE FUNCTION lens.write_captions(datasets jsonb)" in sql
     assert "ALTER TABLE lens.caption_change ENABLE ROW LEVEL SECURITY;" in sql
     assert "ALTER PUBLICATION supabase_realtime ADD TABLE lens.caption_change;" in sql
@@ -301,15 +306,16 @@ class _DropFirstResponse(httpx.BaseTransport, httpx.AsyncBaseTransport):
     This is the case a retry must survive: the server applied the request and the client never heard.
     """
 
-    def __init__(self, *, by_body: bool = True) -> None:
+    def __init__(self) -> None:
         self.sync, self.asynchronous = httpx.HTTPTransport(), httpx.AsyncHTTPTransport()
         self.seen: set[tuple[str, str, bytes]] = set()
         self.dropped = 0
-        # A multipart upload gets a new boundary on every send, so its body never repeats: key those by URL.
-        self.by_body = by_body
 
     def _drop(self, request: httpx.Request) -> bool:
-        key = (request.method, str(request.url), request.content if self.by_body else b"")
+        # Only a ByteStream body is loaded and repeats on a retry. A multipart upload streams (reading .content
+        # raises RequestNotRead) and gets a new boundary on every send, so key those by URL alone.
+        body = request.content if isinstance(request.stream, httpx.ByteStream) else b""
+        key = (request.method, str(request.url), body)
         if request.method == "GET" or key in self.seen:
             return False
         self.seen.add(key)
@@ -471,6 +477,34 @@ def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
     with pytest.raises(APIError):
         SupabaseDatasetExporter(client).read_rows("caption")
     assert stack.counts()["caption"] == 1
+
+
+@needs_pg
+def test_stack_anon_and_authenticated_cannot_reach_the_dataset() -> None:
+    """What the database grants, not what the migration text says: anon and authenticated (the publishable key
+    and a signed-in user) can't enter the lens schema, read or write a table, or call a function. Revoking from
+    PUBLIC is only enough if no role was granted EXECUTE some other way, so this checks each role
+    (packs 8cddfa47f6, ad710dce93)."""
+    import psycopg
+
+    with psycopg.connect(PG_URL) as conn:
+        for role in ("anon", "authenticated"):
+            assert conn.execute("SELECT has_schema_privilege(%s, 'lens', 'USAGE')", (role,)).fetchone() == (False,)
+            tables = conn.execute(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p')"
+                " AND has_table_privilege(%s, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')",
+                (role,),
+            ).fetchall()
+            assert tables == [], (role, tables)
+            # A trigger function can't be called directly, whatever its grant, so only callable ones count.
+            functions = conn.execute(
+                "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+                " WHERE n.nspname = 'lens' AND p.prorettype <> 'trigger'::regtype"
+                " AND has_function_privilege(%s, p.oid, 'EXECUTE')",
+                (role,),
+            ).fetchall()
+            assert functions == [], (role, functions)
 
 
 @needs_pg

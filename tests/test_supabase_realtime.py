@@ -481,6 +481,11 @@ async def test_proxy_cut_drops_a_connection_still_dialing_upstream(monkeypatch) 
         await upstream.wait_closed()
 
 
+def _dataset_shas() -> list[str]:
+    """The assets the test dataset writes: a stack test deletes these alone, never the rest of the stack's data."""
+    return [asset.sha256 for asset, _ in _dataset()]
+
+
 async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], version: int = 1) -> None:
     """Write the captions at *indexes* of the test dataset, one request each."""
     dataset = _dataset()
@@ -534,7 +539,13 @@ def test_stack_every_change_arrives_once_across_a_dropped_connection() -> None:
         finally:
             await collector.stop()
             await through.realtime.close()
-            await direct.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute()
+            await (
+                direct.schema("lens")
+                .table("asset")
+                .delete(returning="minimal")
+                .in_("sha256", _dataset_shas())
+                .execute()
+            )
             await proxy.close()
 
     asyncio.run(scenario())
@@ -565,7 +576,13 @@ def test_stack_a_write_before_the_server_is_sending_is_not_lost() -> None:
         finally:
             await collector.stop()
             await client.realtime.close()
-            await client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute()
+            await (
+                client.schema("lens")
+                .table("asset")
+                .delete(returning="minimal")
+                .in_("sha256", _dataset_shas())
+                .execute()
+            )
 
     asyncio.run(scenario())
 
@@ -595,6 +612,8 @@ def test_stack_plain_postgres_writes_reach_the_feed_in_commit_order() -> None:
                 plain.write_many(result_to_rows(*item) for item in _dataset()[:3])
             # Writer A takes seq first and commits last. B must wait for A: it can never commit a higher seq
             # while a lower one is still uncommitted, which is what lets a reader trust "everything after N".
+            # B updates only rows A has not locked, so the one thing it can wait on is the advisory lock the
+            # feed trigger takes. Timed out, B's transaction rolls back and adds no feed row.
             with psycopg.connect(pg_url, autocommit=True) as a, psycopg.connect(pg_url, autocommit=True) as b:
                 sha = _dataset()[0][0].sha256
                 a.execute("BEGIN")
@@ -603,11 +622,22 @@ def test_stack_plain_postgres_writes_reach_the_feed_in_commit_order() -> None:
                 with pytest.raises(psycopg.errors.LockNotAvailable):
                     b.execute("UPDATE lens.caption SET raw_tags = raw_tags WHERE asset_sha256 <> %s", (sha,))
                 a.execute("COMMIT")
-            seen = await collector.until(4, timeout=20)
-            assert [c.seq for c in seen] == sorted(c.seq for c in seen) and len({c.seq for c in seen}) == 4
+            await collector.until(4, timeout=20)  # the three plain writes, then A's
+            await collector.settle(1.5)  # leave time for a late or extra event
+            feed = (
+                await client.schema("lens").table("caption_change").select("*").gt("seq", start).order("seq").execute()
+            ).data
+            assert [dataclass_row(c) for c in collector.seen] == feed  # exactly the feed: once each, in order
+            assert len(feed) == 4 and feed[-1]["asset_sha256"] == sha  # A's write, committed last, is last
         finally:
             await collector.stop()
             await client.realtime.close()
-            await client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute()
+            await (
+                client.schema("lens")
+                .table("asset")
+                .delete(returning="minimal")
+                .in_("sha256", _dataset_shas())
+                .execute()
+            )
 
     asyncio.run(scenario())

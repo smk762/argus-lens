@@ -5,4 +5,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Wait a week before proposing a release, so a malicious or broken one has time to be caught and pulled.
+    cooldown:
+      default-days: 7
     target-branch: dev
