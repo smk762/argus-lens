@@ -62,7 +62,10 @@ def _png() -> bytes:
 
 def _v1_body() -> dict:
     url = "data:image/png;base64," + base64.b64encode(_png()).decode()
-    return {"model": "argus-stub", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]}
+    return {
+        "model": "argus-stub",
+        "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}],
+    }
 
 
 def test_v1_engines_are_unloaded_reported_and_block_an_unload_while_busy(monkeypatch) -> None:
