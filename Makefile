@@ -16,8 +16,9 @@ dev:  ## Create .venv + editable install with the extras CI tests with (dev, ser
 	$(UV) venv
 	$(UV) pip install -e ".[dev,server,cli,lineage]"
 
-lint:  ## Run ruff linter
+lint:  ## Run ruff linter and the format check CI runs
 	$(UV) run --no-sync ruff check src/ tests/ workflows/
+	$(UV) run --no-sync ruff format --check src/ tests/ workflows/
 
 fmt:  ## Auto-format with ruff
 	$(UV) run --no-sync ruff format src/ tests/ workflows/
