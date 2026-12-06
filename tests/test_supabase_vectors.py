@@ -80,8 +80,11 @@ def test_stack_embeddings_round_trip_and_rewrite_in_place(stack) -> None:  # noq
     stack.run(stack._exporter.write_embeddings(rows))  # a repeat changes nothing
     changed = embedding_row(rows[0]["asset_sha256"], 1, MODEL, [0.5] * DIMS)
     stack.run(stack._exporter.write_embeddings([changed]))
-    read = {r["asset_sha256"]: r["embedding"] for r in stack.run(stack._exporter.read_embeddings())}
-    assert len(read) == len(rows) and read[rows[0]["asset_sha256"]] == [0.5] * DIMS
+    raw = stack.run(stack._exporter.read_embeddings())
+    # Count the stored rows themselves: a dict keyed by asset would fold a duplicate row into one.
+    assert len(raw) == len(rows) and len({(r["asset_sha256"], r["version"], r["model"]) for r in raw}) == len(raw)
+    read = {r["asset_sha256"]: r["embedding"] for r in raw}
+    assert read[rows[0]["asset_sha256"]] == [0.5] * DIMS
 
 
 @needs_stack

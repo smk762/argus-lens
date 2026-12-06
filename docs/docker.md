@@ -34,6 +34,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `ARGUS_PORT` | `8080` | Host port for the server |
 | `LENS_BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on; set the LAN address or `0.0.0.0` for argus-iris, Frigate or another machine to reach lens (the caption endpoints have no auth) |
 | `WD14_MODEL_DIR` | `~/.cache/wd14_tagger/` | WD14 ONNX model directory (auto-downloads on first use) |
+| `WD14_MODEL_SHA256`, `WD14_TAGS_SHA256` | unset | SHA-256 of `model.onnx` and `selected_tags.csv` for a `WD14_MODEL_REPO` that isn't one of the five pinned v3 repos; without both, such a repo is refused |
 | `HF_HOME` | `~/.cache/huggingface` | HuggingFace model cache (auto-downloads on first use) |
 | `HF_TRUST_REMOTE_CODE` | `false` | Only needed for legacy `microsoft/Florence-2-*` weights. See [Security](backends.md#remote-code-trust_remote_code) |
 | `ARGUS_ALLOWED_BACKENDS` | -- | Comma-separated backends a caption request may pick with `backend` (the default is always allowed; unset: any registered backend) |

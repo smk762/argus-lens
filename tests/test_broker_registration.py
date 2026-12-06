@@ -63,7 +63,9 @@ def test_startup_registers_and_shutdown_signs_off(broker, monkeypatch) -> None:
         body = httpx.Response(200, content=post.content).json()
         assert body["tenant"] == "argus-lens"
         assert [r["name"] for r in body["residents"]] == ["lens-captioner"]
-    assert (broker[-1].method, broker[-1].url.path) == ("DELETE", "/tenants/argus-lens")
+    _wait_for(broker, 2)  # the sign-off may still be in flight when the client exits
+    assert [(r.method, r.url.path) for r in broker] == [("POST", "/tenants"), ("DELETE", "/tenants/argus-lens")]
+    assert broker[1].headers["authorization"] == "Bearer caller-secret"
 
 
 def test_no_broker_url_registers_nothing(broker) -> None:
