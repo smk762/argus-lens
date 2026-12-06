@@ -6,7 +6,8 @@ One more is optional:
 
     LENS_TEST_LIGHTBOX_DATA   a baked argus-lightbox fixture directory (``index.json`` and its thumbnails)
 
-The stack tests use their own bucket and delete it afterwards.
+The stack tests use their own bucket and delete it afterwards, with the asset rows that point into it; other rows on
+the stack are left alone.
 """
 
 from __future__ import annotations
@@ -180,9 +181,10 @@ def _open(flavour: str, transport: Any = None) -> _Store:
     return _Store(exporter, exporter._exporter._client, bucket=BUCKET)
 
 
-def _remove_bucket(store: _Store) -> None:
-    """Delete the test bucket and everything in it, if it exists."""
+def _remove_bucket(store: _Store) -> list[str]:
+    """Delete the test bucket and everything in it, if it exists; return the keys it held."""
     storage = store.client.storage
+    names: list[str] = []
     try:
         names = [item["name"] for item in store.exporter.run(storage.from_(BUCKET).list())]
         if names:
@@ -191,18 +193,33 @@ def _remove_bucket(store: _Store) -> None:
     except StorageApiError as error:
         if str(error.status) != "404":
             raise
+    return names
+
+
+def _remove_own_assets(store: _Store, keys: list[str]) -> None:
+    """Delete only the asset rows whose thumbnail is one of *keys* (this test bucket's), not the rest of the table.
+
+    The bucket is this module's alone, so a row pointing into it was written here; captions and their children go
+    with it (ON DELETE CASCADE). Anything else on the stack, a developer's data or another run's, is left alone.
+    """
+    if keys:
+        table = store.client.schema("lens").table("asset")
+        store.exporter.run(table.delete(returning="minimal").in_("thumbnail_key", keys).execute())
+
+
+def _own(rows: list[dict[str, Any]], shas: Any) -> list[dict[str, Any]]:
+    """The rows of *rows* for the assets in *shas*: the table may hold other data."""
+    return [row for row in rows if row["sha256"] in shas]
 
 
 @pytest.fixture(params=FLAVOURS)
 def store(request):
-    """A store of each flavour on a fresh bucket in the local stack; the bucket and rows are removed afterwards."""
+    """A store of each flavour on a fresh bucket in the local stack; the bucket and its rows are removed afterwards."""
     opened = _open(request.param)
-    _remove_bucket(opened)
+    _remove_own_assets(opened, _remove_bucket(opened))  # a run that died before its teardown
     opened.ensure_bucket()
     yield opened
-    _remove_bucket(opened)
-    client = opened.client
-    opened.exporter.run(client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute())
+    _remove_own_assets(opened, _remove_bucket(opened))
     opened.exporter.close()
 
 
@@ -277,7 +294,7 @@ def test_stack_asset_rows_reference_stored_thumbnails(store) -> None:
         key = store.put(thumbs[asset.sha256])
         rows.append(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), result))
     store.exporter.write_many(rows)
-    assets = store.exporter.read_rows("asset")
+    assets = _own(store.exporter.read_rows("asset"), thumbs)
     assert len(assets) == len(thumbs)
     for row in assets:
         assert row["thumbnail_key"] == thumbnail_key(thumbs[row["sha256"]])
@@ -311,7 +328,27 @@ def test_stack_lightbox_fixture_round_trips_with_its_thumbnails(store) -> None:
         )  # fmt: skip
         rows.append(result_to_rows(asset, results[photo["sha256"]]))
     assert store.exporter.write_many(rows) == len(photos)
-    assert {sha: result for sha, _, result in store.exporter.read_results()} == results
-    for row in store.exporter.read_rows("asset"):
+    assert {sha: result for sha, _, result in store.exporter.read_results() if sha in results} == results
+    for row in _own(store.exporter.read_rows("asset"), thumbs):
         assert store.get(row["thumbnail_key"]) == thumbs[row["sha256"]]
         assert not any("gps" in key.lower() for key in row["exif"])
+
+
+@needs_stack
+def test_stack_teardown_leaves_other_assets_alone(store) -> None:
+    """The fixture's cleanup removes the rows that point into its bucket, never a row someone else wrote."""
+    (mine, mine_result), (other, other_result) = _dataset()[:2]
+    store.exporter.write_many(
+        [
+            result_to_rows(dataclasses.replace(mine, thumbnail_key=store.put(THUMB)), mine_result),
+            result_to_rows(dataclasses.replace(other, thumbnail_key=None), other_result),
+        ]
+    )
+    try:
+        _remove_own_assets(store, _remove_bucket(store))
+        left = {row["sha256"] for row in store.exporter.read_rows("asset")}
+        assert other.sha256 in left and mine.sha256 not in left
+    finally:
+        table = store.client.schema("lens").table("asset")
+        store.exporter.run(table.delete(returning="minimal").eq("sha256", other.sha256).execute())
+        store.ensure_bucket()  # the fixture's teardown expects its bucket

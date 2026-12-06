@@ -33,6 +33,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `IMMICH_URL` / `IMMICH_API_KEY` | -- | Immich server URL + API key for the `/immich/*` endpoints (unset: those endpoints return 503) |
 | `ARGUS_PORT` | `8080` | Host port for the server |
 | `WD14_MODEL_DIR` | `~/.cache/wd14_tagger/` | WD14 ONNX model directory (auto-downloads on first use) |
+| `WD14_MODEL_SHA256`, `WD14_TAGS_SHA256` | unset | SHA-256 of `model.onnx` and `selected_tags.csv` for a `WD14_MODEL_REPO` that isn't one of the five pinned v3 repos; without both, such a repo is refused |
 | `HF_HOME` | `~/.cache/huggingface` | HuggingFace model cache (auto-downloads on first use) |
 | `HF_TRUST_REMOTE_CODE` | `false` | Only needed for legacy `microsoft/Florence-2-*` weights. See [Security](backends.md#remote-code-trust_remote_code) |
 | `ARGUS_ALLOWED_BACKENDS` | -- | Comma-separated backends a caption request may pick with `backend` (the default is always allowed; unset: any registered backend) |

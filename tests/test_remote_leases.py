@@ -152,7 +152,9 @@ def test_the_refiner_leases_its_model_as_refine(monkeypatch, iris_serves) -> Non
     refines = [lease for lease in broker.leases if lease["kind"] == "refine"]
     assert refines and all(lease["target"] == "ollama:qwen3:8b" for lease in refines)
     assert all(lease["priority"] == "batch" for lease in refines)
-    assert fake.calls and set(fake.calls) == {"http://10.0.0.9:11434/v1"}
+    # Sent to the Ollama the broker granted, under the rewriter's own /v1 path: not its configured host.
+    assert fake.calls and set(fake.calls) == {remote_gpu.granted_url(_GRANT, rewriter.base_url)}
+    assert remote_gpu.granted_url(_GRANT, rewriter.base_url) == "http://10.0.0.9:11434/v1" != rewriter.base_url
 
 
 def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves) -> None:
@@ -188,6 +190,31 @@ def test_iris_unreadable_means_unleased_not_failed(monkeypatch) -> None:
     broker = _Broker()
     ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
     assert broker.leases == [] and fake.calls == [None]
+
+
+def test_a_failed_refresh_keeps_the_last_good_services_and_retries_sooner(monkeypatch) -> None:
+    """A transient /services error doesn't hide live services for a whole TTL; the next read comes after retry_s."""
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    replies: list[Any] = [[{"adapter": "ollama", "base_url": "http://192.168.1.20:11434"}], OSError("blip")]
+    reads: list[float] = []
+
+    def _read(*_args):
+        reads.append(clock[0])
+        reply = replies.pop(0) if replies else [{"adapter": "ollama", "base_url": "http://192.168.1.20:11434"}]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _read)
+    services = remote_gpu.IrisServices("http://iris:8700", None, ttl_s=300.0)  # retries after 15 s by default
+    assert services.serves(_PROSE_URL)
+    clock[0] += 300.0  # stale: this read fails
+    assert services.serves(_PROSE_URL)  # ...but the last good snapshot still serves it
+    clock[0] += 10.0
+    assert services.serves(_PROSE_URL) and len(reads) == 2  # not retried before retry_s
+    clock[0] += 5.0
+    assert services.serves(_PROSE_URL) and len(reads) == 3  # retried after retry_s, not a whole TTL
 
 
 def test_remote_leases_mirror_the_broker_without_its_flock_fallback() -> None:
