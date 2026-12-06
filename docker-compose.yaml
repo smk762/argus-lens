@@ -4,8 +4,12 @@ services:
     # The argus-iris broker's node agent matches GPU processes to the
     # lens-captioner resident by this name (gpu-tenant.yaml).
     container_name: ${LENS_CONTAINER_NAME:-argus-lens}
+    # Published on the host's loopback only by default: the caption endpoints have no auth and write sidecars
+    # into LENS_SOURCE_PATH, so only this host can reach them. To serve the LAN (argus-iris evicting through
+    # /admin/unload on this port, Frigate calling /v1, a studio on another machine), set LENS_BIND_ADDRESS to the
+    # host's LAN address, or 0.0.0.0 for every interface, behind a firewall you trust.
     ports:
-      - "${ARGUS_PORT:-8080}:8080"
+      - "${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"
     # How the suite finds this service (argus-cortex#212): argus-iris's node agents read these labels and build
     # the service directory from them. `argus.peer` is the name callers ask for.
     labels:
@@ -76,9 +80,12 @@ services:
       # fresh container doesn't re-download it.
       - ~/.cache/ram_plus:/home/lens/.cache/ram_plus
       # The host-wide GPU lease's lock directory, shared by every argus service.
-      # The image runs as uid 1000, so the directory must be writable by it: create
-      # it before the first `up` (`install -d -m 1777 /tmp/argus-gpu`), or Docker
-      # creates it root-owned 755 and the lease can't create its lock file.
+      # Create it before the first `up`, writable by the argus group (gid 8120,
+      # group_add below) and no one else:
+      #   sudo install -d -m 2770 -o root -g argus /tmp/argus-gpu
+      # Not 1777: in a world-writable directory any local account could plant the
+      # lock file, or hold it and stall every argus GPU job. Without it, Docker
+      # creates the directory root-owned 755 and the lease can't create its lock.
       - ${ARGUS_GPU_LOCK_DIR:-/tmp/argus-gpu}:/run/argus-gpu
       # The suite settings file, /etc/argus/suite.env (root, group argus, mode 640;
       # `python -m argus_cortex.settings --container` prints the host steps). The
@@ -88,7 +95,7 @@ services:
       # a blank one (`${NAME:-}`) falls through to it.
       - /etc/argus:/etc/argus:ro
     # The suite file's group (argus, gid 8120), so the unprivileged image user
-    # (uid 1000) can read the 640 file.
+    # (uid 1000) can read the 640 file and write in the 2770 GPU lock directory.
     group_add:
       - "8120"
     deploy:
