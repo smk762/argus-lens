@@ -204,11 +204,13 @@ def is_confirmed(claim: str, transcript: str) -> bool:
     claim of short tokens only must match whole on the transcript's word
     boundaries, or it would be read across words by chance ("Al Ma" is not in
     "Normal Mail"). One word never matches that way: "and" is not read in "stand".
+    A claim with no name in it (empty, or titles only: "Professor") has nothing the
+    transcript could back, so it is not confirmed; it is not contradicted either.
     """
     claim, transcript = _fold(claim), _fold(transcript)
     words = [t for t in _tokens(claim) if t not in _TITLE_WORDS]
     if not words:
-        return True
+        return False
     if len(words) > 1 and _reads_whole(
         normalize_text(" ".join(words)), transcript, anywhere=any(len(w) > 3 for w in words)
     ):

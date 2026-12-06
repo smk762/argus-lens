@@ -135,10 +135,18 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 
 ## Security
 
-- The server binds to `127.0.0.1` by default. Its caption endpoints have no authentication, so expose it only
-  on a network you trust. Cross-site writes are refused whatever the CORS setting.
+- The server binds to `127.0.0.1` by default, and `docker-compose.yaml` publishes the container's port on
+  `127.0.0.1` too. Every endpoint but `/admin/unload` is unauthenticated (caption, folder, manifest, URL fetch,
+  Immich, `/v1`), and the caption endpoints write sidecars into the source root: anyone who reaches the port
+  can use them. Expose it only on a network you trust, preferably behind a TLS reverse proxy
+  ([Docker](https://github.com/smk762/argus-lens/blob/dev/docs/docker.md)). Cross-site writes are refused
+  whatever the CORS setting.
 - `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN`. Without it the route is closed, unless the server is bound to
-  loopback only; the Docker images bind `0.0.0.0`, so set the token there.
+  loopback only; the server in the Docker images binds `0.0.0.0` inside the container, so set the token there.
+  Set it as well for a loopback `serve` behind a reverse proxy or tunnel on the same host, whose requests
+  arrive from loopback.
+- `ARGUS_GPU_BROKER_TOKEN` and `ARGUS_ADMIN_TOKEN` are sent to argus-iris as bearer tokens. Over an `http://`
+  broker URL they cross the network in clear text, so use an `https://` one unless the network is trusted.
 - URL fetches are fenced against internal addresses, and folder and manifest paths cannot leave the source root.
 - No Python from a model repository runs unless `HF_TRUST_REMOTE_CODE=true` is set.
 

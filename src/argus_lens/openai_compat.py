@@ -183,6 +183,10 @@ class _EnginePool:
                 self._engines[model_id] = ArgusLens(backend=backend, **self._kwargs)
         return self._engines[model_id]
 
+    def engines(self) -> dict[str, ArgusLens]:
+        """The engines built so far, by model ID: a snapshot, taken without the lock a first-use build holds."""
+        return dict(self._engines)
+
 
 # ── Pydantic request model ─────────────────────────────────────────────────────
 
@@ -222,7 +226,9 @@ class _ChatCompletionRequest(BaseModel):
 # ── Router factory ─────────────────────────────────────────────────────────────
 
 
-def create_openai_router(*, allowed_backends: set[str] | None = None, **engine_kwargs: Any) -> APIRouter:
+def create_openai_router(
+    *, allowed_backends: set[str] | None = None, pool: _EnginePool | None = None, **engine_kwargs: Any
+) -> APIRouter:
     """Return an APIRouter with the OpenAI-compatible /v1 endpoints.
 
     Mount at ``/v1`` in the parent FastAPI app:
@@ -236,7 +242,8 @@ def create_openai_router(*, allowed_backends: set[str] | None = None, **engine_k
     allowed, so /v1 cannot load a model the native endpoints refuse.
     """
     router = APIRouter(tags=["openai-compat"])
-    pool = _EnginePool(**engine_kwargs)
+    # The server passes its own pool, so /admin/unload, the busy check, /health and shutdown see these engines.
+    pool = pool if pool is not None else _EnginePool(**engine_kwargs)
     models = {
         mid: backend for mid, backend in _MODEL_MAP.items() if allowed_backends is None or backend in allowed_backends
     }

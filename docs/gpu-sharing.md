@@ -44,7 +44,7 @@ Extra knobs (all optional, and host-wide: every argus service should agree on th
 
 | Variable | Value |
 |---|---|
-| `ARGUS_GPU_BROKER_URL` | where iris listens, e.g. `http://<GPU_BROKER_HOST>:8120`; an IP in Docker, which does not resolve LAN host names |
+| `ARGUS_GPU_BROKER_URL` | where iris listens, e.g. `http://<GPU_BROKER_HOST>:8120`; an IP in Docker, which does not resolve LAN host names. Both tokens below travel in clear text over `http://`: on a network you don't trust, put iris behind TLS and use its `https://` URL |
 | `ARGUS_GPU_BROKER_TOKEN` | the suite's shared caller token, sent as `Authorization: Bearer` (host `.env`, never a repo) |
 | `ARGUS_GPU_BROKER_FALLBACK` | `lease` (default) or `none`: the coordinator used when iris is unreachable or answers 5xx |
 | `ARGUS_ADMIN_TOKEN` | the suite's shared admin token; lens sends it to iris when it registers, so iris can call `POST /admin/unload` to evict lens's model |

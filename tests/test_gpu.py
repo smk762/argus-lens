@@ -290,6 +290,44 @@ def test_resident_model_leases_without_vram_wait() -> None:
     assert requested == [2500, 0, 2500]
 
 
+def test_a_model_the_registry_evicted_is_cold_again() -> None:
+    """The registry's idle sweep frees a model without telling the engine: the engine must not still report it
+    resident (model_state, loaded) or reload it under a lease that asks for no room (pack 8a59796e69)."""
+    from argus_lens.backends.base import LocalBackend
+    from argus_lens.registry import ModelRegistry
+
+    registry = ModelRegistry(idle_seconds=-1.0)  # every unreferenced model is idle at the next sweep
+
+    class _Cached(LocalBackend):
+        name = "florence2"
+
+        def __init__(self) -> None:
+            self._registry = registry
+
+        def caption_image(self, image: Image.Image) -> str:  # noqa: D102
+            with self._acquire("florence2:cpu", object):
+                return "a caption"
+
+    requested: list[int] = []
+
+    class _Recording:
+        name = "rec"
+
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, min_vram_mb: int, **_):
+            requested.append(min_vram_mb)
+            yield
+
+    eng = ArgusLens(backend=_Cached(), coordinator=_Recording(), device="cpu")
+    eng.caption(_img())
+    assert eng.loaded and eng.model_state == "cpu"
+    registry._evict_idle()  # what the sweeper thread does every 30 s
+    assert not eng.loaded and eng.model_state == "unloaded"
+    eng.caption(_img())
+    assert requested == [2500, 2500]  # the reload asks for its footprint, not 0
+    assert eng.loaded and eng.model_state == "cpu"
+
+
 def test_lease_shares_the_suite_lock(monkeypatch, tmp_path) -> None:
     """Lens builds cortex's lease on cortex's default lock, so it serialises with curator."""
     from argus_cortex.gpu import default_lock_path

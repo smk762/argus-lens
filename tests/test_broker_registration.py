@@ -32,7 +32,9 @@ def broker(monkeypatch):
 
     def with_transport():
         coord = real()
-        if hasattr(coord, "_async_transport"):
+        if getattr(coord, "name", None) == "broker":
+            # Fail loudly if cortex renames them: skipping the swap would send these tests to a real broker.
+            assert hasattr(coord, "_async_transport") and hasattr(coord, "_transport"), "broker transports moved"
             coord._async_transport = httpx.MockTransport(handler)
             coord._transport = httpx.MockTransport(handler)
         return coord
