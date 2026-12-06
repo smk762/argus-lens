@@ -32,6 +32,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `OPENAI_API_KEY` / `REPLICATE_API_TOKEN` / `HF_TOKEN` / `NVIDIA_API_KEY` | -- | API key for the matching cloud backend (each backend reads its own variable) |
 | `IMMICH_URL` / `IMMICH_API_KEY` | -- | Immich server URL + API key for the `/immich/*` endpoints (unset: those endpoints return 503) |
 | `ARGUS_PORT` | `8080` | Host port for the server |
+| `LENS_BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on; set the LAN address or `0.0.0.0` for argus-iris, Frigate or another machine to reach lens (the caption endpoints have no auth) |
 | `WD14_MODEL_DIR` | `~/.cache/wd14_tagger/` | WD14 ONNX model directory (auto-downloads on first use) |
 | `HF_HOME` | `~/.cache/huggingface` | HuggingFace model cache (auto-downloads on first use) |
 | `HF_TRUST_REMOTE_CODE` | `false` | Only needed for legacy `microsoft/Florence-2-*` weights. See [Security](backends.md#remote-code-trust_remote_code) |

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
+  host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
+  If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls
+  lens, set `LENS_BIND_ADDRESS` to the host's LAN address, or `0.0.0.0`.
+- **Create the GPU lock directory for the argus group, not `1777`**: `sudo install -d -m 2770 -o root -g argus
+  /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`). In a world-writable directory any local account could plant the
+  lock file or hold it and stall every argus GPU job. An existing directory can be fixed in place with
+  `sudo chown root:argus /tmp/argus-gpu && sudo chmod 2770 /tmp/argus-gpu`; argus-curator must mount the same one.
+
 ## [0.18.0] - 2026-12-05
 
 ### Upgrading
