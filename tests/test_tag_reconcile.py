@@ -290,15 +290,18 @@ def test_refine_accepts_a_hue_the_prose_states_with_modifiers_between() -> None:
         ("a black, curly beard", "man, black background, beard", "", ["black curly"]),  # a comma is no break
         ("man, red hair", "man, bored hair", "", ["red hair"]),  # tag match is whole words
         ("man, white hair", "man, white hairband", "", ["white hair"]),
-        ("man, red black beard", "man, black beard", "", ["red beard"]),  # a hue before a hue is checked too
-        ("silver grey hair", "silver hair, grey hair", "", []),  # pack acdcc0d3b3
+        # A run of hues pairs each with the word after the run: red beard and black beard, never "red black".
+        ("man, red black beard", "man, black beard", "", ["red beard"]),
+        ("silver grey hair", "silver hair, grey hair", "", []),  # silver hair and grey hair (pack acdcc0d3b3)
         ("a black and white photo", "man", "", []),  # the medium still names no colour
     ],
 )
 def test_ungrounded_hue_pairs(text: str, tags: str, prose: str, ungrounded: list[str]) -> None:
-    """Each hue in *text* is paired with the word right after it (a comma between them is skipped, so "a black,
-    curly beard" checks ``black curly``), not with a parsed noun. The pair is grounded by a tag holding both words,
-    or by a prose sentence where that word follows the hue within a few words."""
+    """Each hue in *text* is paired with the first word after it that is not itself a hue (a comma between them is
+    skipped, so "a black, curly beard" checks ``black curly``), not with a parsed noun. So every hue in a run pairs
+    with the word after the run: "red black beard" checks ``red beard`` and ``black beard`` (pack 1c0be64bf3). The
+    pair is grounded by a tag holding both words, or by a prose sentence where that word follows the hue within a
+    few words."""
     assert _ungrounded_hue_pairs(text, tags, prose) == ungrounded
 
 

@@ -24,6 +24,7 @@ try:
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel
+    from starlette.requests import HTTPConnection
 except ImportError as exc:
     raise ImportError("Server requires: pip install argus-lens[server]") from exc
 
@@ -66,6 +67,8 @@ DEFAULT_MAX_UPLOAD_MB = 50.0
 # /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503) unless
 # create_app is told the server listens on loopback only (ADR 0016).
 _ADMIN_TOKEN_VAR = "ARGUS_ADMIN_TOKEN"
+# Headers a reverse proxy adds: their presence means the loopback caller is forwarding someone else's request.
+_PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
 
 
 def is_loopback_host(host: str) -> bool:
@@ -666,6 +669,20 @@ async def _read_upload(upload: UploadFile, max_bytes: int, what: str = "upload")
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _decode_error(data: bytes) -> Exception | None:
+    """Fully decode *data* as an image: None if it decodes, else the error. Blocking, so callers run it in a thread."""
+    try:
+        Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as exc:
+        return exc
+    return None
+
+
+def _decodable(payloads: list[bytes]) -> list[bool]:
+    """Whether each of *payloads* decodes as an image (blocking: one worker-thread call checks the whole request)."""
+    return [_decode_error(data) is None for data in payloads]
+
+
 def create_app(
     default_backend: str = "hybrid",
     cors: bool = False,
@@ -949,7 +966,16 @@ def create_app(
         extra=_health_fields,
     )
 
-    require_admin = bearer(_ADMIN_TOKEN_VAR, open_when_unset=admin_open_without_token)
+    # The loopback exemption trusts the bind address, and a reverse proxy or tunnel on this host makes every
+    # caller arrive from loopback. A request carrying a proxy's forwarding header came from somewhere else, so
+    # without a token it is closed (503) even on a loopback-bound server (ADR 0018).
+    require_admin_open = bearer(_ADMIN_TOKEN_VAR, open_when_unset=admin_open_without_token)
+    require_admin_closed = bearer(_ADMIN_TOKEN_VAR)
+
+    async def require_admin(conn: HTTPConnection) -> None:
+        """``Authorization: Bearer $ARGUS_ADMIN_TOKEN``; unset, open only to an unproxied call on loopback."""
+        proxied = any(header in conn.headers for header in _PROXY_HEADERS)
+        await (require_admin_closed if proxied else require_admin_open)(conn)
 
     @app.post("/admin/unload", dependencies=[Depends(require_admin)])
     async def admin_unload() -> dict[str, Any]:
@@ -1046,10 +1072,10 @@ def create_app(
         """
         eng = await _engine_for(backend)
         data = await _read_upload(file, max_upload, f"upload {file.filename or 'image'!r}")
-        try:
-            Image.open(io.BytesIO(data)).convert("RGB")
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid image: {exc}") from exc
+        # A full decode of a large upload takes seconds: off the event loop, like the caption call.
+        error = await asyncio.to_thread(_decode_error, data)
+        if error is not None:
+            raise HTTPException(status_code=400, detail=f"Invalid image: {error}") from error
 
         # Pass the original bytes (not a decoded PIL) so the engine can key a
         # replay lookup on the file's sha256 — the content id cortex records.
@@ -1128,16 +1154,12 @@ def create_app(
         un-recorded image doesn't discard the captions that did resolve (#48).
         """
         eng = await _engine_for(backend)
-        payloads: list[bytes] = []
-        names: list[str] = []
-        for f in files:
-            data = await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}")
-            try:
-                Image.open(io.BytesIO(data)).convert("RGB")
-            except Exception:
-                continue
-            payloads.append(data)
-            names.append(f.filename or "image")
+        uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
+        # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
+        ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
+        kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
+        payloads = [data for data, _ in kept]
+        names = [f.filename or "image" for _, f in kept]
         # Results/errors are keyed by name: two uploads sharing a filename (or
         # both sent without one) must not collapse into a single entry.
         names = _unique_names(names)
@@ -1180,16 +1202,12 @@ def create_app(
     ) -> StreamingResponse:
         """Caption uploaded images, streaming one NDJSON result line per image."""
         eng = await _engine_for(backend)  # before streaming starts, so a bad name is a 400
-        payloads: list[bytes] = []
-        names: list[str] = []
-        for f in files:
-            data = await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}")
-            try:
-                Image.open(io.BytesIO(data)).convert("RGB")
-            except Exception:
-                continue
-            payloads.append(data)
-            names.append(f.filename or "image")
+        uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
+        # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
+        ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
+        kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
+        payloads = [data for data, _ in kept]
+        names = [f.filename or "image" for _, f in kept]
         # As in /caption/batch: duplicate filenames get distinct line names.
         names = _unique_names(names)
 

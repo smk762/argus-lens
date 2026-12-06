@@ -94,7 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `up`, give uid 1000 back what the root container wrote:
   `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
-  must be writable by uid 1000: `sudo install -d -m 1777 /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`).
+  must be writable by uid 1000. (Superseded: this note used to say `sudo install -d -m 1777 /tmp/argus-gpu`, which
+  leaves the lock open to every local account. Create it for the argus group instead, as the Unreleased "Upgrading"
+  note says: `sudo install -d -m 2770 -o root -g argus /tmp/argus-gpu`, or your `ARGUS_GPU_LOCK_DIR`.)
   For another uid, set compose's `user:` and make those paths writable by it. The suite settings file
   `/etc/argus/suite.env` stays owned by root, group `argus` (gid 8120), mode 640: the container joins group 8120
   (`group_add`), which is how uid 1000 reads it. The 0.16.0 note that it must be root-owned because the image ran
