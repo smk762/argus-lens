@@ -1,0 +1,18 @@
+name: Import contracts
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+concurrency:
+  group: import-contracts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  import-contracts:
+    # lint-imports over .importlinter. Same caller shape as ci.yml / suite.yml.
+    # The reusable workflow is added in a parallel argus-ci PR and is not on
+    # v1 yet, so this job cannot pass until that file is on the v1 tag.
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1

@@ -1,0 +1,90 @@
+# Import contracts for argus_lens. Run: PYTHONPATH=src lint-imports --no-cache
+#
+# Three boundaries, all kept with an empty ignore_imports baseline (a line there is a
+# known violation or a declared exception, and the list may only shrink; an ignore that
+# matches nothing is an error):
+#   entrypoints-on-top: only cli, server and __main__ may import cli or server.
+#   no-sibling-argus-packages: the only other Argus package lens imports is argus_cortex.
+#   connectors-layers: filesystem, immich and xmp are independent and depend on base.
+#
+# include_external_packages is on so a sibling import counts even when that package is
+# not installed. The entry-points contract lists library modules explicitly, so a new
+# top-level module has to be added here (tests/test_import_contracts.py fails if it is
+# not). The package root is covered without being listed: importing any submodule
+# imports argus_lens, so a root import of cli or server is an indirect import from the
+# modules below. Import cycles are tracked separately and are not a contract here.
+
+[importlinter]
+root_package = argus_lens
+include_external_packages = True
+
+[importlinter:contract:entrypoints-on-top]
+name = argus_lens: only cli, server and __main__ import cli or server
+type = forbidden
+source_modules =
+    argus_lens._pkg_version
+    argus_lens.assembly
+    argus_lens.backends
+    argus_lens.connectors
+    argus_lens.contradiction
+    argus_lens.engine
+    argus_lens.eval
+    argus_lens.exporters
+    argus_lens.gpu
+    argus_lens.lineage
+    argus_lens.openai_compat
+    argus_lens.priority
+    argus_lens.provenance
+    argus_lens.reconcile
+    argus_lens.refine
+    argus_lens.registry
+    argus_lens.remote_code
+    argus_lens.remote_gpu
+    argus_lens.retry
+    argus_lens.taxonomy
+    argus_lens.types
+    argus_lens.url_fetch
+    argus_lens.vocabulary
+forbidden_modules =
+    argus_lens.cli
+    argus_lens.server
+
+[importlinter:contract:no-sibling-argus-packages]
+name = argus_lens: imports no other argus package (cortex excepted: it is the shared library)
+type = forbidden
+source_modules =
+    argus_lens
+forbidden_modules =
+    argus_atlas
+    argus_curator
+    argus_darkroom
+    argus_echo
+    argus_forge
+    argus_herald
+    argus_iris
+    argus_mask
+    argus_mint
+    argus_proof
+    argus_puppet
+    argus_quarry
+    atlas_realms
+    argus_retina
+    argus_scout
+    argus_survey
+    argus_assay
+    argus_lightbox
+    lightbox_bake
+    argus_halo
+    argus_cull
+    argus_studio
+    argus_safelight
+    argus_sightline
+    agent_composer
+    voluptas
+
+[importlinter:contract:connectors-layers]
+name = argus_lens.connectors: layered, implementations independent
+type = layers
+layers =
+    argus_lens.connectors.filesystem | argus_lens.connectors.immich | argus_lens.connectors.xmp
+    argus_lens.connectors.base
