@@ -77,12 +77,15 @@ def test_outbound_guard_catches_sync_and_async_fetches(monkeypatch: pytest.Monke
         "data:text/html;base64,PGh0bWw+",
         "data:application/octet-stream;base64,AAAA",
         "data:image/png,rawbytes",
+        "data:image/png;base64",
+        "data:image/png;base64,",
+        "data:image/png;base64,  \n ",
         "ftp://intranet.local/x.jpg",
         "file:///etc/passwd",
     ],
 )
 def test_anything_but_an_inline_base64_image_is_400(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    """A non-image data: URI, a data: URI without base64, or another scheme is refused, never decoded."""
+    """A non-image data: URI, one without base64 or a payload, or another scheme is refused, never decoded."""
     attempts = block_outbound(monkeypatch)
     app = FastAPI()
     app.include_router(compat.create_openai_router(), prefix="/v1")

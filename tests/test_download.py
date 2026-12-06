@@ -18,10 +18,10 @@ from argus_lens.backends._download import stream_download
 class _FakeResponse:
     """Stand-in for a streamed httpx response carrying a fixed body."""
 
-    def __init__(self, body: bytes) -> None:
-        """Store the body served by :meth:`iter_bytes`."""
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+        """Store the body served by :meth:`iter_bytes`, and its headers (a true ``content-length`` by default)."""
         self._body = body
-        self.headers = {"content-length": str(len(body))}
+        self.headers = {"content-length": str(len(body))} if headers is None else headers
 
     def raise_for_status(self) -> None:
         """Succeed: the fake response is always a 200."""
@@ -95,3 +95,42 @@ def test_a_digest_mismatch_writes_nothing(tmp_path: Path, fake_stream: bytes) ->
         stream_download("http://x/model.onnx", dest, event="t", chunk_size=64, sha256="0" * 64)
     assert not dest.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "headers"),
+    [
+        (b"model-bytes" * 10, {"content-length": "4096"}),  # closed early, short of its announced length
+        (b"", {}),  # an empty 200 with no length
+        (b"", {"content-length": "0"}),
+    ],
+)
+def test_a_short_or_empty_body_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes, headers: dict[str, str]
+) -> None:
+    """With no digest pinned, a truncated or empty body is refused, not installed as the complete file."""
+
+    @contextlib.contextmanager
+    def _stream(*_a: Any, **_kw: Any) -> Any:
+        """Yield a fake streamed response with the given body and headers."""
+        yield _FakeResponse(body, headers)
+
+    monkeypatch.setattr(httpx, "stream", _stream)
+    dest = tmp_path / "model.onnx"
+    with pytest.raises(OSError, match="empty body|bytes the server announced"):  # IncompleteDownload
+        stream_download("http://x/model.onnx", dest, event="t", chunk_size=64)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_body_with_no_length_header_is_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-empty body sent without a ``content-length`` (chunked) is still accepted."""
+
+    @contextlib.contextmanager
+    def _stream(*_a: Any, **_kw: Any) -> Any:
+        """Yield a fake chunked response."""
+        yield _FakeResponse(b"model-bytes", {})
+
+    monkeypatch.setattr(httpx, "stream", _stream)
+    dest = tmp_path / "model.onnx"
+    stream_download("http://x/model.onnx", dest, event="t", chunk_size=64)
+    assert dest.read_bytes() == b"model-bytes"

@@ -518,3 +518,25 @@ def test_a_bad_record_before_the_last_stops_the_resume(tmp_path: Path) -> None:
     runs.write_text('{"broken\n{"task": "t1"}\n')
     with pytest.raises(SystemExit, match=":1 is not a JSON record"):
         run_eval.load_runs(runs)
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.org/x.jpg", "http://example.org/x.jpg", ""])
+def test_load_fixture_fetches_only_https_originals(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixture loader refuses any original URL but https, before urllib could open a local file or ftp."""
+    pytest.importorskip("supabase")
+    import urllib.request
+
+    import load_fixture
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("opened a non-https URL"))
+    with pytest.raises(SystemExit, match="not an https URL"):
+        load_fixture.original({"id": "p1", "sha256": "0" * 64, "url": url, "source_sha256": "0" * 64}, {})
+
+
+def test_load_fixture_every_fixture_original_is_https(data: fixture_module.Fixture) -> None:
+    """Every photo in the shipped fixture passes the loader's https check."""
+    pytest.importorskip("supabase")
+    import load_fixture
+
+    for photo in data.photos:
+        assert load_fixture.public_url(photo)
