@@ -287,11 +287,14 @@ _RANGE_AFTER = re.compile(
     r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:" + "|".join(w for w in _NUMBER_WORDS if w != "none") + r")\b)"
 )
 _UNIT_AFTER = re.compile(r"[-\s]+(" + "|".join(_UNITS[1:]) + r")\b")
+# The whole next word, however much space comes before it: a fixed-width slice cut it short ("hund").
+_NEXT_WORD = re.compile(r"[^a-z]*([a-z]+)")
 
 
 def _magnitude_after(text: str, end: int) -> bool:
     """Whether the word right after *end* scales the number before it ("hundred", "dozen")."""
-    return bool(_MAGNITUDE_WORDS & set(re.findall(r"[a-z]+", text[end : end + 12])[:1]))
+    word = _NEXT_WORD.match(text, end)
+    return word is not None and word.group(1) in _MAGNITUDE_WORDS
 
 
 def _parse_count(text: str) -> int | None:

@@ -177,6 +177,19 @@ def test_parse_count_a_digit_count_with_a_magnitude_is_none(answer: str) -> None
     assert curate._parse_count(answer) is None
 
 
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [
+        ("3          dozen people.", None),
+        ("two\n\n\n\n\n\n\n\n\nhundred people", None),
+        ("2     hundredweight of sacks", 2),
+    ],
+)
+def test_parse_count_reads_the_whole_word_after_a_number(answer: str, count: int | None) -> None:
+    """The magnitude check reads the whole next word, whatever the gap before it, and never a prefix of a longer word."""
+    assert curate._parse_count(answer) == count
+
+
 @pytest.mark.parametrize("answer", ["No one is visible in the image.", "Nobody.", "no people", "No person is shown."])
 def test_parse_count_negations_are_zero(answer: str) -> None:
     """'No one' must not parse as 1 via the word 'one'."""
