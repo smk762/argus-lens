@@ -228,3 +228,33 @@ def test_a_full_dns_cache_still_caches_new_hosts(monkeypatch) -> None:
         remote_gpu._resolve(host)
     assert lookups == ["a", "b", "c"]  # c was cached although the cache was full
     assert set(remote_gpu._RESOLVED) == {"b", "c"}  # the oldest answer made room
+
+
+def test_concurrent_lookups_never_break_the_dns_cache(monkeypatch) -> None:
+    """Another thread's lookup landing while a full cache is evicting waits its turn instead of raising (#9275355eca)."""
+    import threading
+
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_MAX", 2)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_TTL_S", 300.0, raising=False)
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", lambda host, *_: [(2, 1, 6, "", ("192.168.1.20", 0))])
+    racer = threading.Thread(target=remote_gpu._resolve, args=("racer",), daemon=True)
+    fired = []
+
+    class _Racing(dict):
+        """A dict whose eviction scan lets another thread's lookup run part-way through it."""
+
+        def items(self):  # noqa: ANN202
+            for i, item in enumerate(super().items()):
+                if i == 1 and not fired:
+                    fired.append(True)
+                    racer.start()
+                    racer.join(0.5)  # unguarded, it changes the dict mid-scan; guarded, it waits for the lock
+                yield item
+
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", _Racing({"a": (0.0, frozenset()), "b": (0.0, frozenset())}))
+    assert remote_gpu._resolve("main") == {"192.168.1.20"}
+    racer.join(5)
+    assert not racer.is_alive() and fired
+    assert {"main", "racer"} <= set(remote_gpu._RESOLVED)
