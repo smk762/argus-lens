@@ -66,14 +66,22 @@ LIGHTBOX_DATA ?= ../argus-lightbox/web/public/data
 # this machine alone) and name it, with the hostname the CLI should report:
 #   docker network create -o com.docker.network.bridge.host_binding_ipv4=<address> <name>
 #   SUPABASE_NETWORK=<name> SUPABASE_SERVICES_HOSTNAME=<address> make supabase-start
-# (SUPABASE_SERVICES_HOSTNAME is also needed for `make test-supabase`.) SUPABASE_PUBLISH_ALL=1 starts it on every
-# interface anyway.
+# (SUPABASE_SERVICES_HOSTNAME is also needed for `make test-supabase`.) To start it on every interface anyway, set
+# SUPABASE_PUBLISH_ALL=1 and also SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan: the secret (service-role) key
+# and the stock postgres login are then reachable from every network the host is on.
 SUPABASE_NETWORK ?=
 SUPABASE_PUBLISH_ALL ?=
+SUPABASE_PUBLISH_ALL_ACK ?=
+SUPABASE_ACK := stock-credentials-on-lan
 SUPABASE_NETWORK_FLAG := $(if $(SUPABASE_NETWORK),--network-id $(SUPABASE_NETWORK))
-SUPABASE_NETWORK_GUARD = $(if $(or $(SUPABASE_NETWORK),$(filter 1,$(SUPABASE_PUBLISH_ALL))),,$(error \
+SUPABASE_NETWORK_GUARD = $(if $(SUPABASE_NETWORK),,$(if $(filter 1,$(SUPABASE_PUBLISH_ALL)),$(if \
+	$(filter $(SUPABASE_ACK),$(SUPABASE_PUBLISH_ALL_ACK)),$(warning \
+	WARNING: SUPABASE_PUBLISH_ALL=1 publishes the stack on every interface. Its secret (service-role) key, which \
+	bypasses RLS, and the stock postgres login are reachable from every network this host is on),$(error \
+	SUPABASE_PUBLISH_ALL=1 would expose the secret key and the stock postgres login on every interface. \
+	Set SUPABASE_PUBLISH_ALL_ACK=$(SUPABASE_ACK) as well to do it anyway)),$(error \
 	SUPABASE_NETWORK is unset, so the stack would publish its database (stock postgres login) on every interface. \
-	See the comment above supabase-start, or set SUPABASE_PUBLISH_ALL=1 to do it anyway))
+	See the comment above supabase-start)))
 
 supabase-start:  ## Start the local Supabase stack (applies supabase/migrations); needs SUPABASE_NETWORK
 	$(SUPABASE_NETWORK_GUARD)$(SUPABASE) start -x $(SUPABASE_SKIP) $(SUPABASE_NETWORK_FLAG)
@@ -89,8 +97,19 @@ supabase-reset:  ## Recreate the local database and reapply supabase/migrations 
 supabase-stop:  ## Stop the local Supabase stack (keeps its data volumes)
 	$(SUPABASE) stop
 
+# Loads the named variables from `supabase status -o env` into the recipe's shell, and stops the recipe if the CLI
+# fails (the stack isn't running) or reports any of them empty, instead of running against nothing.
+empty :=
+space := $(empty) $(empty)
+supabase_env = status="$$($(SUPABASE) status -o env)" || { \
+	echo "make: 'supabase status' failed: is the local stack running? (make supabase-start)" >&2; exit 1; }; \
+	eval "$$(printf '%s\n' "$$status" | grep -E '^($(subst $(space),|,$(strip $(1))))=')"; \
+	for name in $(1); do eval "val=\$${$$name:-}"; [ -n "$$val" ] || { \
+	echo "make: 'supabase status' reported no $$name: is the local stack running? (make supabase-start)" >&2; \
+	exit 1; }; done
+
 test-supabase:  ## Run the dataset exporter tests against the running local stack
-	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY|ANON_KEY|DB_URL)=')" && \
+	@$(call supabase_env,API_URL SECRET_KEY ANON_KEY DB_URL); \
 		LENS_TEST_SUPABASE_URL="$$API_URL" LENS_TEST_SUPABASE_KEY="$$SECRET_KEY" LENS_TEST_PG_URL="$$DB_URL" \
 		LENS_TEST_SUPABASE_ANON_KEY="$$ANON_KEY" \
 		LENS_TEST_LIGHTBOX_DATA="$(wildcard $(LIGHTBOX_DATA))" \
@@ -104,10 +123,10 @@ EVAL_AGENT := eval/agent_query
 EVAL_AGENT_IMAGES ?=
 
 eval-agent-load: supabase-reset  ## Reset the local database and load the agent-query eval's fixture into it
-	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^(API_URL|SECRET_KEY)=')" && \
+	@$(call supabase_env,API_URL SECRET_KEY); \
 		API_URL="$$API_URL" SECRET_KEY="$$SECRET_KEY" $(UV) run --no-sync python $(EVAL_AGENT)/load_fixture.py \
 			$(if $(EVAL_AGENT_IMAGES),--images $(EVAL_AGENT_IMAGES))
 
 eval-agent-check:  ## Check that every eval task's reference SQL reproduces its ground truth
-	@eval "$$($(SUPABASE) status -o env 2>/dev/null | grep -E '^MCP_URL=')" && \
+	@$(call supabase_env,MCP_URL); \
 		MCP_URL="$$MCP_URL" $(UV) run --no-sync python $(EVAL_AGENT)/check_tasks.py
