@@ -279,3 +279,39 @@ def test_outside_an_engine_caption_nothing_is_leased() -> None:
     """A client used on its own (no engine scope) calls its configured URL."""
     with remote_gpu.remote_call("prose", "m", _PROSE_URL) as url:
         assert url is None
+
+
+def test_a_grant_on_a_routable_host_is_handed_back_and_the_configured_url_called(monkeypatch, iris_serves) -> None:
+    """iris naming a public Ollama never sends the prompt and image off the LAN: lens calls its own URL, unleased."""
+    from structlog.testing import capture_logs
+
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker(grant="http://8.8.8.8:11434")
+    held_at_call: list[int] = []
+    post_json = fake.post_json
+    monkeypatch.setattr(fake, "post_json", lambda *a, **k: held_at_call.append(broker.held) or post_json(*a, **k))
+    with capture_logs() as logs:
+        ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == [None]  # the configured (self-hosted) URL, not the granted one
+    assert held_at_call == [0]  # the grant was released before the call: it ran unleased
+    (warning,) = [e for e in logs if e["event"] == "remote_lease_grant_not_self_hosted"]
+    assert warning["endpoint"] == "http://8.8.8.8:11434" and warning["role"] == "prose"
+
+
+def test_a_call_unleased_because_iris_is_unreachable_is_logged(monkeypatch, iris_serves) -> None:
+    """ADR 0017's exception runs the call, but never silently: each unleased call is a countable warning."""
+    from structlog.testing import capture_logs
+
+    class _Unreachable(_Broker):
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
+            self.leases.append({"caller": caller, **kwargs})
+            yield types.SimpleNamespace(base_url=None, via="fallback")  # cortex's handle when iris can't be reached
+
+    prose, fake = _remote_prose(monkeypatch)
+    with capture_logs() as logs:
+        ArgusLens(backend=prose, coordinator=_Unreachable()).caption(_IMG)
+    assert fake.calls == [None]  # the call still runs, at its configured URL
+    (warning,) = [e for e in logs if e["event"] == "remote_call_unleased"]
+    assert warning["role"] == "prose" and warning["target"] == "ollama:qwen3-vl:8b-instruct"
+    assert warning["endpoint"] == "http://192.168.1.20:11434"

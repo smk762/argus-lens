@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A remote-model lease (ADR 0017) whose grant names a globally routable Ollama host is handed back and the call goes,
+  unleased, to the configured self-hosted URL, with a `remote_lease_grant_not_self_hosted` warning. The self-hosted
+  rule was checked on the configured URL only, so a public address registered with argus-iris would have received
+  the prompt and image.
+
 ### Changed
 
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
@@ -28,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A remote-model call that runs unleased because argus-iris can't be reached logs `remote_call_unleased` each time,
+  so those calls can be counted; they used to run silently.
+- The DNS cache behind the self-hosted check is read and changed under a lock: two threads leasing at once could
+  raise `RuntimeError: dictionary changed size during iteration` while a full cache was evicting, and fail the call.
 - A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
   says `unloaded` and `gpu.resident` drops it, and the next caption reloads it as a cold start, leasing its full
   footprint instead of asking the coordinator for no room.
