@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading
 
+- **`POST /admin/unload` now needs `ARGUS_ADMIN_TOKEN` on every server, loopback-bound ones included.** Unset, it
+  answers `503`. A loopback lens used to leave it open to any request without a proxy forwarding header, but nginx's
+  default `proxy_pass` adds none, so every caller behind such a proxy could unload the models
+  ([ADR 0019](docs/adr/0019-always-require-the-admin-token-for-admin-unload.md)). Set the token wherever iris or
+  anything else evicts lens, local development included. `create_app` no longer takes `admin_open_without_token`.
 - **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
   host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
   If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls

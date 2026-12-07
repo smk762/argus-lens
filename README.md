@@ -141,11 +141,9 @@ so a caption can be audited. The [caption result reference](https://github.com/s
   can use them. Expose it only on a network you trust, preferably behind a TLS reverse proxy
   ([Docker](https://github.com/smk762/argus-lens/blob/dev/docs/docker.md)). Cross-site writes are refused
   whatever the CORS setting.
-- `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN`. Without it the route is closed, unless the server is bound to
-  loopback only; the server in the Docker images binds `0.0.0.0` inside the container, so set the token there.
-  A request that carries a proxy's forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
-  `X-Real-IP`) gets no loopback exemption, so a same-host reverse proxy that sends one is closed without the token;
-  set the token for a proxy or tunnel that forwards without such a header too.
+- `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN` (`Authorization: Bearer <token>`). Without it the route is closed
+  (`503`) on every server, loopback-bound ones included: a same-host proxy or tunnel makes every caller look local
+  ([ADR 0019](docs/adr/0019-always-require-the-admin-token-for-admin-unload.md)).
 - `ARGUS_GPU_BROKER_TOKEN` and `ARGUS_ADMIN_TOKEN` are sent to argus-iris as bearer tokens. Over an `http://`
   broker URL they cross the network in clear text, so use an `https://` one unless the network is trusted.
 - URL fetches are fenced against internal addresses, and folder and manifest paths cannot leave the source root.
