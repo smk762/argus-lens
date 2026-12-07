@@ -687,7 +687,9 @@ Breaking changes, most likely to bite first:
   `argus_lens.gpu` re-exports it and keeps lens's own per-backend footprint estimates.
   - The `lease` lock defaults to `<tempdir>/argus-gpu.lock` (was `argus-lens-gpu.lock`), the same file
     argus-curator takes, so the two serialise without configuration on one host. The lock is created
-    `0666` so services running as different container users can share it.
+    `0666` so services running as different container users can share it. *(Superseded: any account
+    that can reach a `0666` lock can hold it and stall every GPU job on the host, so keep it in a
+    `2770` root:argus directory; see [docs/gpu-sharing.md](docs/gpu-sharing.md).)*
   - The lease now honours `min_vram_mb`: after taking the lock it waits until NVML reports that much
     free VRAM, which accounts for ComfyUI/Ollama. Lens asks for its footprint only when the model has
     to load; a resident model takes the lock with no VRAM wait (it would otherwise wait on its own
