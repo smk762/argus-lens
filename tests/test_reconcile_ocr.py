@@ -195,6 +195,9 @@ def test_unreachable_ocr_server_is_an_error_not_a_drop() -> None:
         ("Ed Al", "BRONZE MEDALLION", False),
         ("Al Ma", "AL-MA STREET", True),
         ("Al Ma", "ALMA", True),
+        ("Paul", "PAULSON HARDWARE", False),  # a word is never read inside a longer token
+        ("Curie", "EPICURIEAN", False),
+        ("Becquerel", "HENRI BECQ UEREL", True),  # but OCR's split pieces still join up
     ],
 )
 def test_is_confirmed_tolerates_ocr_output(claim: str, transcript: str, confirmed: bool) -> None:

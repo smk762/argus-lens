@@ -322,3 +322,13 @@ def test_undecodable_image_is_a_generic_400() -> None:
     err = resp.json()["detail"]["error"]
     assert err["code"] == "invalid_image"
     assert err["message"] == "Invalid image data"
+
+
+def test_completion_ids_are_unique_within_a_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two completions in the same second get different ids, so clients keying on id never collide."""
+    _recording_engine(monkeypatch)
+    monkeypatch.setattr(compat.time, "time", lambda: 1_700_000_000.0)
+    client = _client()
+    ids = [client.post("/v1/chat/completions", json=_body(_png_data_uri())).json()["id"] for _ in range(2)]
+    assert ids[0] != ids[1]
+    assert all(i.startswith("argus-cmpl-") for i in ids)
