@@ -22,6 +22,7 @@ import binascii
 import io
 import threading
 import time
+import uuid
 from typing import Any, NoReturn
 
 import structlog
@@ -309,7 +310,8 @@ def create_openai_router(
         content = _assemble_content(result)
         ts = int(time.time())
         return {
-            "id": f"argus-cmpl-{ts}",
+            # Random, not the timestamp: two completions in the same second must not share an id.
+            "id": f"argus-cmpl-{uuid.uuid4().hex}",
             "object": "chat.completion",
             "created": ts,
             "model": req.model,

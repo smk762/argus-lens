@@ -192,14 +192,35 @@ def _reads_whole(needle: str, transcript: str, *, anywhere: bool) -> bool:
     return False
 
 
+def _spans_tokens(word: str, read: list[str]) -> bool:
+    """Whether *word* is a run of whole tokens of *read* run together: OCR split it ("BECQ UEREL").
+
+    The match starts and ends on token boundaries, so a word is never read inside a longer, other token
+    ("Paul" is not in "Paulson").
+    """
+    joined, starts, ends = "", set(), set()
+    for token in read:
+        starts.add(len(joined))
+        joined += token
+        ends.add(len(joined))
+    at = joined.find(word)
+    while at != -1:
+        if at in starts and at + len(word) in ends:
+            return True
+        at = joined.find(word, at + 1)
+    return False
+
+
 def is_confirmed(claim: str, transcript: str) -> bool:
     """True when every significant word of *claim* appears (fuzzily) in *transcript*.
 
     Titles ("Professor") don't count: the name is the claim. A short token
     (three letters or fewer) must match exactly; longer ones may differ by OCR
-    noise. Words OCR ran together ("HENRIBECQUEREL") still match as substrings,
-    and a claim of two or more words also matches whole with spaces and
-    punctuation removed (``normalize_text``), so "N.Y. PUBLIC LIBRARY" is read
+    noise. A word OCR split ("BECQ UEREL") still matches across its pieces, but
+    never inside a longer token ("Paul" is not read in "Paulson"). Words OCR ran
+    together ("HENRIBECQUEREL") match because a claim of two or more words also
+    matches whole with spaces and punctuation removed (``normalize_text``), so
+    "N.Y. PUBLIC LIBRARY" is read
     in "N.Y.PUBLIC LIBRARY" although "ny" is no token of its own there. A
     claim of short tokens only must match whole on the transcript's word
     boundaries, or it would be read across words by chance ("Al Ma" is not in
@@ -216,9 +237,8 @@ def is_confirmed(claim: str, transcript: str) -> bool:
     ):
         return True
     read = _tokens(transcript)
-    joined = "".join(read)
     for word in words:
-        if word in read or (len(word) > 3 and word in joined):
+        if word in read or (len(word) > 3 and _spans_tokens(word, read)):
             continue
         if len(word) > 3 and any(SequenceMatcher(None, word, r).ratio() >= _MATCH_RATIO for r in read):
             continue

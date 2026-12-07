@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `/v1/chat/completions` gives each completion a random id (`argus-cmpl-<uuid4 hex>`); it was the Unix second, so
+  two completions in the same second shared one.
+- A text claim is no longer confirmed by a word inside a longer, unrelated OCR token ("Paul" in "PAULSON"): a word
+  read across tokens must start and end on token boundaries, as OCR's split pieces ("BECQ UEREL") do.
+- `workflows/curate_index.py` reads the whole word after a number when checking for a magnitude ("3 dozen"), so a
+  wide gap before it, or a longer word starting with one ("hundredweight"), no longer changes the count.
 - A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
   says `unloaded` and `gpu.resident` drops it, and the next caption reloads it as a cold start, leasing its full
   footprint instead of asking the coordinator for no room.
