@@ -25,8 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
   then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
   the model. It used to be fetched from `main` unverified, with a warning.
+- **`SUPABASE_PUBLISH_ALL=1` alone no longer starts the local Supabase stack on every interface**: set
+  `SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan` as well. The target then warns that the secret key and the
+  stock postgres login are reachable from every network the host is on.
 
 ### Fixed
+
+- `make test-supabase`, `make eval-agent-load` and `make eval-agent-check` stop with a clear error when
+  `supabase status` fails or reports a connection variable empty, instead of running against empty values.
 
 - A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
   says `unloaded` and `gpu.resident` drops it, and the next caption reloads it as a cold start, leasing its full
