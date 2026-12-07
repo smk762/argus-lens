@@ -1,9 +1,9 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-06
 deciders: [smk762]
 supersedes: [16]
-superseded-by: []
+superseded-by: [19]
 tags: [security, server, gpu]
 ---
 
@@ -27,6 +27,8 @@ This ADR replaces ADR 0016; its decision stands except for the proxied case belo
 
 1. **Refuse the loopback exemption to a request carrying a proxy forwarding header.** Chosen: common proxies (Caddy,
    nginx, Traefik) add `X-Forwarded-For` or `Forwarded` by default, and a direct local call carries none.
+   *(Wrong for nginx: its default `proxy_pass` adds neither header. Superseded by
+   [ADR 0019](0019-always-require-the-admin-token-for-admin-unload.md).)*
 2. **Always require the token.** Rejected for now, as in ADR 0016: local development would need a token for a route
    only its own machine can reach.
 

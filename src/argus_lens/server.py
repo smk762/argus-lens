@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import json
 import math
 import os
@@ -24,7 +23,6 @@ try:
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel
-    from starlette.requests import HTTPConnection
 except ImportError as exc:
     raise ImportError("Server requires: pip install argus-lens[server]") from exc
 
@@ -64,22 +62,9 @@ _PULL_CONCURRENCY = 4  # parallel Immich downloads per /immich/pull request
 _LOCALHOST_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 # Per-file cap on uploaded images and manifests, in MB (LENS_MAX_UPLOAD_MB).
 DEFAULT_MAX_UPLOAD_MB = 50.0
-# /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503) unless
-# create_app is told the server listens on loopback only (ADR 0016).
+# /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503), whatever
+# the bind address: no request tells a caller behind a same-host proxy from a local one (ADR 0019).
 _ADMIN_TOKEN_VAR = "ARGUS_ADMIN_TOKEN"
-# Headers a reverse proxy adds: their presence means the loopback caller is forwarding someone else's request.
-_PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip")
-
-
-def is_loopback_host(host: str) -> bool:
-    """Whether a bind address listens on loopback only (``127.0.0.1``, ``::1``, ``localhost``)."""
-    host = host.strip().strip("[]").lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 class CaptionURLRequest(BaseModel):
@@ -692,7 +677,6 @@ def create_app(
     read_only: bool | None = None,
     allowed_backends: list[str] | None = None,
     trusted_hosts: list[str] | None = None,
-    admin_open_without_token: bool = False,
     **kwargs: Any,
 ) -> FastAPI:
     """Create a FastAPI application for image captioning.
@@ -709,9 +693,8 @@ def create_app(
     bare hostname match is what DNS rebinding forges.
 
     ``/admin/unload`` requires ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``. With
-    the variable unset it answers 503, unless *admin_open_without_token* is set:
-    ``argus-lens serve`` sets it only when it binds a loopback address, so no
-    unconfigured server that the network can reach unloads models for anyone.
+    the variable unset it answers 503 on every server, loopback-bound ones
+    included, so no unconfigured server unloads models for anyone (ADR 0019).
 
     *read_only* (or ``LENS_READ_ONLY=1``) refuses every request that would
     write: ``.txt``/``.xmp`` sidecars, Immich pulls to disk and Immich
@@ -966,23 +949,16 @@ def create_app(
         extra=_health_fields,
     )
 
-    # The loopback exemption trusts the bind address, and a reverse proxy or tunnel on this host makes every
-    # caller arrive from loopback. A request carrying a proxy's forwarding header came from somewhere else, so
-    # without a token it is closed (503) even on a loopback-bound server (ADR 0018).
-    require_admin_open = bearer(_ADMIN_TOKEN_VAR, open_when_unset=admin_open_without_token)
-    require_admin_closed = bearer(_ADMIN_TOKEN_VAR)
-
-    async def require_admin(conn: HTTPConnection) -> None:
-        """``Authorization: Bearer $ARGUS_ADMIN_TOKEN``; unset, open only to an unproxied call on loopback."""
-        proxied = any(header in conn.headers for header in _PROXY_HEADERS)
-        await (require_admin_closed if proxied else require_admin_open)(conn)
+    # A reverse proxy or tunnel on this host makes every caller arrive from loopback, with or without a forwarding
+    # header, so neither the bind address nor the request can earn an exemption: no token, no unload (ADR 0019).
+    require_admin = bearer(_ADMIN_TOKEN_VAR)
 
     @app.post("/admin/unload", dependencies=[Depends(require_admin)])
     async def admin_unload() -> dict[str, Any]:
         """Unload the model to free VRAM for a co-resident GPU tenant (#37).
 
         The model reloads lazily on the next caption. Needs ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``; with
-        the variable unset it is a 503, except on a server bound to loopback only (``admin_open_without_token``).
+        the variable unset it is a 503, on every server (ADR 0019).
         Every engine is unloaded, including backends a request switched to and the /v1 router's;
         ``unloaded`` is true when any of them freed a model. The reply is cortex's ``ResidentActionReply``
         (``model_state`` after the call); while a caption runs it is 409 with a ``ResidentBusyReply`` and nothing

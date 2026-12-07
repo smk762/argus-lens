@@ -79,28 +79,22 @@ def test_serve_host_override(monkeypatch):
     assert _capture_serve(monkeypatch, ["--host", "0.0.0.0"])["host"] == "0.0.0.0"
 
 
-@pytest.mark.parametrize(
-    ("host", "open_without_token"),
-    [
-        ("127.0.0.1", True),
-        ("::1", True),
-        ("localhost", True),
-        ("0.0.0.0", False),
-        ("192.168.1.5", False),
-        ("::", False),
-    ],
-)
-def test_serve_opens_admin_unload_without_a_token_only_on_loopback(monkeypatch, host, open_without_token):
-    """Without ARGUS_ADMIN_TOKEN, /admin/unload is left open only to a server bound to loopback (ADR 0016)."""
-    seen = {}
-    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost", "0.0.0.0", "192.168.1.5"])
+def test_serve_closes_admin_unload_without_a_token_on_every_bind_address(monkeypatch, host):
+    """Without ARGUS_ADMIN_TOKEN, the app `serve` builds answers /admin/unload with a 503 whatever it binds:
+    loopback earns no exemption, since a same-host proxy makes every caller arrive from loopback (ADR 0019,
+    pack 342b09dbd4)."""
     pytest.importorskip("fastapi")
-    import argus_lens.server
+    from fastapi.testclient import TestClient
 
-    monkeypatch.setattr(argus_lens.server, "create_app", lambda **kw: seen.update(kw) or object())
+    built = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: built.update(app=app)))
+    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     res = CliRunner().invoke(app, ["serve", "--host", host])
     assert res.exit_code == 0, res.output
-    assert seen["admin_open_without_token"] is open_without_token
+    client = TestClient(built["app"], client=("127.0.0.1", 50000))
+    assert client.post("/admin/unload").status_code == 503
 
 
 @pytest.mark.parametrize("kind", ["missing", "directory", "not_utf8"])

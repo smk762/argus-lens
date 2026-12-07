@@ -70,8 +70,8 @@ def test_admin_unload_frees_the_model(monkeypatch) -> None:
     import io
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
-    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend(), admin_open_without_token=True))  # a loopback serve
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
+    client = TestClient(create_app(default_backend=_StubBackend()), headers={"Authorization": "Bearer secret"})
 
     # Caption once to load the model, then confirm it's resident.
     buf = io.BytesIO()
@@ -93,10 +93,10 @@ def test_health_and_unload_follow_the_resident_contract(monkeypatch) -> None:
     from argus_cortex.gpu_wire import ResidentActionReply, ResidentHealth
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
-    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
     monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cuda")  # device "auto" on a CUDA host
-    app = create_app(default_backend=_StubBackend(), admin_open_without_token=True)  # a loopback serve
-    client = TestClient(app)
+    app = create_app(default_backend=_StubBackend())
+    client = TestClient(app, headers={"Authorization": "Bearer secret"})
 
     cold = ResidentHealth.model_validate(client.get("/health").json())
     assert (cold.model_state, cold.busy, cold.idle_s) == ("unloaded", False, None)
@@ -168,9 +168,9 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
             return super().caption_image(image)
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
-    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
     monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cuda")  # device "auto" on a CUDA host
-    client = TestClient(create_app(default_backend=_Slow(), admin_open_without_token=True))  # a loopback serve
+    client = TestClient(create_app(default_backend=_Slow()), headers={"Authorization": "Bearer secret"})
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
     buf.seek(0)
@@ -190,43 +190,21 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
     assert ResidentHealth.model_validate(client.get("/health").json()).model_state == "gpu"  # nothing was unloaded
 
 
-def test_admin_unload_is_closed_without_a_token_off_loopback(monkeypatch) -> None:
-    """With ARGUS_ADMIN_TOKEN unset, /admin/unload is a 503 and unloads nothing, unless the server is bound to
-    loopback only: an unconfigured server the network can reach must not evict models for anyone (ADR 0016).
-
-    The rule is the server's bind address, which `serve` passes as ``admin_open_without_token``
-    (``is_loopback_host``, tested in test_cli_io), never the caller's address: so both sides are set here
-    explicitly, and the same caller, loopback or not, gets 503 from a network-bound server and 200 from a
-    loopback-bound one (pack 35a9a7caaa)."""
+@pytest.mark.parametrize(
+    "headers", [{}, {"X-Forwarded-For": "203.0.113.7"}, {"Authorization": "Bearer anything"}], ids=str
+)
+@pytest.mark.parametrize("caller", [("203.0.113.7", 50000), ("127.0.0.1", 50000)])
+def test_admin_unload_is_closed_without_a_token_from_any_caller(monkeypatch, caller, headers) -> None:
+    """With ARGUS_ADMIN_TOKEN unset, /admin/unload is a 503 and unloads nothing, for a loopback caller as for any
+    other, with or without a proxy's forwarding header: a same-host proxy that adds none (nginx's default
+    ``proxy_pass``) makes a remote caller look local, so nothing in the request can earn an exemption (ADR 0019,
+    pack 342b09dbd4)."""
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    for caller in (("203.0.113.7", 50000), ("127.0.0.1", 50000)):
-        exposed = create_app(default_backend=_StubBackend(), admin_open_without_token=False)
-        client = TestClient(exposed, client=caller)
-        refused = client.post("/admin/unload")
-        assert refused.status_code == 503, caller
-        assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
-        assert client.post("/admin/unload", headers={"Authorization": "Bearer anything"}).status_code == 503
-        loopback = create_app(default_backend=_StubBackend(), admin_open_without_token=True)
-        assert TestClient(loopback, client=caller).post("/admin/unload").status_code == 200, caller
-
-
-@pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP"])
-def test_admin_unload_without_a_token_is_closed_to_a_proxied_request_on_loopback(monkeypatch, header: str) -> None:
-    """A reverse proxy on this host makes every caller arrive from loopback: a request carrying a forwarding header
-    gets no loopback exemption, so with ARGUS_ADMIN_TOKEN unset it is a 503 and unloads nothing (ADR 0018, pack
-    4689a1c94f). With the token set, the token decides as before."""
-    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
-    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend(), admin_open_without_token=True))
-    refused = client.post("/admin/unload", headers={header: "203.0.113.7"})
+    client = TestClient(create_app(default_backend=_StubBackend()), client=caller)
+    refused = client.post("/admin/unload", headers=headers)
     assert refused.status_code == 503
     assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
-    assert client.post("/admin/unload").status_code == 200  # the same server, called directly
-    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
-    proxied = {header: "203.0.113.7"}
-    assert client.post("/admin/unload", headers=proxied).status_code == 401
-    assert client.post("/admin/unload", headers={**proxied, "Authorization": "Bearer secret"}).status_code == 200
 
 
 def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
@@ -240,13 +218,6 @@ def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
     assert client.post("/admin/unload", headers={"Authorization": "Bearer secret"}).status_code == 200
     assert client.post("/admin/unload", headers={"Authorization": "Bearer wrong!"}).status_code == 401
     assert client.post("/admin/unload", headers={"Authorization": "secret"}).status_code == 401
-
-
-def test_admin_unload_stays_open_when_token_unset(monkeypatch) -> None:
-    """With ARGUS_ADMIN_TOKEN unset, /admin/unload stays open (open_when_unset=True, as before)."""
-    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend(), admin_open_without_token=True))  # a loopback serve
-    assert client.post("/admin/unload").status_code == 200
 
 
 def test_profiles_exposes_taxonomy_from_sources_of_truth() -> None:
