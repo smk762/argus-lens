@@ -138,8 +138,10 @@ exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), res
 - **An upload is safe to repeat.** Bytes that are already stored are answered with a 409, which `put` treats as
   success; nothing is overwritten. Transport failures are retried as for writes.
 - **Upload first, then write the row**, so a row never names a missing object.
-- **Pass the key on every write of that asset.** A write replaces the asset row, so writing an asset without its
-  `thumbnail_key` clears the column. The object stays in the bucket.
+- **A write without a key keeps the recorded one.** A write replaces the asset row's other columns, but a
+  `thumbnail_key` of `None` leaves the stored key as it was, on both write paths, so re-exporting captions without
+  the thumbnail does not unlink it. A new key replaces the old one. To clear the column, update it in SQL. The
+  object stays in the bucket either way.
 - **The bucket is private**, limited to WebP, JPEG and PNG up to 5 MiB. Only the secret key reads or writes it.
 
 ### Changes as they happen
@@ -148,6 +150,11 @@ Every caption write or delete appends a row to `lens.caption_change` (`seq`, `as
 through a trigger, on either write path. `seq` follows commit order, so a reader that remembers the last `seq`
 it handled can always ask for "everything after it" and miss nothing. A repeated write is a write, and is
 recorded again. To keep that order, caption writes are serialised: one writer's transaction at a time.
+
+An `UPDATE` that moves a caption to another key (`asset_sha256`, `version`) is recorded as a `delete` of the old key
+followed by a `write` of the new one. Its variants, fragments and embeddings move with it: their foreign keys
+cascade on update as well as on delete. Neither exporter moves keys; this is for SQL run by hand. A database made
+before the cascade gets it from `ensure_schema()`, or on Supabase by applying the migration again.
 
 `exporters.supabase_realtime` follows the feed through Supabase Realtime:
 

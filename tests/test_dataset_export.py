@@ -7,6 +7,7 @@ that database if it is missing, and empty its tables.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import functools
@@ -231,6 +232,78 @@ def test_change_feed_trigger_announces_a_moved_key_as_a_delete() -> None:
     assert "IF TG_OP <> 'DELETE' THEN INSERT INTO lens.caption_change" in body
 
 
+def test_a_captions_children_follow_it_when_its_key_moves() -> None:
+    """Every foreign key onto ``lens.caption`` cascades on update as well as delete, so the key move the change feed
+    announces does not fail on a caption with variants, fragments or embeddings; ``ensure_schema`` upgrades a table
+    made before (pack 47cb420c80)."""
+    from argus_lens.exporters.dataset import SCHEMA_STATEMENTS, VECTOR_STATEMENTS
+
+    statements = [" ".join(s.split()) for s in (*SCHEMA_STATEMENTS, *VECTOR_STATEMENTS)]
+    references = [s for s in statements if "REFERENCES lens.caption(asset_sha256, version)" in s]
+    children = {s.split()[5] for s in references if s.startswith("CREATE TABLE")}
+    assert children == {"lens.caption_variant", "lens.caption_fragment", "lens.caption_embedding"}
+    for statement in references:
+        assert "REFERENCES lens.caption(asset_sha256, version) ON UPDATE CASCADE ON DELETE CASCADE" in statement
+    (upgrade,) = [s for s in statements if s.startswith("DO $$") and "confupdtype <> 'c'" in s]
+    assert "relname IN ('caption_variant', 'caption_fragment', 'caption_embedding')" in upgrade
+
+
+class _RecordingConnection:
+    """Stands in for a psycopg connection: records the SQL a write sends, and runs none of it."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    def transaction(self) -> contextlib.AbstractContextManager[None]:
+        """A transaction block that does nothing."""
+        return contextlib.nullcontext()
+
+    def cursor(self, **_kwargs: object) -> contextlib.AbstractContextManager[_RecordingConnection]:
+        """This object, as its own cursor."""
+        return contextlib.nullcontext(self)
+
+    def execute(self, sql: object, _params: object = None) -> None:
+        """Record *sql*."""
+        self.sql.append(str(sql))
+
+    def executemany(self, sql: object, _params: object) -> None:
+        """Record *sql*."""
+        self.sql.append(str(sql))
+
+
+def test_a_write_keeps_a_stored_thumbnail_the_row_leaves_null() -> None:
+    """Re-exporting a caption without its asset's thumbnail_key does not erase the stored key, on either write path;
+    every other asset column takes the new value (pack 86602a2199)."""
+    pytest.importorskip("psycopg")
+    pytest.importorskip("httpx")
+    from argus_lens.exporters.postgres import PostgresDatasetExporter
+    from argus_lens.exporters.supabase import migration_sql
+
+    kept = "thumbnail_key = COALESCE(EXCLUDED.thumbnail_key, lens.asset.thumbnail_key)"
+    conn = _RecordingConnection()
+    PostgresDatasetExporter(conn).write(_all_rows()[0])  # type: ignore[arg-type]
+    (asset_upsert,) = [sql for sql in conn.sql if sql.startswith("INSERT INTO lens.asset ")]
+    assert kept in asset_upsert and "exif = EXCLUDED.exif" in asset_upsert
+    (function,) = [s for s in migration_sql().split(";\n\n") if "CREATE OR REPLACE FUNCTION lens.write_captions" in s]
+    assert kept in function and "exif = EXCLUDED.exif" in function
+    assert asset_upsert.count("COALESCE") == function.count("COALESCE") == 1
+
+
+def test_the_postgres_upsert_names_only_the_schemas_columns() -> None:
+    """The plain-Postgres upsert takes table and column names from the schema constants, not from a row's keys,
+    and sends every value as a bound parameter (pack 79064aef32)."""
+    pytest.importorskip("psycopg")
+    from argus_lens.exporters.dataset import COLUMNS
+    from argus_lens.exporters.postgres import _upsert_sql
+
+    for table in TABLES:
+        sql = _upsert_sql(table)
+        columns = ", ".join(COLUMNS[table])
+        values = ", ".join(f"%({c})s" for c in COLUMNS[table])
+        assert sql.startswith(f"INSERT INTO lens.{table} ({columns}) VALUES ({values}) ON CONFLICT ("), sql
+    assert "thumbnail_key = COALESCE(EXCLUDED.thumbnail_key, lens.asset.thumbnail_key)" in _upsert_sql("asset")
+
+
 def test_a_changed_final_caption_drops_its_embeddings() -> None:
     """The embeddings schema carries a trigger that deletes a caption's embeddings when its text changes, and only
     then: an embedding describes the final_caption it was computed from (pack 600c90fa49)."""
@@ -378,14 +451,75 @@ def test_postgres_change_feed_announces_a_key_changing_update_as_delete_then_wri
     exporter.write(rows)
     start = max(row["seq"] for row in exporter.read_changes())
     with psycopg.connect(PG_URL, autocommit=True) as other:
-        for child in ("caption_variant", "caption_fragment"):  # no ON UPDATE CASCADE: the key moves childless
-            other.execute(f"DELETE FROM lens.{child} WHERE asset_sha256 = %s", (sha,))
         other.execute("UPDATE lens.caption SET version = 5 WHERE asset_sha256 = %s AND version = 1", (sha,))
         other.execute("UPDATE lens.caption SET final_caption = 'edited' WHERE asset_sha256 = %s", (sha,))
     feed = exporter.read_changes(after=start)
     assert [(r["asset_sha256"], r["version"], r["op"]) for r in feed] == [
         (sha, 1, "delete"), (sha, 5, "write"), (sha, 5, "write"),
     ]  # fmt: skip
+
+
+@needs_pg
+def test_postgres_a_moved_caption_takes_its_variants_fragments_and_embeddings(exporter) -> None:
+    """Moving a caption to another key moves its children with it instead of failing on their foreign keys
+    (pack 47cb420c80), and the read-back caption is the one that was written, under the new key."""
+    import psycopg
+
+    from argus_lens.exporters.dataset import embedding_row
+
+    exporter.ensure_vector_schema()
+    asset, result = _dataset()[0]
+    rows = result_to_rows(asset, result)
+    assert rows.variants and rows.fragments
+    exporter.write(rows)
+    exporter.write_embeddings([embedding_row(asset.sha256, 1, "m", [1.0, 0.0])])
+    with psycopg.connect(PG_URL, autocommit=True) as other:
+        other.execute("UPDATE lens.caption SET version = 5 WHERE asset_sha256 = %s AND version = 1", (asset.sha256,))
+    assert {row["version"] for row in exporter.read_rows("caption_variant")} == {5}
+    assert len(exporter.read_rows("caption_variant")) == len(rows.variants)
+    assert {row["version"] for row in exporter.read_rows("caption_fragment")} == {5}
+    assert len(exporter.read_rows("caption_fragment")) == len(rows.fragments)
+    assert [row["version"] for row in exporter.read_embeddings()] == [5]
+    assert list(exporter.read_results()) == [(asset.sha256, 5, result)]
+
+
+@needs_pg
+def test_postgres_ensure_schema_upgrades_child_keys_made_without_on_update_cascade(exporter) -> None:
+    """A database made before the children cascaded on update gets the cascading foreign keys from
+    ``ensure_schema()``, and a second call changes nothing."""
+    import psycopg
+
+    exporter.ensure_vector_schema()
+    children = ("caption_variant", "caption_fragment", "caption_embedding")
+    query = (
+        "SELECT t.relname, c.conname, c.confupdtype, c.confdeltype FROM pg_constraint c"
+        " JOIN pg_class t ON t.oid = c.conrelid WHERE c.contype = 'f' AND c.confrelid = 'lens.caption'::regclass"
+        " ORDER BY t.relname"
+    )
+    with psycopg.connect(PG_URL, autocommit=True) as admin:
+        for child, name, _, _ in admin.execute(query).fetchall():  # put back the old, non-cascading keys
+            admin.execute(
+                f"ALTER TABLE lens.{child} DROP CONSTRAINT {name}, ADD CONSTRAINT {name} FOREIGN KEY "
+                "(asset_sha256, version) REFERENCES lens.caption(asset_sha256, version) ON DELETE CASCADE"
+            )
+        assert {(r[0], r[2]) for r in admin.execute(query).fetchall()} == {(c, "a") for c in children}
+        exporter.ensure_schema()
+        upgraded = admin.execute(query).fetchall()
+        assert {(r[0], r[2], r[3]) for r in upgraded} == {(c, "c", "c") for c in children}
+        exporter.ensure_schema()
+        assert admin.execute(query).fetchall() == upgraded
+
+
+@needs_pg
+def test_postgres_a_rewrite_without_the_thumbnail_keeps_it(exporter) -> None:
+    """A caption written again without the asset's thumbnail_key leaves the stored key; a new key replaces it
+    (pack 86602a2199)."""
+    asset, result = _dataset()[0]
+    exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key="a" * 64), result))
+    exporter.write(result_to_rows(asset, result, version=2))  # thumbnail_key=None
+    assert [row["thumbnail_key"] for row in exporter.read_rows("asset")] == ["a" * 64]
+    exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key="b" * 64), result))
+    assert [row["thumbnail_key"] for row in exporter.read_rows("asset")] == ["b" * 64]
 
 
 @needs_pg

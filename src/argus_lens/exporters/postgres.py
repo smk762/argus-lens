@@ -15,6 +15,7 @@ from typing import Any
 
 from argus_lens.exporters.dataset import (
     CHANGE_TABLE,
+    COLUMNS,
     COMMENT_STATEMENTS,
     EMBEDDING_TABLE,
     JSON_COLUMNS,
@@ -28,6 +29,7 @@ from argus_lens.exporters.dataset import (
     DatasetRows,
     parse_vector,
     rows_to_results,
+    upsert_assignment,
     vector_literal,
 )
 from argus_lens.types import CaptionResult
@@ -41,10 +43,15 @@ except ImportError as exc:  # pragma: no cover - exercised only without the extr
     raise ImportError("The Postgres exporter requires: pip install argus-lens[postgres]") from exc
 
 
-def _upsert_sql(table: str, columns: list[str]) -> str:
-    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` for *table*. Names come from this package, never from input."""
+def _upsert_sql(table: str) -> str:
+    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` for *table*, a known table (``TABLES``).
+
+    Table and column names come from this package's constants (``COLUMNS``, never a row's keys), and every value is
+    a bound parameter. A row key outside ``COLUMNS`` is not written, as on the Supabase path.
+    """
     key = PRIMARY_KEYS[table]
-    updates = [f"{c} = EXCLUDED.{c}" for c in columns if c not in key]
+    columns = COLUMNS[table]
+    updates = [upsert_assignment(table, c) for c in columns if c not in key]
     action = f"DO UPDATE SET {', '.join(updates)}" if updates else "DO NOTHING"
     placeholders = ", ".join(f"%({c})s" for c in columns)
     return (
@@ -93,7 +100,7 @@ class PostgresDatasetExporter:
                 )
             for table, table_rows in rows.as_dict().items():
                 if table_rows:
-                    sql = _upsert_sql(table, list(table_rows[0]))
+                    sql = _upsert_sql(table)
                     cur.executemany(sql, [_params(table, row) for row in table_rows])
 
     def write_many(self, all_rows: Iterable[DatasetRows]) -> int:

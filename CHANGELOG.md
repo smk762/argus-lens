@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Dataset export: a re-export no longer clears `asset.thumbnail_key`.** A write whose asset row has no
+  `thumbnail_key` keeps the stored one, on the plain-Postgres path and in `lens.write_captions`; a new key still
+  replaces it.
+- **Dataset export: moving a caption to a new key moves its variants, fragments and embeddings.** Their foreign keys
+  now cascade on update, so the key move the change feed records no longer fails on a caption that has children.
+  `ensure_schema()` and the Supabase migration upgrade the foreign keys of an existing database once.
+- **Supabase migration: `lens.write_captions` and `lens.match_captions` are revoked from `anon` and `authenticated`
+  by name**, not only from `PUBLIC`, so a default privilege cannot leave them callable with the publishable key.
+- The plain-Postgres upsert names the schema's columns, not a row's keys; a key outside the schema is not written,
+  as on the Supabase path.
 ### Security
 
 - A remote-model lease (ADR 0017) whose grant names a globally routable Ollama host is handed back and the call goes,
