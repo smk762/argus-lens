@@ -130,7 +130,9 @@ def test_checked_in_migration_is_the_generated_one() -> None:
         assert f"CREATE TABLE IF NOT EXISTS lens.{table} (" in sql
         assert f"ALTER TABLE lens.{table} ENABLE ROW LEVEL SECURITY;" in sql
     # Only the secret key reaches the dataset: no policy at all (RLS with none denies every other role), and every
-    # GRANT names only the roles below, so no list, PUBLIC or default grant can let anon or authenticated in.
+    # GRANT names only the roles below. A default privilege can grant EXECUTE to anon and authenticated with no
+    # GRANT in this file, so each function is also revoked from them by name (pack 8a3a475c18); what the database
+    # actually grants is checked on the stack (test_stack_anon_and_authenticated_cannot_reach_the_dataset).
     assert "CREATE POLICY" not in sql.upper()
     for grantee in re.findall(r"\bGRANT\b[^;]*?\bTO\b([^;]*);", sql, flags=re.IGNORECASE):
         assert {r.strip().lower() for r in grantee.split(",")} <= {"service_role", "supabase_read_only_user"}, grantee
@@ -139,8 +141,10 @@ def test_checked_in_migration_is_the_generated_one() -> None:
     assert "ALTER PUBLICATION supabase_realtime ADD TABLE lens.caption_change;" in sql
     assert "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;" in sql
     assert "ALTER TABLE lens.caption_embedding ENABLE ROW LEVEL SECURITY;" in sql
-    assert "REVOKE EXECUTE ON FUNCTION lens.match_captions(text, text, integer) FROM PUBLIC;" in sql
-    assert "REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC;" in sql
+    for function in ("lens.match_captions(text, text, integer)", "lens.write_captions(jsonb)"):
+        assert f"REVOKE EXECUTE ON FUNCTION {function} FROM PUBLIC, anon, authenticated;" in sql, function
+    # A rewrite that does not carry the asset's thumbnail keeps the stored one (pack 86602a2199).
+    assert "thumbnail_key = COALESCE(EXCLUDED.thumbnail_key, lens.asset.thumbnail_key)" in sql
     assert "SECURITY DEFINER" not in sql and "SET search_path = ''" in sql
 
 
@@ -303,22 +307,28 @@ needs_pg = pytest.mark.skipif(not (URL and KEY and PG_URL), reason="also set LEN
 class _DropFirstResponse(httpx.BaseTransport, httpx.AsyncBaseTransport):
     """Delivers every write to the server, then loses the first response to each one.
 
-    This is the case a retry must survive: the server applied the request and the client never heard.
+    This is the case a retry must survive: the server applied the request and the client never heard. A write is
+    dropped, its retry (the next send of the same request) gets through, and a later send of that request is a new
+    write, dropped again.
     """
 
     def __init__(self) -> None:
         self.sync, self.asynchronous = httpx.HTTPTransport(), httpx.AsyncHTTPTransport()
-        self.seen: set[tuple[str, str, bytes]] = set()
+        self.awaiting_retry: set[tuple[str, str, bytes]] = set()
         self.dropped = 0
 
     def _drop(self, request: httpx.Request) -> bool:
         # Only a ByteStream body is loaded and repeats on a retry. A multipart upload streams (reading .content
-        # raises RequestNotRead) and gets a new boundary on every send, so key those by URL alone.
+        # raises RequestNotRead) and gets a new boundary on every send, so key those by URL alone. Two writes to one
+        # URL are still told apart: the first one's retry clears its key, so the second is dropped as well.
         body = request.content if isinstance(request.stream, httpx.ByteStream) else b""
         key = (request.method, str(request.url), body)
-        if request.method == "GET" or key in self.seen:
+        if request.method == "GET":
             return False
-        self.seen.add(key)
+        if key in self.awaiting_retry:
+            self.awaiting_retry.discard(key)
+            return False
+        self.awaiting_retry.add(key)
         self.dropped += 1
         return True
 
@@ -339,6 +349,21 @@ class _DropFirstResponse(httpx.BaseTransport, httpx.AsyncBaseTransport):
             await response.aclose()
             raise httpx.ReadError("connection lost after the server answered")
         return response
+
+
+def test_every_write_loses_its_first_response_even_two_uploads_to_one_url() -> None:
+    """The drop helper pairs a write with its retry, not with every later send of the same URL: a second upload to
+    one URL (a new boundary each send, so only the URL keys it) is dropped like the first (pack be03111ad0)."""
+    transport = _DropFirstResponse()
+
+    def upload() -> httpx.Request:
+        return httpx.Request("POST", "http://stack/storage/v1/object/b/k", files={"file": ("k", b"bytes")})
+
+    assert [transport._drop(upload()) for _ in range(4)] == [True, False, True, False]  # write, retry, write, retry
+    rpc = httpx.Request("POST", "http://stack/rest/v1/rpc/write_captions", json={"datasets": {}})
+    assert [transport._drop(rpc), transport._drop(rpc), transport._drop(rpc)] == [True, False, True]
+    assert transport._drop(httpx.Request("GET", "http://stack/rest/v1/caption")) is False
+    assert transport.dropped == 4
 
 
 def _make(flavour: str, transport: Any = None, **kwargs: Any) -> _Exporter:
@@ -406,7 +431,8 @@ def test_stack_replayed_writes_leave_the_row_counts_unchanged(stack) -> None:
     flaky.write_many(_all_rows())  # first sends: all applied, all "lost", all replayed
     assert transport.dropped == -(-len(CORPUS) // 3)
     assert stack.counts() == counts and {t: stack.read_rows(t) for t in TABLES} == content
-    flaky.write_many(_all_rows())  # and a whole second export on top
+    flaky.write_many(_all_rows())  # and a whole second export on top, each write dropped and replayed again
+    assert transport.dropped == 2 * -(-len(CORPUS) // 3)
     assert stack.counts() == counts
     flaky.close()
 
@@ -460,6 +486,20 @@ def test_stack_refused_batch_writes_nothing_and_names_the_constraint(stack) -> N
 
 
 @needs_stack
+def test_stack_a_rewrite_without_the_thumbnail_keeps_it(stack) -> None:
+    """A caption written again by a caller that does not know the asset's thumbnail leaves ``thumbnail_key`` as it
+    was; a new key replaces it (pack 86602a2199)."""
+    import dataclasses
+
+    asset, result = _dataset()[0]
+    stack.write(result_to_rows(dataclasses.replace(asset, thumbnail_key="a" * 64), result))
+    stack.write(result_to_rows(asset, result, version=2))  # thumbnail_key=None
+    assert [row["thumbnail_key"] for row in stack.read_rows("asset")] == ["a" * 64]
+    stack.write(result_to_rows(dataclasses.replace(asset, thumbnail_key="b" * 64), result))
+    assert [row["thumbnail_key"] for row in stack.read_rows("asset")] == ["b" * 64]
+
+
+@needs_stack
 def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
     """Only the secret key may call the write function or read the tables."""
     from postgrest.exceptions import APIError
@@ -505,6 +545,26 @@ def test_stack_anon_and_authenticated_cannot_reach_the_dataset() -> None:
                 (role,),
             ).fetchall()
             assert functions == [], (role, functions)
+
+
+@needs_pg
+def test_stack_read_only_role_can_run_the_search_function() -> None:
+    """The MCP server's read-only role is granted EXECUTE on ``lens.match_captions``, and it can run it: it reaches
+    the schema and the embeddings table through pg_read_all_data, and bypasses row level security (pack
+    7ad5b606ba). Checked by privilege, because the postgres login may not SET ROLE to it."""
+    import psycopg
+
+    role = "supabase_read_only_user"
+    with psycopg.connect(PG_URL) as conn:
+        if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+            pytest.skip(f"no {role} in this database")
+        assert conn.execute(
+            "SELECT has_function_privilege(%(r)s, 'lens.match_captions(text, text, integer)', 'EXECUTE'),"
+            " has_schema_privilege(%(r)s, 'lens', 'USAGE'),"
+            " has_table_privilege(%(r)s, 'lens.caption_embedding', 'SELECT'),"
+            " (SELECT rolbypassrls FROM pg_roles WHERE rolname = %(r)s)",
+            {"r": role},
+        ).fetchone() == (True, True, True, True)
 
 
 @needs_pg

@@ -268,8 +268,8 @@ def test_stack_replayed_and_repeated_uploads_leave_one_object(store) -> None:
     flaky = _open(store.exporter.flavour, transport)
     flaky.ensure_bucket()  # the replayed create is answered "already exists"
     assert flaky.put(THUMB) == thumbnail_key(THUMB)
-    assert flaky.put(THUMB) == thumbnail_key(THUMB)  # and a plain repeat
-    assert transport.dropped == 2  # the bucket creation and the first upload
+    assert flaky.put(THUMB) == thumbnail_key(THUMB)  # and a plain repeat, itself dropped and replayed
+    assert transport.dropped == 3  # the bucket creation and both uploads
     listed = store.exporter.run(store.client.storage.from_(BUCKET).list())
     assert [item["name"] for item in listed] == [thumbnail_key(THUMB)]
     assert store.get(thumbnail_key(THUMB)) == THUMB

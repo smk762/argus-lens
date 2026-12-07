@@ -42,6 +42,7 @@ from argus_lens.exporters.dataset import (
     DatasetRows,
     parse_vector,
     rows_to_results,
+    upsert_assignment,
     vector_literal,
 )
 from argus_lens.types import CaptionResult
@@ -67,9 +68,12 @@ def _rows_of(table: str) -> str:
 
 
 def _upsert(table: str) -> str:
-    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` of the argument's rows for *table*, every non-key column replaced."""
+    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` of the argument's rows for *table*, every non-key column replaced.
+
+    A column of ``KEPT_WHEN_NULL`` keeps its stored value when the new row leaves it NULL.
+    """
     key = PRIMARY_KEYS[table]
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[table] if c not in key)
+    updates = ", ".join(upsert_assignment(table, c) for c in COLUMNS[table] if c not in key)
     return f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}\n    ON CONFLICT ({', '.join(key)}) DO UPDATE SET {updates}"
 
 
@@ -106,7 +110,9 @@ _ACCESS_STATEMENTS: tuple[str, ...] = (
     f"GRANT USAGE ON SCHEMA {SCHEMA} TO service_role",
     f"GRANT ALL ON ALL TABLES IN SCHEMA {SCHEMA} TO service_role",
     *(f"ALTER TABLE {SCHEMA}.{table} ENABLE ROW LEVEL SECURITY" for table in (*TABLES, CHANGE_TABLE, EMBEDDING_TABLE)),
-    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) FROM PUBLIC",
+    # Supabase can also grant EXECUTE to anon and authenticated by default privileges, which revoking from PUBLIC
+    # leaves in place, so each function is revoked from those roles by name too.
+    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) FROM PUBLIC, anon, authenticated",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) TO service_role",
     # Supabase's MCP server runs read-only SQL as supabase_read_only_user. That role already reads every table
     # (pg_read_all_data), so letting it call the search function exposes nothing new. The agent-query eval found
@@ -118,7 +124,7 @@ BEGIN
   END IF;
 END
 $$""",
-    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC",
+    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC, anon, authenticated",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) TO service_role",
     # Realtime only announces tables in its publication. ADD TABLE is not repeatable, hence the check.
     f"""DO $$
