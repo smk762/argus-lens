@@ -232,8 +232,11 @@ docker network create -o com.docker.network.bridge.host_binding_ipv4=127.0.0.1 l
 SUPABASE_NETWORK=lens-local SUPABASE_SERVICES_HOSTNAME=127.0.0.1 make supabase-start
 ```
 
-`SUPABASE_SERVICES_HOSTNAME` is needed for `make test-supabase` too. `SUPABASE_PUBLISH_ALL=1` starts the stack on
-every interface anyway, for a machine with no network you need to keep it off.
+`SUPABASE_SERVICES_HOSTNAME` is needed for `make test-supabase` too. To start the stack on every interface anyway,
+for a machine with no network you need to keep it off, set `SUPABASE_PUBLISH_ALL=1` and also
+`SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan`; the first alone is refused. The target then warns that the
+secret (service-role) key, which bypasses RLS, and the stock postgres login are reachable from every network the
+host is on.
 
 `supabase/config.jsonc` lists `lens` in the API's schemas. `supabase/migrations/` holds the output of
 `migration_sql()`, and a test fails if the two differ. What using the platform from Python was like is logged in

@@ -45,6 +45,7 @@ _TIMEOUT_S = 3.0
 
 
 _RESOLVED: dict[str, tuple[float, frozenset[str]]] = {}
+_RESOLVED_LOCK = threading.Lock()  # guards _RESOLVED; never held across a lookup
 _RESOLVED_MAX = 256
 _RESOLVED_TTL_S = 300.0
 
@@ -56,23 +57,27 @@ def _resolve(host: str) -> frozenset[str]:
     classified by its new addresses within minutes, not when lens restarts. Only an answer is cached. A lookup that
     fails (DNS not up yet at startup, a resolver blip) is asked again next time: caching the empty set would leave
     the URL unleased, as not self-hosted, until it expired. A full cache drops its expired answers, then its oldest.
+    Leases ask from many threads at once, so the cache is read and changed under :data:`_RESOLVED_LOCK`; the lookup
+    itself runs outside it, so a slow resolver holds up only its own caller.
     """
     now = time.monotonic()
-    cached = _RESOLVED.get(host)
-    if cached is not None and now - cached[0] < _RESOLVED_TTL_S:
-        return cached[1]
+    with _RESOLVED_LOCK:
+        cached = _RESOLVED.get(host)
+        if cached is not None and now - cached[0] < _RESOLVED_TTL_S:
+            return cached[1]
     try:
         addresses = frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
     except (OSError, UnicodeError):
         return frozenset()
     if addresses:
-        _RESOLVED.pop(host, None)
-        if len(_RESOLVED) >= _RESOLVED_MAX:
-            for name in [name for name, (at, _) in _RESOLVED.items() if now - at >= _RESOLVED_TTL_S]:
-                del _RESOLVED[name]
-        if len(_RESOLVED) >= _RESOLVED_MAX:
-            del _RESOLVED[next(iter(_RESOLVED))]  # insertion order: the oldest answer
-        _RESOLVED[host] = (now, addresses)
+        with _RESOLVED_LOCK:
+            _RESOLVED.pop(host, None)
+            if len(_RESOLVED) >= _RESOLVED_MAX:
+                for name in [name for name, (at, _) in _RESOLVED.items() if now - at >= _RESOLVED_TTL_S]:
+                    del _RESOLVED[name]
+            if len(_RESOLVED) >= _RESOLVED_MAX:
+                del _RESOLVED[next(iter(_RESOLVED))]  # insertion order: the oldest answer
+            _RESOLVED[host] = (now, addresses)
     return addresses
 
 
@@ -157,6 +162,12 @@ def remote_model_urls(engine: Any) -> dict[str, str]:
     return urls
 
 
+def _redacted(url: str) -> str:
+    """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+
+
 def _iris_services(broker_url: str, token: str | None) -> list[dict[str, Any]]:
     """iris's ``GET /services``."""
     import httpx
@@ -191,11 +202,10 @@ def check_remote_models(engine: Any) -> dict[str, str]:
             return {}
         found = unmanaged(urls, services)
         for role, url in found.items():
-            parts = urlsplit(url)
             logger.warning(
                 "remote_model_not_iris_managed",
                 role=role,
-                endpoint=f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}",  # never userinfo
+                endpoint=_redacted(url),
                 detail="no argus-iris ollama service serves this URL, so its GPU (or lack of one) is unseen and its "
                 "calls are not queued; register the Ollama with iris, or point lens at one iris serves (#200)",
             )
@@ -361,14 +371,43 @@ def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority:
             yield None
             return
         footprint = REMOTE_FOOTPRINTS[role]
-        with coordinator.lease(
-            caller=f"lens-{role}",
-            min_vram_mb=footprint.vram_mb,
-            model_mb=footprint.model_mb,
-            kind=footprint.kind,
-            target=ollama_target(model),
-            priority=priority,
-        ) as grant:
-            yield granted_url(getattr(grant, "base_url", None), base_url)
+        target = ollama_target(model)
+        with contextlib.ExitStack() as held:
+            grant = held.enter_context(
+                coordinator.lease(
+                    caller=f"lens-{role}",
+                    min_vram_mb=footprint.vram_mb,
+                    model_mb=footprint.model_mb,
+                    kind=footprint.kind,
+                    target=target,
+                    priority=priority,
+                )
+            )
+            if getattr(grant, "via", None) == "fallback":
+                # ADR 0017's one exception: iris can't be reached (refused, timed out or 5xx), so nothing queues or
+                # accounts for this call. Log each one, so an operator can count them and see a collision coming.
+                logger.warning(
+                    "remote_call_unleased",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(base_url),
+                    detail="argus-iris could not be reached, so this call runs unleased at its configured URL: "
+                    "iris doesn't see it and may grant the same GPU to another tenant (ADR 0017)",
+                )
+            url = granted_url(getattr(grant, "base_url", None), base_url)
+            if url is not None and not is_self_hosted(url):
+                # The configured URL passed the self-hosted rule; a grant naming a routable host would send the
+                # prompt and image off the suite's network. Hand the grant back and call the configured URL unleased.
+                logger.warning(
+                    "remote_lease_grant_not_self_hosted",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(url),
+                    detail="argus-iris granted an Ollama whose host is globally routable; the call runs unleased at "
+                    "its configured URL instead. Check the ollama service iris has registered for this model",
+                )
+                held.close()
+                url = None
+            yield url
 
     return lease

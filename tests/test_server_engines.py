@@ -73,8 +73,9 @@ def test_v1_engines_are_unloaded_reported_and_block_an_unload_while_busy(monkeyp
     caption in flight makes the unload a 409 (pack cced2d8b5d)."""
     v1 = _Counting("v1stub")
     monkeypatch.setattr(compat, "_MODEL_MAP", {"argus-stub": v1})
-    app = create_app(default_backend=_Counting("stub"), admin_open_without_token=True)
-    with TestClient(app) as client:
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
+    app = create_app(default_backend=_Counting("stub"))
+    with TestClient(app, headers={"Authorization": "Bearer secret"}) as client:
         assert client.post("/v1/chat/completions", json=_v1_body()).status_code == 200
         assert "v1:argus-stub" in client.get("/health").json()["gpu"]["resident"]
 

@@ -568,7 +568,7 @@ def serve(
 
     from argus_cortex import settings
 
-    from argus_lens.server import create_app, is_loopback_host
+    from argus_lens.server import create_app
 
     # Shared values kept in the suite file (HF_TOKEN, CORTEX_PG_URL, a cloud key) reach the code that reads
     # os.environ. Only unset variables are filled, so this service's own environment still wins.
@@ -581,8 +581,6 @@ def serve(
         source_root=source_root,
         read_only=read_only or None,
         allowed_backends=allow_backend or None,
-        # Without ARGUS_ADMIN_TOKEN, /admin/unload stays open only to a server nothing off this machine can reach.
-        admin_open_without_token=is_loopback_host(host),
     )
     uvicorn.run(app, host=host, port=port)
 

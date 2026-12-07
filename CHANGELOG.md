@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by name**, not only from `PUBLIC`, so a default privilege cannot leave them callable with the publishable key.
 - The plain-Postgres upsert names the schema's columns, not a row's keys; a key outside the schema is not written,
   as on the Supabase path.
+### Security
+
+- A remote-model lease (ADR 0017) whose grant names a globally routable Ollama host is handed back and the call goes,
+  unleased, to the configured self-hosted URL, with a `remote_lease_grant_not_self_hosted` warning. The self-hosted
+  rule was checked on the configured URL only, so a public address registered with argus-iris would have received
+  the prompt and image.
 
 ### Changed
 
@@ -26,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading
 
+- **`POST /admin/unload` now needs `ARGUS_ADMIN_TOKEN` on every server, loopback-bound ones included.** Unset, it
+  answers `503`. A loopback lens used to leave it open to any request without a proxy forwarding header, but nginx's
+  default `proxy_pass` adds none, so every caller behind such a proxy could unload the models
+  ([ADR 0019](docs/adr/0019-always-require-the-admin-token-for-admin-unload.md)). Set the token wherever iris or
+  anything else evicts lens, local development included. `create_app` no longer takes `admin_open_without_token`.
 - **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
   host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
   If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls
@@ -38,8 +49,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
   then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
   the model. It used to be fetched from `main` unverified, with a warning.
+- **`SUPABASE_PUBLISH_ALL=1` alone no longer starts the local Supabase stack on every interface**: set
+  `SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan` as well. The target then warns that the secret key and the
+  stock postgres login are reachable from every network the host is on.
 
 ### Fixed
+
+- A remote-model call that runs unleased because argus-iris can't be reached logs `remote_call_unleased` each time,
+  so those calls can be counted; they used to run silently.
+- The DNS cache behind the self-hosted check is read and changed under a lock: two threads leasing at once could
+  raise `RuntimeError: dictionary changed size during iteration` while a full cache was evicting, and fail the call.
+- `/v1/chat/completions` gives each completion a random id (`argus-cmpl-<uuid4 hex>`); it was the Unix second, so
+  two completions in the same second shared one.
+- A text claim is no longer confirmed by a word inside a longer, unrelated OCR token ("Paul" in "PAULSON"): a word
+  read across tokens must start and end on token boundaries, as OCR's split pieces ("BECQ UEREL") do.
+- `workflows/curate_index.py` reads the whole word after a number when checking for a magnitude ("3 dozen"), so a
+  wide gap before it, or a longer word starting with one ("hundredweight"), no longer changes the count.
+- `make test-supabase`, `make eval-agent-load` and `make eval-agent-check` stop with a clear error when
+  `supabase status` fails or reports a connection variable empty, instead of running against empty values.
 
 - A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
   says `unloaded` and `gpu.resident` drops it, and the next caption reloads it as a cold start, leasing its full
@@ -700,7 +727,9 @@ Breaking changes, most likely to bite first:
   `argus_lens.gpu` re-exports it and keeps lens's own per-backend footprint estimates.
   - The `lease` lock defaults to `<tempdir>/argus-gpu.lock` (was `argus-lens-gpu.lock`), the same file
     argus-curator takes, so the two serialise without configuration on one host. The lock is created
-    `0666` so services running as different container users can share it.
+    `0666` so services running as different container users can share it. *(Superseded: any account
+    that can reach a `0666` lock can hold it and stall every GPU job on the host, so keep it in a
+    `2770` root:argus directory; see [docs/gpu-sharing.md](docs/gpu-sharing.md).)*
   - The lease now honours `min_vram_mb`: after taking the lock it waits until NVML reports that much
     free VRAM, which accounts for ComfyUI/Ollama. Lens asks for its footprint only when the model has
     to load; a resident model takes the lock with no VRAM wait (it would otherwise wait on its own
