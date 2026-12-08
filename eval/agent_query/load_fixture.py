@@ -32,6 +32,17 @@ from supabase import create_client
 
 THUMBNAIL_EDGE = 256
 
+# An opener with no file:, ftp: or http: handler, so a redirect cannot switch the download off https.
+_HTTPS_ONLY = urllib.request.OpenerDirector()
+for _handler in (
+    urllib.request.HTTPSHandler(),
+    urllib.request.HTTPRedirectHandler(),
+    urllib.request.HTTPDefaultErrorHandler(),
+    urllib.request.HTTPErrorProcessor(),
+    urllib.request.UnknownHandler(),
+):
+    _HTTPS_ONLY.add_handler(_handler)
+
 
 def _sha256(data: bytes) -> str:
     """The sha256 hex digest of *data*."""
@@ -62,7 +73,9 @@ def original(photo: dict, local: dict[str, Path]) -> bytes:
     if photo["sha256"] in local:
         return local[photo["sha256"]].read_bytes()
     url = public_url(photo)
-    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - https only, checked above
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise SystemExit(f"{photo.get('id', photo.get('sha256'))}: the fixture's url {url!r} is not an https URL")
+    with _HTTPS_ONLY.open(url, timeout=120) as response:  # noqa: S310 - https only, checked above
         data = response.read()
     if _sha256(data) != photo["source_sha256"]:
         raise SystemExit(f"{photo['url']} no longer matches the fixture's source_sha256")
