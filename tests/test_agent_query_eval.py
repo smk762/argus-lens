@@ -575,6 +575,24 @@ def test_load_fixture_fetches_only_https_originals(url: str, monkeypatch: pytest
         load_fixture.original({"id": "p1", "sha256": "0" * 64, "url": url, "source_sha256": "0" * 64}, {})
 
 
+def test_load_fixture_original_checks_the_scheme_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``original`` refuses a non-https URL itself, and its opener has no handler for ``file:``, ``ftp:`` or ``http:``,
+    so neither a looser ``public_url`` nor a redirect can switch the download off https."""
+    pytest.importorskip("supabase")
+    import urllib.error
+    import urllib.request
+
+    import load_fixture
+
+    monkeypatch.setattr(load_fixture, "public_url", lambda photo: "file:///etc/passwd")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("opened a non-https URL"))
+    with pytest.raises(SystemExit, match="not an https URL"):
+        load_fixture.original({"id": "p1", "sha256": "0" * 64, "source_sha256": "0" * 64}, {})
+    for url in ("file:///etc/passwd", "ftp://example.org/x.jpg", "http://example.org/x.jpg"):
+        with pytest.raises(urllib.error.URLError, match="unknown url type"):
+            load_fixture._HTTPS_ONLY.open(url, timeout=1)
+
+
 def test_load_fixture_every_fixture_original_is_https(data: fixture_module.Fixture) -> None:
     """Every photo in the shipped fixture passes the loader's https check."""
     pytest.importorskip("supabase")
