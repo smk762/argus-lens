@@ -741,6 +741,12 @@ def _stale_copy(copy: Path, src: Path) -> bool:
     return (have.st_size, have.st_mtime_ns) != (want.st_size, want.st_mtime_ns)
 
 
+def _one_path_part(value: object) -> bool:
+    """Whether *value* is a string that names one directory entry: no separator, and not empty, ``.`` or ``..``."""
+    separators = {"/", "\\", "\0", os.sep, os.altsep}
+    return isinstance(value, str) and value not in ("", ".", "..") and not any(s in value for s in separators if s)
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
@@ -750,8 +756,19 @@ def cmd_export(args: argparse.Namespace) -> None:
     root = Path(json.loads((run / "inventory.json").read_text())["source_root"]).expanduser().resolve()
     dest = Path(args.dest)
     rows = list(read_jsonl(run / f"captions.{args.target}.jsonl"))
+    # A person's name becomes a folder under dest that export writes to and prunes: one that is absolute or holds
+    # a separator or ".." would put that folder, and the prune's deletes, outside dest.
+    if bad := [n for n in args.name or [] if not _one_path_part(n)]:
+        raise SystemExit(f"--name {bad[0]!r} is not a folder name: it must be one path part, not a path")
     if args.name:
         rows = [r for r in rows if r["name"] in args.name]
+    unsafe = [r for r in rows if not _one_path_part(r["name"]) or not _one_path_part(str(r["shoot_id"]))]
+    for row in unsafe:
+        print(
+            f"skipping {row['rel_path']!r}: name {row['name']!r} or shoot_id {row['shoot_id']!r} is not one path part",
+            file=sys.stderr,
+        )
+    rows = [r for r in rows if _one_path_part(r["name"]) and _one_path_part(str(r["shoot_id"]))]
     # Before --ids and --single_person narrow the rows: a person they leave no image of is still in scope, so an
     # earlier export's files for them are pruned rather than left for kohya to train on.
     names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
@@ -806,6 +823,8 @@ def cmd_export(args: argparse.Namespace) -> None:
         note += f", skipped {missing} whose source image is missing"
     if outside:
         note += f", skipped {outside} whose path is outside the source root"
+    if unsafe:
+        note += f", skipped {len(unsafe)} whose name or shoot_id is not one path part"
     print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
 
 

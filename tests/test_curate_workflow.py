@@ -541,3 +541,55 @@ def test_an_atomic_write_is_fsynced_before_it_replaces_the_file(tmp_path, monkey
     else:
         curate.write_csv(path, ["a"], [[1]])
     assert events == ["fsync", "replace"] and path.read_text()
+
+
+@pytest.mark.parametrize("name", ["ABSOLUTE", "../outside", "..", "alice/../../outside", ""])
+def test_export_never_writes_or_prunes_outside_the_destination(tmp_path, name: str, capsys) -> None:
+    """A row whose name is not one folder name (absolute, with a separator, or ``..``) is skipped: nothing is
+    written outside dest, and the prune leaves an export-named file out there alone (pack a51900c53e)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bystander = outside / "s0_IMG_0_0123abcd.txt"  # named the way export names its own files
+    bystander.write_text("not this run's")
+    name = str(outside) if name == "ABSOLUTE" else name
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"name": "alice"', f'"name": {json.dumps(name)}'))
+    dest = tmp_path / "data" / "set"
+    dest.mkdir(parents=True)
+    before = sorted(p for p in tmp_path.rglob("*") if dest not in p.parents)
+
+    curate.main(["export", str(run), str(dest)])
+
+    assert bystander.read_text() == "not this run's"
+    assert sorted(p for p in tmp_path.rglob("*") if dest not in p.parents) == before
+    assert not list(dest.iterdir())
+    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+
+
+def test_export_skips_a_shoot_id_that_is_a_path(tmp_path, capsys) -> None:
+    """A shoot_id with a separator would nest the file under a folder that does not exist: the row is skipped
+    instead of crashing the export (pack a51900c53e)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"shoot_id": "s1"', '"shoot_id": "../s1"'))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in tmp_path.rglob("*.txt")]
+    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["ABSOLUTE", "../outside", ".."])
+def test_export_refuses_a_name_argument_that_is_a_path(tmp_path, name: str) -> None:
+    """``--name`` picks the folders the prune works in, so a path there is refused before anything is deleted
+    (pack a51900c53e)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bystander = outside / "s0_IMG_0_0123abcd.txt"
+    bystander.write_text("not this run's")
+    dest = tmp_path / "data" / "set"
+    dest.mkdir(parents=True)
+    with pytest.raises(SystemExit, match="not a folder name"):
+        curate.main(["export", str(run), str(dest), "--name", str(outside) if name == "ABSOLUTE" else name])
+    assert bystander.read_text() == "not this run's"
