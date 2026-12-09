@@ -52,10 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
   If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls
   lens, set `LENS_BIND_ADDRESS` to the host's LAN address, or `0.0.0.0`.
-- **Create the GPU lock directory for the argus group, not `1777`**: `sudo install -d -m 2770 -o root -g argus
-  /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`). In a world-writable directory any local account could plant the
-  lock file or hold it and stall every argus GPU job. An existing directory can be fixed in place with
-  `sudo chown root:argus /tmp/argus-gpu && sudo chmod 2770 /tmp/argus-gpu`; argus-curator must mount the same one.
+- **The GPU lock directory is `/run/argus-gpu`, `root:argus` mode `2770`, not `/tmp/argus-gpu` `1777`**
+  (argus-cortex [#294](https://github.com/smk762/argus-cortex/issues/294),
+  [#316](https://github.com/smk762/argus-cortex/pull/316), ADR-0014). The compose default and `.env.example` for
+  `ARGUS_GPU_LOCK_DIR` change to `/run/argus-gpu`. In a world-writable directory any local account could plant the
+  lock file or hold it and stall every argus GPU job; cortex still accepts one, with a warning. Create it with the
+  tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in `/etc/tmpfiles.d/argus-gpu.conf`, then
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`. If `.env` sets
+  `ARGUS_GPU_LOCK_DIR=/tmp/argus-gpu`, change it to `/run/argus-gpu`. Every GPU service on the host (curator, lens,
+  forge, retina) must switch together, or they lock different files and stop excluding each other.
 - **A `WD14_MODEL_REPO` that isn't one of the five pinned SmilingWolf v3 repos is refused** unless
   `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
   then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
@@ -147,7 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
   must be writable by uid 1000. (Superseded: this note used to say `sudo install -d -m 1777 /tmp/argus-gpu`, which
   leaves the lock open to every local account. Create it for the argus group instead, as the Unreleased "Upgrading"
-  note says: `sudo install -d -m 2770 -o root -g argus /tmp/argus-gpu`, or your `ARGUS_GPU_LOCK_DIR`.)
+  note says: `/run/argus-gpu`, `root:argus` `2770`, made by the tmpfiles.d line `d /run/argus-gpu 2770 root argus -`.)
   For another uid, set compose's `user:` and make those paths writable by it. The suite settings file
   `/etc/argus/suite.env` stays owned by root, group `argus` (gid 8120), mode 640: the container joins group 8120
   (`group_add`), which is how uid 1000 reads it. The 0.16.0 note that it must be root-owned because the image ran

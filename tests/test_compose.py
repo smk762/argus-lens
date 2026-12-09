@@ -126,7 +126,14 @@ def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
 
 @pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example", "docs/gpu-sharing.md"])
 def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> None:
-    """The setup steps create the lock directory for the argus group (2770), never 1777."""
+    """The setup steps create /run/argus-gpu for the argus group (2770) by tmpfiles.d, never 1777 (cortex ADR-0014)."""
     text = (ROOT / name).read_text()
     assert not re.search(r"install\s+-d\s+-m\s+1777", text), f"{name} still says to create it 1777"
-    assert "install -d -m 2770 -o root -g argus" in text
+    assert "d /run/argus-gpu 2770 root argus -" in text
+
+
+def test_the_gpu_lock_directory_defaults_to_run() -> None:
+    """Compose and .env.example name /run/argus-gpu, the directory argus-cortex keeps the lock in (ADR-0014)."""
+    volumes = _service("docker-compose.yaml")["volumes"]
+    assert "${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu" in volumes
+    assert re.search(r"^ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)
