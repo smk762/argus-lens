@@ -36,3 +36,9 @@ def _gpu_broker_unset(monkeypatch):
     """A developer's ARGUS_GPU_BROKER_URL alone selects the broker (cortex 0.15): keep tests off a live iris."""
     for name in ("ARGUS_GPU_COORDINATOR", "ARGUS_GPU_BROKER_URL", "ARGUS_GPU_TENANT_MANIFEST", "ARGUS_GPU_TENANT"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _api_token_unset(monkeypatch):
+    """A developer's LENS_API_TOKEN must not close the caption endpoints of a test's app."""
+    monkeypatch.delenv("LENS_API_TOKEN", raising=False)

@@ -53,7 +53,13 @@ def _png_bytes(size=(8, 8), color=(120, 120, 120)) -> bytes:
 
 def _client(source_root: Path | None = None) -> TestClient:
     """FastAPI test client wired to the stub caption backend."""
-    return TestClient(create_app(default_backend=_StubBackend(), source_root=str(source_root) if source_root else None))
+    return TestClient(
+        create_app(
+            open_without_token=True,
+            default_backend=_StubBackend(),
+            source_root=str(source_root) if source_root else None,
+        )
+    )
 
 
 def _events(resp) -> list[dict]:
@@ -241,7 +247,9 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
     monkeypatch.setattr(Path, "exists", _exists)
     monkeypatch.setattr(server._SharedClients, "run", _run)
     monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
-    with TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path))) as client:
+    with TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path))
+    ) as client:
         with contextlib.suppress(OSError):
             client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
         deadline = time.monotonic() + 0.5  # give an orphaned download time to run on the still-open loop
@@ -302,7 +310,8 @@ def test_immich_pull_closes_the_client_when_the_folder_cannot_be_made(
 
     monkeypatch.setattr(Path, "mkdir", _denied)
     client = TestClient(
-        create_app(default_backend=_StubBackend(), source_root=str(tmp_path)), raise_server_exceptions=False
+        create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)),
+        raise_server_exceptions=False,
     )
     resp = client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "new"})
     assert resp.status_code == 500
@@ -501,7 +510,9 @@ def test_immich_caption_stream_closes_the_clients_when_listing_fails_unexpectedl
         raise TypeError("string indices must be integers")
 
     monkeypatch.setattr(ImmichSource, "list_album_assets", _malformed)
-    client = TestClient(create_app(default_backend=_StubBackend()), raise_server_exceptions=False)
+    client = TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend()), raise_server_exceptions=False
+    )
     resp = client.post("/immich/caption/stream", json={"album_id": "al1", "write_back": True})
     assert resp.status_code == 500
     assert closed == ["source", "sink"]
@@ -563,7 +574,7 @@ def test_immich_caption_stream_replays_by_original_bytes_sha256(immich_env, albu
 
     recorded = CaptionResult(final_caption="a recorded caption", backend_name="hybrid")
     backend = _RecordingReplayBackend({sha: recorded})
-    resp = TestClient(create_app(default_backend=backend)).post(
+    resp = TestClient(create_app(open_without_token=True, default_backend=backend)).post(
         "/immich/caption/stream", json={"album_id": "al1", "asset_ids": ["a1"]}
     )
 

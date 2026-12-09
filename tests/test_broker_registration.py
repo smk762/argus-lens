@@ -55,7 +55,7 @@ def test_startup_registers_and_shutdown_signs_off(broker, monkeypatch) -> None:
     monkeypatch.setenv("ARGUS_GPU_BROKER_URL", "http://broker.invalid:8120")
     monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "caller-secret")
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "admin-secret")
-    with TestClient(create_app(default_backend=_StubBackend())):
+    with TestClient(create_app(open_without_token=True, default_backend=_StubBackend())):
         _wait_for(broker, 1)
         assert broker, "no registration at startup"
         post = broker[0]
@@ -72,7 +72,7 @@ def test_startup_registers_and_shutdown_signs_off(broker, monkeypatch) -> None:
 
 def test_no_broker_url_registers_nothing(broker) -> None:
     """Without ARGUS_GPU_BROKER_URL the coordinator is local and startup talks to no broker."""
-    app = create_app(default_backend=_StubBackend())
+    app = create_app(open_without_token=True, default_backend=_StubBackend())
     with TestClient(app) as client:
         assert client.get("/health").json()["gpu"]["coordinator"] == "none"
         time.sleep(0.05)

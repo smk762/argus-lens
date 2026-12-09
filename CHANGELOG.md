@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking: every `POST` endpoint needs `LENS_API_TOKEN` on a server that isn't bound to loopback** (#238,
+  ADR 0020). The caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints take
+  `Authorization: Bearer <token>`; a missing or wrong token is a `401`, and with the variable unset they answer
+  `503`. The Docker images bind `0.0.0.0`, so every Docker deployment must set it. A `serve` bound to loopback with
+  no token set stays open. `GET` endpoints and `/admin/unload` (its own `ARGUS_ADMIN_TOKEN`) are unchanged, and
+  `/health` gains `api_token_required`. Callers must send the token: argus-curator, argus-lightbox, the studios and
+  Frigate (`api_key` in its `genai` block).
+- `create_app` gains `open_without_token` (default `False`): an embedder that serves the app itself is closed
+  without the token unless it passes `True`.
+
 ### Fixed
 
 - **Refine: a monochrome rewrite that copies a run of colours from its inputs is no longer rejected.** A tag or

@@ -44,7 +44,7 @@ class _StubBackend(CaptionBackend):
 def test_health_reports_service_version_and_source_root(tmp_path: Path, monkeypatch) -> None:
     """GET /health mirrors argus-curator's shape, including the resolved source root."""
     monkeypatch.delenv("ARGUS_GPU_COORDINATOR", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     body = client.get("/health").json()
     assert body["status"] == "ok"
     assert body["service"] == "argus-lens"
@@ -59,7 +59,7 @@ def test_health_reports_service_version_and_source_root(tmp_path: Path, monkeypa
 def test_health_source_root_is_null_when_unset(monkeypatch) -> None:
     """GET /health reports source_root as null when no root is configured."""
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     body = client.get("/health").json()
     assert body["status"] == "ok"
     assert body["source_root"] is None
@@ -71,7 +71,9 @@ def test_admin_unload_frees_the_model(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
-    client = TestClient(create_app(default_backend=_StubBackend()), headers={"Authorization": "Bearer secret"})
+    client = TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend()), headers={"Authorization": "Bearer secret"}
+    )
 
     # Caption once to load the model, then confirm it's resident.
     buf = io.BytesIO()
@@ -95,7 +97,7 @@ def test_health_and_unload_follow_the_resident_contract(monkeypatch) -> None:
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
     monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cuda")  # device "auto" on a CUDA host
-    app = create_app(default_backend=_StubBackend())
+    app = create_app(open_without_token=True, default_backend=_StubBackend())
     client = TestClient(app, headers={"Authorization": "Bearer secret"})
 
     cold = ResidentHealth.model_validate(client.get("/health").json())
@@ -122,7 +124,7 @@ def test_model_state_is_cpu_when_auto_resolves_to_cpu(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cpu")
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
     buf.seek(0)
@@ -142,7 +144,7 @@ def test_health_answers_200_when_torch_cannot_import(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.setattr("argus_lens.retry.resolve_device", broken)
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
     buf.seek(0)
@@ -170,7 +172,9 @@ def test_unload_while_captioning_is_refused_busy(monkeypatch) -> None:
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
     monkeypatch.setattr("argus_lens.retry.resolve_device", lambda: "cuda")  # device "auto" on a CUDA host
-    client = TestClient(create_app(default_backend=_Slow()), headers={"Authorization": "Bearer secret"})
+    client = TestClient(
+        create_app(open_without_token=True, default_backend=_Slow()), headers={"Authorization": "Bearer secret"}
+    )
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, format="PNG")
     buf.seek(0)
@@ -201,7 +205,7 @@ def test_admin_unload_is_closed_without_a_token_from_any_caller(monkeypatch, cal
     pack 342b09dbd4)."""
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend()), client=caller)
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()), client=caller)
     refused = client.post("/admin/unload", headers=headers)
     assert refused.status_code == 503
     assert "ARGUS_ADMIN_TOKEN" in refused.json()["detail"]
@@ -210,7 +214,7 @@ def test_admin_unload_is_closed_without_a_token_from_any_caller(monkeypatch, cal
 def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
     """With ARGUS_ADMIN_TOKEN set, /admin/unload rejects unauthenticated calls (#42)."""
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     missing = client.post("/admin/unload")
     assert missing.status_code == 401
     assert missing.headers["www-authenticate"] == "Bearer"
@@ -222,7 +226,7 @@ def test_admin_unload_requires_token_when_configured(monkeypatch) -> None:
 
 def test_profiles_exposes_taxonomy_from_sources_of_truth() -> None:
     """GET /profiles derives its lists from the registry/types, not literals."""
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     body = client.get("/profiles").json()
     assert body["assembly_profiles"] == list(available_profiles())
     # non-vacuous: the trunk pipeline is registered, so the list is never empty
@@ -251,7 +255,7 @@ def test_server_env_enables_refiner_and_idle_unload(monkeypatch) -> None:
         return real(backend=kwargs["backend"], refiner=kwargs["refiner"])
 
     monkeypatch.setattr(server_mod, "ArgusLens", _spy)
-    create_app(default_backend=_StubBackend())
+    create_app(open_without_token=True, default_backend=_StubBackend())
     assert captured["refiner"].rewriter.model_id == "qwen3:8b"
     assert captured["idle_unload_s"] == 120.0
 
@@ -283,7 +287,9 @@ def test_health_is_service_health_and_keeps_every_earlier_field(tmp_path: Path, 
 
     monkeypatch.delenv("IMMICH_URL", raising=False)
     monkeypatch.delenv("IMMICH_API_KEY", raising=False)
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path), read_only=True))
+    client = TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path), read_only=True)
+    )
     response = client.get("/health")
     assert response.status_code == 200
     body = response.json()
@@ -303,7 +309,7 @@ def test_health_is_service_health_and_keeps_every_earlier_field(tmp_path: Path, 
 def test_health_answers_200_whatever_the_model_state() -> None:
     """argus-iris raises on a non-200 from a resident's /health, so an unloaded model is still a 200 (no readiness
     gate), with or without ``?checks=0``; the route is left out of the OpenAPI document."""
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     for path in ("/health", "/health?checks=0"):
         response = client.get(path)
         assert response.status_code == 200
@@ -316,8 +322,12 @@ def test_health_capabilities_follow_immich_and_read_only(monkeypatch) -> None:
     """The capability map says the same as the top-level ``immich`` / ``immich_write_back`` booleans."""
     monkeypatch.setenv("IMMICH_URL", "http://immich.invalid:2283")
     monkeypatch.setenv("IMMICH_API_KEY", "made-up")
-    body = TestClient(create_app(default_backend=_StubBackend())).get("/health").json()
+    body = TestClient(create_app(open_without_token=True, default_backend=_StubBackend())).get("/health").json()
     assert body["capabilities"] == {"caption": True, "immich": True, "immich_write_back": True}
     assert (body["immich"], body["immich_write_back"]) == (True, True)
-    body = TestClient(create_app(default_backend=_StubBackend(), read_only=True)).get("/health").json()
+    body = (
+        TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), read_only=True))
+        .get("/health")
+        .json()
+    )
     assert body["capabilities"] == {"caption": True, "immich": True, "immich_write_back": False}

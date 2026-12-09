@@ -164,7 +164,7 @@ def test_serve_runs_the_check_at_startup(monkeypatch) -> None:
     monkeypatch.setattr(remote_gpu, "check_remote_models", _check)
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     default = _StubBackend()
-    with TestClient(create_app(default_backend=default)):
+    with TestClient(create_app(open_without_token=True, default_backend=default)):
         assert ran.wait(5)
     assert len(checked) == 1 and checked[0].backend is default  # the default engine, once
 

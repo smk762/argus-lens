@@ -43,7 +43,10 @@ def _clean_env(monkeypatch) -> None:
 
 def _client(**kwargs) -> TestClient:
     # /admin/unload is the sample write route: every request carries the admin token, so only the Origin guard decides.
-    return TestClient(create_app(default_backend=_StubBackend(), **kwargs), headers={"Authorization": "Bearer secret"})
+    return TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), **kwargs),
+        headers={"Authorization": "Bearer secret"},
+    )
 
 
 def _post(client: TestClient, origin: str | None = None) -> int:

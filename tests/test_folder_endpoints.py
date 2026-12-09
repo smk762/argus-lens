@@ -55,7 +55,7 @@ def test_caption_folder_non_recursive_writes_sidecars(tmp_path: Path) -> None:
     _png(tmp_path / "02.png")
     _png(tmp_path / "sub" / "03.jpg")  # ignored when non-recursive
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path)})
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -69,7 +69,7 @@ def test_caption_folder_non_recursive_writes_sidecars(tmp_path: Path) -> None:
 def test_caption_folder_sidecar_holds_the_requested_composite_variant(tmp_path: Path, variant: str) -> None:
     """``target_category`` selects a composite variant for the ``.txt`` sidecar, not always identity (#136)."""
     _png(tmp_path / "01.jpg")
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post(
         "/caption/folder", json={"folder": str(tmp_path), "trigger_word": "sks", "target_category": variant}
     )
@@ -98,7 +98,7 @@ def test_caption_folder_recursive(tmp_path: Path) -> None:
     _png(tmp_path / "01.jpg")
     _png(tmp_path / "sub" / "03.jpg")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post(
         "/caption/folder",
         json={"folder": str(tmp_path), "recursive": True, "write_sidecar": False},
@@ -114,7 +114,7 @@ def test_caption_folder_recursive(tmp_path: Path) -> None:
 def test_caption_folder_accepts_relative_path(tmp_path: Path) -> None:
     """A folder relative to the source root resolves inside it."""
     _png(tmp_path / "sub" / "01.jpg")
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": "sub"})
     assert resp.status_code == 200
     assert resp.json()["captioned"] == 1
@@ -122,7 +122,7 @@ def test_caption_folder_accepts_relative_path(tmp_path: Path) -> None:
 
 def test_caption_folder_rejects_missing_dir(tmp_path: Path) -> None:
     """POST /caption/folder returns 400 for a nonexistent folder under the root."""
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path / "nope")})
     assert resp.status_code == 400
     assert "not a directory" in resp.json()["detail"]
@@ -131,7 +131,7 @@ def test_caption_folder_rejects_missing_dir(tmp_path: Path) -> None:
 def test_caption_folder_requires_source_root(tmp_path: Path) -> None:
     """POST /caption/folder returns 400 when no source root is configured."""
     _png(tmp_path / "01.jpg")
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path)})
     assert resp.status_code == 400
     assert "source root" in resp.json()["detail"]
@@ -144,7 +144,7 @@ def test_caption_folder_rejects_path_outside_root(tmp_path: Path) -> None:
     _png(root / "01.jpg")
     _png(outside / "02.jpg")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
     assert client.post("/caption/folder", json={"folder": str(outside)}).status_code == 400
     assert client.post("/caption/folder", json={"folder": "../outside"}).status_code == 400
     assert not (outside / "02.txt").exists()
@@ -158,7 +158,7 @@ def test_caption_folder_skips_an_image_symlinked_out_of_the_root(tmp_path: Path)
     (root / "leak.jpg").symlink_to(outside / "secret.jpg")
     (root / "alias.jpg").symlink_to(root / "01.jpg")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
     resp = client.post("/caption/folder", json={"folder": "."})
     assert resp.status_code == 200, resp.text
     assert {r["rel_path"] for r in resp.json()["results"]} == {"01.jpg", "alias.jpg"}
@@ -170,7 +170,7 @@ def test_caption_folder_reports_sidecar_stem_collision(tmp_path: Path) -> None:
     _png(tmp_path / "cat.jpg")
     _png(tmp_path / "cat.png")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path)})
     assert resp.status_code == 200
     body = resp.json()
@@ -186,7 +186,7 @@ def test_caption_folder_write_xmp_writes_xmp_sidecars(tmp_path: Path) -> None:
     _png(tmp_path / "01.jpg")
     _png(tmp_path / "02.png")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post(
         "/caption/folder",
         json={"folder": str(tmp_path), "write_sidecar": False, "write_xmp": True},
@@ -208,7 +208,7 @@ def test_caption_folder_write_xmp_writes_xmp_sidecars(tmp_path: Path) -> None:
 def test_caption_folder_write_xmp_off_by_default(tmp_path: Path) -> None:
     """Without write_xmp, only the .txt sidecar is written and xmp_written is 0."""
     _png(tmp_path / "01.jpg")
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path)})
     assert resp.status_code == 200
     body = resp.json()
@@ -224,7 +224,7 @@ def test_caption_folder_write_xmp_merges_existing_sidecar(tmp_path: Path) -> Non
     existing = tmp_path / "01.jpg.xmp"
     existing.write_text(_LR_SIDECAR, encoding="utf-8")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path), "write_sidecar": False, "write_xmp": True})
     assert resp.status_code == 200
     body = resp.json()
@@ -244,7 +244,7 @@ def test_caption_folder_xmp_overwrite_replaces_existing_sidecar(tmp_path: Path) 
     stale_txt = tmp_path / "01.txt"
     stale_txt.write_text("stale caption", encoding="utf-8")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post("/caption/folder", json={"folder": str(tmp_path), "write_xmp": True, "xmp_overwrite": True})
     assert resp.status_code == 200
     body = resp.json()
@@ -263,7 +263,7 @@ def test_caption_folder_unreadable_xmp_is_an_error_not_clobbered(tmp_path: Path)
     existing = tmp_path / "01.jpg.xmp"
     existing.write_text("<precious digikam metadata", encoding="utf-8")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.post(
         "/caption/folder",
         json={"folder": str(tmp_path), "write_sidecar": False, "write_xmp": True},
@@ -283,7 +283,7 @@ def test_folders_browse(tmp_path: Path) -> None:
     _png(tmp_path / "personA" / "02.jpg")
     _png(tmp_path / "personB" / "01.jpg")
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     root = client.get("/folders").json()
     assert root["parent"] is None
     assert {f["name"] for f in root["folders"]} == {"personA", "personB"}
@@ -299,7 +299,7 @@ def test_folders_browse(tmp_path: Path) -> None:
 def test_folders_browse_discloses_no_absolute_server_path(tmp_path: Path) -> None:
     """GET /folders answers with root-relative paths only: neither the root nor any folder's absolute path."""
     _png(tmp_path / "personA" / "sub" / "01.jpg")
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     for params in ({}, {"path": "personA"}):
         resp = client.get("/folders", params=params)
         assert resp.status_code == 200
@@ -318,7 +318,7 @@ def test_folders_browse_hides_a_symlink_out_of_the_root(tmp_path: Path) -> None:
     (root / "escape").symlink_to(outside, target_is_directory=True)
     (root / "alias").symlink_to(root / "inside", target_is_directory=True)
 
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
     body = client.get("/folders").json()
     assert {f["name"] for f in body["folders"]} == {"alias", "inside"}  # an in-root link is still listed
     assert str(outside) not in json.dumps(body)
@@ -326,7 +326,7 @@ def test_folders_browse_hides_a_symlink_out_of_the_root(tmp_path: Path) -> None:
 
 def test_folders_requires_source_root() -> None:
     """GET /folders returns 400 when the app was created without a source root."""
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     assert client.get("/folders").status_code == 400
 
 
@@ -343,7 +343,7 @@ def test_folders_browse_skips_unreadable_subfolder(tmp_path: Path, monkeypatch: 
         return real_iterdir(self)
 
     monkeypatch.setattr(Path, "iterdir", _iterdir)
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     resp = client.get("/folders")
     assert resp.status_code == 200, resp.text
     assert [f["name"] for f in resp.json()["folders"]] == ["ok"]
