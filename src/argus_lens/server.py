@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import json
 import math
 import os
@@ -17,15 +16,15 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from argus_cortex import settings
     from argus_cortex.auth import bearer
     from argus_cortex.limits import BadInput, TooLarge, read_upload
-    from argus_cortex.server import WriteGuard, cross_site_refuse, env_flag
+    from argus_cortex.peers import peer_token_env
+    from argus_cortex.server import WriteGuard, api_token, api_token_required, cross_site_refuse, env_flag
     from argus_cortex.service import install_health
+    from argus_cortex.settings import Setting
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel
-    from starlette.requests import HTTPConnection
 except ImportError as exc:
     raise ImportError("Server requires: pip install argus-lens[server]") from exc
 
@@ -68,48 +67,16 @@ DEFAULT_MAX_UPLOAD_MB = 50.0
 # /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503), whatever
 # the bind address: no request tells a caller behind a same-host proxy from a local one (ADR 0019).
 _ADMIN_TOKEN_VAR = "ARGUS_ADMIN_TOKEN"
-# Every other route that isn't a read takes Authorization: Bearer $LENS_API_TOKEN (ADR 0020). With the variable unset
-# those routes are closed (503), unless create_app is told the server listens on loopback only.
-_API_TOKEN_VAR = "LENS_API_TOKEN"
-_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _ADMIN_UNLOAD_PATH = "/admin/unload"
-
-
-def is_loopback_host(host: str) -> bool:
-    """Whether a bind address listens on loopback only (``localhost``, ``127.0.0.0/8``, ``::1``)."""
-    host = host.strip().strip("[]").lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def api_token_required(open_without_token: bool) -> bool:
-    """Whether a write-capable request needs the API token now: one is set, or the server isn't loopback-only."""
-    return bool(settings.get(_API_TOKEN_VAR, "")) or not open_without_token
-
-
-def _require_api_token(open_without_token: bool) -> Callable[[HTTPConnection], Any]:
-    """The app-wide dependency that holds every write-capable route to ``LENS_API_TOKEN`` (ADR 0020).
-
-    It is on the app, not on each route, so a route added later is covered without being named. Reads (GET, HEAD,
-    OPTIONS) pass: ``/health`` must answer argus-iris and a CORS preflight carries no credentials. ``/admin/unload``
-    passes here because it has its own token (``ARGUS_ADMIN_TOKEN``, ADR 0019), which argus-iris holds.
-    """
-    require_token = bearer(_API_TOKEN_VAR)  # closed (503) when the variable is unset
-
-    async def require_api_token(conn: HTTPConnection) -> None:
-        """Refuse a write-capable request that carries no valid token."""
-        if conn.scope.get("method", "GET") in _READ_METHODS:
-            return
-        if getattr(conn.scope.get("route"), "path", None) == _ADMIN_UNLOAD_PATH:
-            return
-        if api_token_required(open_without_token):
-            await require_token(conn)
-
-    return require_api_token
+# Every other route that isn't a read takes Authorization: Bearer $ARGUS_LENS_API_TOKEN, cortex's server.api_token
+# (cortex ADR-0012, lens ADR 0020). With it unset those routes are closed (503), unless create_app is told the server
+# listens on loopback only. LENS_API_TOKEN, the name lens used first, is still read.
+API_TOKEN = Setting(
+    peer_token_env("lens"),  # ARGUS_LENS_API_TOKEN: one suite-file line configures lens and its callers
+    "Bearer token every route that is not a read needs (each POST but /admin/unload).",
+    aliases=("LENS_API_TOKEN",),
+    secret=True,
+)
 
 
 class CaptionURLRequest(BaseModel):
@@ -744,7 +711,8 @@ def create_app(
 
     Every other route that is not a read (each ``POST``: the caption, folder,
     manifest, URL, Immich and ``/v1/chat/completions`` endpoints) requires
-    ``Authorization: Bearer $LENS_API_TOKEN``. With the variable unset those
+    ``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (``LENS_API_TOKEN`` is
+    still read), checked by cortex's ``server.api_token``. With it unset those
     routes answer 503, unless *open_without_token* is set: ``argus-lens serve``
     sets it only when it binds a loopback address, so a server the network can
     reach never captions or writes sidecars for a caller without the token (ADR
@@ -788,7 +756,9 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
         # On every route, present and future: only reads and /admin/unload (its own token) pass without it.
-        dependencies=[Depends(_require_api_token(open_without_token))],
+        dependencies=[
+            Depends(api_token(API_TOKEN, open_without_token=open_without_token, exempt_paths=(_ADMIN_UNLOAD_PATH,)))
+        ],
     )
 
     if cors_origins is None and (env_origins := os.environ.get("LENS_CORS_ORIGINS")):
@@ -976,7 +946,7 @@ def create_app(
         including ones a request switched to (#107).
 
         ``api_token_required`` tells a client whether its POSTs need
-        ``Authorization: Bearer $LENS_API_TOKEN`` (ADR 0020).
+        ``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (ADR 0020).
         """
         immich = _immich_configured()
         gpu = await asyncio.to_thread(engine.vram_status)
@@ -986,7 +956,7 @@ def create_app(
             "backend": default_name,
             "allowed_backends": sorted(allowed) if allowed is not None else None,
             "source_root": str(Path(default_source).resolve()) if default_source else None,
-            "api_token_required": api_token_required(open_without_token),
+            "api_token_required": api_token_required(API_TOKEN, open_without_token),
             "immich": immich,
             "immich_write_back": immich and not read_only,
             "gpu": gpu,
@@ -1014,7 +984,7 @@ def create_app(
     # header, so neither the bind address nor the request can earn an exemption: no token, no unload (ADR 0019).
     require_admin = bearer(_ADMIN_TOKEN_VAR)
 
-    @app.post("/admin/unload", dependencies=[Depends(require_admin)])
+    @app.post(_ADMIN_UNLOAD_PATH, dependencies=[Depends(require_admin)])
     async def admin_unload() -> dict[str, Any]:
         """Unload the model to free VRAM for a co-resident GPU tenant (#37).
 

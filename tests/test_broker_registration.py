@@ -53,6 +53,7 @@ def _wait_for(seen: list, n: int) -> None:
 def test_startup_registers_and_shutdown_signs_off(broker, monkeypatch) -> None:
     """With the URL set, startup posts the manifest with the admin token; shutdown deletes the tenant."""
     monkeypatch.setenv("ARGUS_GPU_BROKER_URL", "http://broker.invalid:8120")
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "broker.invalid:8120")  # cortex 0.20: else no token over http
     monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "caller-secret")
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "admin-secret")
     with TestClient(create_app(open_without_token=True, default_backend=_StubBackend())):

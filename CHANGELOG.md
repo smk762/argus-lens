@@ -9,15 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Breaking: every `POST` endpoint needs `LENS_API_TOKEN` on a server that isn't bound to loopback** (#238,
-  ADR 0020). The caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints take
+- **Breaking: every `POST` endpoint needs `ARGUS_LENS_API_TOKEN` on a server that isn't bound to loopback** (#238,
+  ADR 0020, cortex ADR-0012). The caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints take
   `Authorization: Bearer <token>`; a missing or wrong token is a `401`, and with the variable unset they answer
-  `503`. The Docker images bind `0.0.0.0`, so every Docker deployment must set it. A `serve` bound to loopback with
-  no token set stays open. `GET` endpoints and `/admin/unload` (its own `ARGUS_ADMIN_TOKEN`) are unchanged, and
+  `503`. `ARGUS_LENS_API_TOKEN` is the suite-wide name (`peers.peer_token_env("lens")`), so one line in the suite
+  file reaches lens and every caller that reads it with cortex's `peers.peer_token`; `LENS_API_TOKEN` still works,
+  with a deprecation warning, and the suite-wide name wins when both are set. The check is argus-cortex's
+  `server.api_token` (one app-wide dependency, `/admin/unload` exempt by route template), not a copy in lens. The
+  Docker images bind `0.0.0.0`, so every Docker deployment must set it. A `serve` bound to loopback with no token
+  set stays open. `GET` endpoints and `/admin/unload` (its own `ARGUS_ADMIN_TOKEN`) are unchanged, and
   `/health` gains `api_token_required`. Callers must send the token: argus-curator, argus-lightbox, the studios and
   Frigate (`api_key` in its `genai` block).
 - `create_app` gains `open_without_token` (default `False`): an embedder that serves the app itself is closed
   without the token unless it passes `True`.
+- Requires `argus-cortex>=0.20.0,<0.21` (was `>=0.18.1,<0.19`) for `server.api_token`. Cortex 0.19 and 0.20 change
+  how the suite file is read (quoting; a root-owned file must be `root:argus` mode `640`) and move the GPU lock to
+  `/run/argus-gpu`, which lens's compose already mounts; see argus-cortex's changelog. Cortex 0.20 also stops
+  sending a credential over plain `http://` to a host that is neither loopback nor in `ARGUS_PLAIN_HTTP_KEY_HOSTS`:
+  the broker and admin tokens to an `http://<ip>:8120` iris, and a remote model's API key. List such a host there
+  (the suite file) or use https.
 
 ### Fixed
 

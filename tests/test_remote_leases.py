@@ -253,8 +253,9 @@ def test_a_slow_refresh_does_not_hold_up_callers_with_a_snapshot(monkeypatch) ->
         refresher.join(5)
 
 
-def test_remote_leases_mirror_the_broker_without_its_flock_fallback() -> None:
+def test_remote_leases_mirror_the_broker_without_its_flock_fallback(monkeypatch) -> None:
     """While iris is unreachable a remote call runs unleased: the local flock can't speak for another host's GPU."""
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "iris:8700")  # cortex 0.20: else no admin token over http
     from argus_cortex.gpu import LeaseCoordinator, NullCoordinator
     from argus_cortex.gpu_broker import BrokerCoordinator
 

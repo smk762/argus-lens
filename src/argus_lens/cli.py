@@ -528,7 +528,7 @@ def serve(
     host: str = Option(
         "127.0.0.1",
         "--host",
-        help="Host to bind to. Off loopback (e.g. 0.0.0.0), every POST needs LENS_API_TOKEN as a bearer token",
+        help="Host to bind to. Off loopback (e.g. 0.0.0.0), every POST needs ARGUS_LENS_API_TOKEN as a bearer token",
     ),
     backend: str = Option(
         "hybrid", "--backend", "-b", envvar="ARGUS_BACKEND", help="Default backend for /caption endpoints"
@@ -560,12 +560,13 @@ def serve(
           enabled: true
           provider: openai
           base_url: http://<this-host>:<port>/v1
-          api_key: <LENS_API_TOKEN>
+          api_key: <ARGUS_LENS_API_TOKEN>
           model: argus-hybrid
 
     Bound off loopback (--host 0.0.0.0, as in the Docker images), every POST
-    endpoint needs LENS_API_TOKEN as a bearer token and answers 503 until the
-    variable is set. Frigate sends its api_key that way.
+    endpoint needs ARGUS_LENS_API_TOKEN (or the older LENS_API_TOKEN) as a
+    bearer token and answers 503 until it is set. Frigate sends its api_key
+    that way.
     """
     try:
         import uvicorn
@@ -574,16 +575,17 @@ def serve(
         raise typer.Exit(1) from _exc
 
     from argus_cortex import settings
+    from argus_cortex.server import api_token_required, is_loopback_host
 
-    from argus_lens.server import api_token_required, create_app, is_loopback_host
+    from argus_lens.server import API_TOKEN, create_app
 
     # Shared values kept in the suite file (HF_TOKEN, CORTEX_PG_URL, a cloud key) reach the code that reads
     # os.environ. Only unset variables are filled, so this service's own environment still wins.
     settings.apply()
     loopback = is_loopback_host(host)
-    if not loopback and not api_token_required(open_without_token=True):
+    if not loopback and not api_token_required(API_TOKEN, open_without_token=True):
         typer.echo(
-            f"LENS_API_TOKEN is not set and --host {host} is not loopback: every POST endpoint (caption, folder, "
+            f"{API_TOKEN.name} is not set and --host {host} is not loopback: every POST endpoint (caption, folder, "
             "manifest, URL, Immich, /v1) answers 503 until it is set. Callers send it as Authorization: Bearer.",
             err=True,
         )
@@ -595,7 +597,7 @@ def serve(
         source_root=source_root,
         read_only=read_only or None,
         allowed_backends=allow_backend or None,
-        # Without LENS_API_TOKEN the caption endpoints stay open only on a server nothing off this machine can
+        # Without ARGUS_LENS_API_TOKEN the caption endpoints stay open only on a server nothing off this machine can
         # reach by its bind address (ADR 0020).
         open_without_token=loopback,
     )

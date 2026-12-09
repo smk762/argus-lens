@@ -1,5 +1,6 @@
 """The API token on write-capable endpoints (ADR 0020, #238): every route that is not a read needs
-``Authorization: Bearer $LENS_API_TOKEN`` unless the server is bound to loopback and no token is set."""
+``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (or the older ``LENS_API_TOKEN``) unless the server is bound to
+loopback and no token is set. The check is cortex's ``server.api_token`` (cortex ADR-0012)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from argus_lens.backends.base import CaptionBackend  # noqa: E402
 from argus_lens.server import create_app  # noqa: E402
 
 TOKEN = "s3cret-lens-token"
+TOKEN_VAR = "ARGUS_LENS_API_TOKEN"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 _READS = {"GET", "HEAD", "OPTIONS"}
 
@@ -67,7 +69,7 @@ def _png() -> bytes:
 
 
 def test_every_write_route_is_closed_without_a_token_off_loopback() -> None:
-    """With LENS_API_TOKEN unset, an app not told it is loopback-only answers every write-capable route with a
+    """With ARGUS_LENS_API_TOKEN unset, an app not told it is loopback-only answers every write-capable route with a
     503 that names the variable, before the request body is looked at. The routes are read from the app, so one
     added later is held to this too."""
     app = _app()
@@ -78,14 +80,14 @@ def test_every_write_route_is_closed_without_a_token_off_loopback() -> None:
     for method, path in _write_routes(app):
         refused = client.request(method, path)
         assert refused.status_code == 503, (method, path, refused.text)
-        assert "LENS_API_TOKEN" in refused.json()["detail"]
+        assert TOKEN_VAR in refused.json()["detail"]
 
 
 @pytest.mark.parametrize("open_without_token", [False, True])
 def test_every_write_route_needs_the_token_once_it_is_set(monkeypatch, open_without_token: bool) -> None:
-    """With LENS_API_TOKEN set, a missing or wrong token is a 401 on every write-capable route, on a
+    """With ARGUS_LENS_API_TOKEN set, a missing or wrong token is a 401 on every write-capable route, on a
     loopback-only server too; the admin token is not an API token."""
-    monkeypatch.setenv("LENS_API_TOKEN", TOKEN)
+    monkeypatch.setenv(TOKEN_VAR, TOKEN)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "admin-token")
     app = _app(open_without_token=open_without_token)
     client = TestClient(app, client=("127.0.0.1", 50000))
@@ -100,7 +102,7 @@ def test_every_write_route_needs_the_token_once_it_is_set(monkeypatch, open_with
 
 def test_a_caption_with_the_token_works(monkeypatch) -> None:
     """The right token captions; without it the same request is a 401."""
-    monkeypatch.setenv("LENS_API_TOKEN", TOKEN)
+    monkeypatch.setenv(TOKEN_VAR, TOKEN)
     client = TestClient(_app())
     files = {"file": ("a.png", _png(), "image/png")}
     assert client.post("/caption", files=files).status_code == 401
@@ -120,7 +122,7 @@ def test_reads_need_no_token_and_health_says_whether_writes_do(monkeypatch) -> N
     opened = TestClient(_app(open_without_token=True))
     assert opened.get("/health").json()["api_token_required"] is False
     assert opened.post("/caption", files={"file": ("a.png", _png(), "image/png")}).status_code == 200
-    monkeypatch.setenv("LENS_API_TOKEN", TOKEN)  # read per request: setting it needs no restart
+    monkeypatch.setenv(TOKEN_VAR, TOKEN)  # read per request: setting it needs no restart
     assert opened.get("/health").json()["api_token_required"] is True
     assert opened.post("/caption", files={"file": ("a.png", _png(), "image/png")}).status_code == 401
 
@@ -128,7 +130,7 @@ def test_reads_need_no_token_and_health_says_whether_writes_do(monkeypatch) -> N
 def test_admin_unload_keeps_its_own_token(monkeypatch) -> None:
     """/admin/unload is held to ARGUS_ADMIN_TOKEN alone (ADR 0019): argus-iris evicts with the admin token and
     holds no API token, and the API token does not unload."""
-    monkeypatch.setenv("LENS_API_TOKEN", TOKEN)
+    monkeypatch.setenv(TOKEN_VAR, TOKEN)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "admin-token")
     client = TestClient(_app())
     assert client.post("/admin/unload", headers={"Authorization": "Bearer admin-token"}).status_code == 200
@@ -137,27 +139,20 @@ def test_admin_unload_keeps_its_own_token(monkeypatch) -> None:
     assert client.post("/admin/unload", headers=AUTH).status_code == 503
 
 
-@pytest.mark.parametrize(
-    ("host", "loopback"),
-    [
-        ("127.0.0.1", True),
-        ("127.8.9.1", True),
-        ("::1", True),
-        ("[::1]", True),
-        ("localhost", True),
-        ("LOCALHOST", True),
-        ("0.0.0.0", False),
-        ("::", False),
-        ("192.168.1.5", False),
-        ("lens.example", False),
-        ("", False),
-    ],
-)
-def test_is_loopback_host(host: str, loopback: bool) -> None:
-    """Only ``localhost``, 127.0.0.0/8 and ::1 count as loopback; an unspecified address or a name does not."""
-    from argus_lens.server import is_loopback_host
+def test_the_old_name_lens_api_token_still_works(monkeypatch) -> None:
+    """``LENS_API_TOKEN``, the name lens used before the suite-wide one, is still read: it closes the routes and
+    its value is the token. When both are set the suite-wide name wins."""
+    monkeypatch.setenv("LENS_API_TOKEN", TOKEN)
+    client = TestClient(_app(open_without_token=True))
+    files = {"file": ("a.png", _png(), "image/png")}
+    assert client.get("/health").json()["api_token_required"] is True
+    assert client.post("/caption", files=files).status_code == 401
+    assert client.post("/caption", files=files, headers=AUTH).status_code == 200
 
-    assert is_loopback_host(host) is loopback
+    monkeypatch.setenv(TOKEN_VAR, "the-suite-wide-token")
+    assert client.post("/caption", files=files, headers=AUTH).status_code == 401
+    suite = {"Authorization": "Bearer the-suite-wide-token"}
+    assert client.post("/caption", files=files, headers=suite).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -186,10 +181,10 @@ def test_serve_opens_the_caption_endpoints_without_a_token_only_on_loopback(
     monkeypatch.setenv("ARGUS_BACKEND", "wd14")  # never loaded: the request below is refused or has no image
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     if token:
-        monkeypatch.setenv("LENS_API_TOKEN", token)
+        monkeypatch.setenv(TOKEN_VAR, token)
     res = CliRunner().invoke(cli, ["serve", "--host", host])
     assert res.exit_code == 0, res.output
-    assert ("LENS_API_TOKEN is not set" in res.output) is warns
+    assert (f"{TOKEN_VAR} is not set" in res.output) is warns
     client = TestClient(built["app"], client=("127.0.0.1", 50000))
     assert client.get("/health").status_code == 200
     # No folder is configured, so an open server answers this listing request without touching a model.

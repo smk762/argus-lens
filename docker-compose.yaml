@@ -71,7 +71,9 @@ services:
       - LENS_MAX_UPLOAD_MB=${LENS_MAX_UPLOAD_MB:-}
       # Bearer token for every POST endpoint. The container binds 0.0.0.0, so
       # without it those endpoints answer 503 (ADR 0020). Callers (curator,
-      # studios, Frigate's api_key) send the same value.
+      # studios, Frigate's api_key) send the same value. ARGUS_LENS_API_TOKEN
+      # is the suite-wide name (cortex ADR-0012); LENS_API_TOKEN is still read.
+      - ARGUS_LENS_API_TOKEN=${ARGUS_LENS_API_TOKEN:-}
       - LENS_API_TOKEN=${LENS_API_TOKEN:-}
     volumes:
       # Image library for GET /folders and POST /caption/folder. Read-write:

@@ -43,6 +43,6 @@ The records below were backfilled from `CLAUDE.md` and merged PRs (#194). They w
 | [0017](0017-lease-remote-ollama-models-from-argus-iris.md) | Lease the remote Ollama models lens calls (prose, refine, verify) from argus-iris, never nested in lens's own lease | accepted | 2026-12-05 |
 | [0018](0018-close-admin-unload-to-proxied-requests-without-a-token.md) | Close `/admin/unload` to proxied requests without a token, even on loopback | superseded by 0019 | 2026-12-06 |
 | [0019](0019-always-require-the-admin-token-for-admin-unload.md) | Always require `ARGUS_ADMIN_TOKEN` for `/admin/unload`, on every bind address | accepted | 2026-12-07 |
-| [0020](0020-require-an-api-token-for-write-capable-endpoints-off-loopback.md) | Require `LENS_API_TOKEN` for write-capable endpoints unless the server is bound to loopback | accepted | 2026-12-09 |
+| [0020](0020-require-an-api-token-for-write-capable-endpoints-off-loopback.md) | Require an API token (`ARGUS_LENS_API_TOKEN`) for write-capable endpoints unless the server is bound to loopback | proposed | 2026-12-09 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.

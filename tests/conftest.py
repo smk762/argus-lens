@@ -7,7 +7,7 @@ import pytest
 def _no_suite_file(monkeypatch):
     """A developer's suite file (``~/.config/argus/suite.env``) and suite-wide peer URLs never reach a test."""
     monkeypatch.setenv("ARGUS_ENV_FILE", "off")
-    for name in ("ARGUS_OCR_URL", "ARGUS_PUPPET_URL", "ARGUS_PEER", "ARGUS_BUILD"):
+    for name in ("ARGUS_OCR_URL", "ARGUS_PUPPET_URL", "ARGUS_PEER", "ARGUS_BUILD", "ARGUS_PLAIN_HTTP_KEY_HOSTS"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -40,5 +40,6 @@ def _gpu_broker_unset(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _api_token_unset(monkeypatch):
-    """A developer's LENS_API_TOKEN must not close the caption endpoints of a test's app."""
-    monkeypatch.delenv("LENS_API_TOKEN", raising=False)
+    """A developer's API token (either name) must not close the caption endpoints of a test's app."""
+    for name in ("ARGUS_LENS_API_TOKEN", "LENS_API_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
