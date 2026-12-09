@@ -78,7 +78,9 @@ def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _client(**kwargs) -> TestClient:
     """A test client over a stub-default server with the refiner off."""
-    return TestClient(create_app(default_backend=_StubBackend(), refiner=None, recorder=None, **kwargs))
+    return TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), refiner=None, recorder=None, **kwargs)
+    )
 
 
 def _png() -> io.BytesIO:
@@ -200,7 +202,13 @@ def test_folder_endpoint_honours_backend(tmp_path: Path) -> None:
     """JSON-bodied endpoints take ``backend`` too (here /caption/folder)."""
     Image.new("RGB", (8, 8)).save(tmp_path / "a.png")
     client = TestClient(
-        create_app(default_backend=_StubBackend(), refiner=None, recorder=None, source_root=str(tmp_path))
+        create_app(
+            open_without_token=True,
+            default_backend=_StubBackend(),
+            refiner=None,
+            recorder=None,
+            source_root=str(tmp_path),
+        )
     )
     resp = client.post("/caption/folder", json={"folder": ".", "write_sidecar": True, "backend": "alt"})
     assert resp.status_code == 200, resp.text

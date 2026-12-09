@@ -50,7 +50,7 @@ def client(monkeypatch, tmp_path: Path) -> TestClient:
     """A TestClient with a 64 KB upload cap and a source root (for the manifest routes)."""
     monkeypatch.setenv("LENS_MAX_UPLOAD_MB", _CAP_MB)
     monkeypatch.delenv("LENS_READ_ONLY", raising=False)
-    return TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    return TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
 
 
 def test_cap_defaults_to_50_mb(monkeypatch) -> None:
@@ -67,7 +67,7 @@ def test_bad_cap_fails_at_startup(monkeypatch, value) -> None:
     """A cap that isn't a positive number refuses to start rather than running uncapped."""
     monkeypatch.setenv("LENS_MAX_UPLOAD_MB", value)
     with pytest.raises(ValueError):
-        create_app(default_backend=_StubBackend())
+        create_app(open_without_token=True, default_backend=_StubBackend())
 
 
 def test_caption_under_cap_works(client) -> None:

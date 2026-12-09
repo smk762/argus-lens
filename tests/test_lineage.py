@@ -213,7 +213,9 @@ def test_server_records_captions_but_not_the_v1_router(monkeypatch) -> None:
 
     monkeypatch.setattr("argus_lens.server.create_openai_router", _spy)
     store = _FakeStore()
-    client = TestClient(create_app(default_backend=_StubBackend(), recorder=LineageRecorder(store)))
+    client = TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), recorder=LineageRecorder(store))
+    )
     assert "recorder" not in seen[0]
 
     resp = client.post("/caption", files={"file": ("cat.png", _png(), "image/png")})

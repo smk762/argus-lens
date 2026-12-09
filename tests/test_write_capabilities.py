@@ -54,7 +54,9 @@ def _clean_env(monkeypatch) -> None:
 
 def _app(tmp_path: Path, **kwargs) -> TestClient:
     """A test client over the stub backend, rooted at *tmp_path*."""
-    return TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path), **kwargs))
+    return TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path), **kwargs)
+    )
 
 
 # --- /health capabilities (#78) -------------------------------------------------

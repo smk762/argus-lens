@@ -74,7 +74,7 @@ def test_v1_engines_are_unloaded_reported_and_block_an_unload_while_busy(monkeyp
     v1 = _Counting("v1stub")
     monkeypatch.setattr(compat, "_MODEL_MAP", {"argus-stub": v1})
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
-    app = create_app(default_backend=_Counting("stub"))
+    app = create_app(open_without_token=True, default_backend=_Counting("stub"))
     with TestClient(app, headers={"Authorization": "Bearer secret"}) as client:
         assert client.post("/v1/chat/completions", json=_v1_body()).status_code == 200
         assert "v1:argus-stub" in client.get("/health").json()["gpu"]["resident"]
@@ -103,7 +103,7 @@ def test_shutdown_closes_every_engine_and_the_recorder_once(monkeypatch) -> None
     default, v1 = _Counting("stub"), _Counting("v1stub")
     monkeypatch.setattr(compat, "_MODEL_MAP", {"argus-stub": v1})
     recorder = _Recorder()
-    app = create_app(default_backend=default, recorder=recorder)
+    app = create_app(open_without_token=True, default_backend=default, recorder=recorder)
     with TestClient(app) as client:
         assert client.post("/caption", files={"file": ("a.png", _png(), "image/png")}).status_code == 200
         assert client.post("/v1/chat/completions", json=_v1_body()).status_code == 200

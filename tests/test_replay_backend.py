@@ -381,7 +381,7 @@ def _replay_client(rows: dict[tuple[str, str], tuple]) -> Any:
 
     from argus_lens.server import create_app
 
-    return TestClient(create_app(default_backend=_backend_with(rows)))
+    return TestClient(create_app(open_without_token=True, default_backend=_backend_with(rows)))
 
 
 def test_server_caption_returns_recorded_caption() -> None:
