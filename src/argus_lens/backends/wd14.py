@@ -241,6 +241,16 @@ class WD14Backend(LocalBackend):
             tags_path = model_path.parent / _TAGS_FILENAME
             if tags_path.exists():
                 _check_digest(tags_path, tags_sha256)
+            elif model_path.parent == self._default_cache_dir() or model_path.parent.name == self._repo_dirname():
+                # A download cut short after the model, or a deleted CSV: the dir holds this repo alone (the
+                # default cache, or a per-repo subdir), so fetch the missing CSV there. The model is kept.
+                _download_model(model_path.parent, self._repo)
+            else:
+                # A caller's flat dir is never written to: say what is missing here, not later in the loader.
+                raise RuntimeError(
+                    f"WD14 tags CSV not found at {tags_path}: put the model's {_TAGS_FILENAME} there, "
+                    f"or remove {model_path.name} so that both are downloaded"
+                )
             return model_path
 
         if self._model_dir is not None:
