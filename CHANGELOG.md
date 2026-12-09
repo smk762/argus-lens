@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Refine: a monochrome rewrite that copies a run of colours from its inputs is no longer rejected.** A tag or
+  prose phrase such as "red black beard" or "grey white hair" now grounds each colour with the noun after the run,
+  the way the rewrite is read.
+- **`curate_index.py export` stays inside the destination.** A row whose `name` or `shoot_id` is not a single path
+  part (absolute, with a separator, or `..`) is skipped and counted, and such a `--name` is refused. Before, the
+  export could write captions and links outside the destination, and the prune could delete files there.
+- **WD14: a cached model whose `selected_tags.csv` is missing gets the CSV downloaded**, in the default cache or a
+  per-repo subdir, instead of failing on every load. In a caller's flat model dir, which is never written to, the
+  error now names the missing file when the model is resolved.
+- **Dataset export: `read_results()` reads captions and variants in one `REPEATABLE READ` transaction**, so a
+  concurrent write cannot pair a caption with another revision's variants.
 - **Dataset export: a re-export no longer clears `asset.thumbnail_key`.** A write whose asset row has no
   `thumbnail_key` keeps the stored one, on the plain-Postgres path and in `lens.write_captions`; a new key still
   replaces it.

@@ -274,6 +274,13 @@ _HUE_STOP_WORDS: frozenset[str] = frozenset(
 )
 
 
+def _after_hue_run(words: list[str], start: int) -> list[str]:
+    """*words* from *start*, without the hue words that open it: what a run of hues ending there colours."""
+    while start < len(words) and words[start] in tag_reconcile.HUE_WORDS:
+        start += 1
+    return words[start:]
+
+
 def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     """``"black beard"``-style colour+noun pairs in *text* that the inputs don't state (#83).
 
@@ -295,20 +302,24 @@ def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
         for i, w in enumerate(words):
             if w not in tag_reconcile.HUE_WORDS:
                 continue
-            nxt = next((n for n in words[i + 1 :] if n not in tag_reconcile.HUE_WORDS), "")
+            nxt = next(iter(_after_hue_run(words, i + 1)), "")
             if nxt not in _MEDIUM_WORDS:
                 pairs.append((w, "" if nxt in _HUE_STOP_WORDS else nxt))
 
     def grounded(hue: str, noun: str) -> bool:
         if not noun:  # a bare trailing hue word: any mention of it will do
             return hue in tag_words or any(hue in toks for toks in sentences)
-        if any(f" {hue} {noun} " in f" {t} " for t in tag_pairs):  # whole words: not "bored hair"
-            return True
+        # The inputs are read the way the rewrite was paired: a run of hues colours the word after the run, so the
+        # tag or prose "red black beard" states red beard as well as black beard.
+        for toks in (t.split() for t in tag_pairs):  # whole words: not "bored hair"
+            for i, tok in enumerate(toks):
+                if tok == hue and _after_hue_run(toks, i + 1)[:1] == [noun]:
+                    return True
         for toks in sentences:
             for i, tok in enumerate(toks):
                 if tok != hue:
                     continue
-                for nxt in toks[i + 1 : i + 1 + _HUE_NOUN_WINDOW]:
+                for nxt in _after_hue_run(toks, i + 1)[:_HUE_NOUN_WINDOW]:
                     if nxt == noun:
                         return True
                     if nxt in tag_reconcile.HUE_WORDS:

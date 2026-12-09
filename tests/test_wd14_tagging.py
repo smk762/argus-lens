@@ -358,3 +358,56 @@ def test_a_file_changed_while_it_is_hashed_is_not_cached(tmp_path: Path, monkeyp
     monkeypatch.setattr(wd14_mod.os, "fstat", _moving_fstat)
     wd14_mod._check_digest(model, wd14_mod._PINNED[wd14_mod._HF_REPO][1])
     assert not wd14_mod._VERIFIED
+
+
+@pytest.mark.parametrize("layout", ["default-cache", "repo-subdir"])
+def test_a_cached_model_without_its_tags_csv_gets_the_csv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    """A model whose CSV is missing (a download cut short, a deleted file) is repaired where the dir holds that
+    repo alone: the CSV is fetched and the model is kept, not downloaded again (pack 43f0555e07)."""
+    from argus_lens.backends import _download
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    monkeypatch.delenv("WD14_MODEL_DIR", raising=False)
+    monkeypatch.setattr(wd14_mod, "_DEFAULT_CACHE_DIR", tmp_path / "cache")
+    if layout == "default-cache":
+        backend, model_dir = WD14Backend(), tmp_path / "cache"
+    else:
+        backend, model_dir = WD14Backend(model_dir=tmp_path / "mine"), tmp_path / "mine" / "wd-vit-tagger-v3"
+    model_dir.mkdir(parents=True)
+    (model_dir / wd14_mod._MODEL_FILENAME).write_bytes(b"the-model")
+    fetched: list[str] = []
+
+    def fake_stream_download(url: str, dest: Path, **_: object) -> None:
+        fetched.append(url.rsplit("/", 1)[1])
+        dest.write_bytes(b"the-tags")
+
+    monkeypatch.setattr(_download, "stream_download", fake_stream_download)
+
+    assert backend._ensure_model() == model_dir / wd14_mod._MODEL_FILENAME
+    assert fetched == ["selected_tags.csv"]
+    assert (model_dir / wd14_mod._TAGS_FILENAME).read_bytes() == b"the-tags"
+    assert (model_dir / wd14_mod._MODEL_FILENAME).read_bytes() == b"the-model"
+    assert backend._ensure_model() == model_dir / wd14_mod._MODEL_FILENAME  # complete now: nothing more to fetch
+    assert fetched == ["selected_tags.csv"]
+
+
+def test_a_model_without_its_tags_csv_in_a_callers_flat_dir_is_refused_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller's flat dir is never written to: the missing CSV is named when the model is resolved, and nothing
+    is downloaded (pack 43f0555e07)."""
+    from argus_lens.backends import _download
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    monkeypatch.delenv("WD14_MODEL_DIR", raising=False)
+    monkeypatch.setattr(wd14_mod, "_DEFAULT_CACHE_DIR", tmp_path / "cache")
+    (tmp_path / wd14_mod._MODEL_FILENAME).write_bytes(b"the-model")
+    fetched: list[str] = []
+    monkeypatch.setattr(_download, "stream_download", lambda url, dest, **_: fetched.append(url))
+
+    with pytest.raises(RuntimeError, match="tags CSV not found at .*selected_tags.csv"):
+        WD14Backend(model_dir=tmp_path)._ensure_model()
+    assert fetched == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == [wd14_mod._MODEL_FILENAME]

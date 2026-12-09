@@ -294,6 +294,13 @@ def test_refine_accepts_a_hue_the_prose_states_with_modifiers_between() -> None:
         ("man, red black beard", "man, black beard", "", ["red beard"]),
         ("silver grey hair", "silver hair, grey hair", "", []),  # silver hair and grey hair (pack acdcc0d3b3)
         ("a black and white photo", "man", "", []),  # the medium still names no colour
+        # The inputs are read the same way: a run of hues in a tag or in the prose states each hue with the word
+        # after the run, so a rewrite that copies the run is grounded (pack d2a46c0584).
+        ("man, red black beard", "man, red black beard", "", []),
+        ("man, grey white hair", "man", "a man with grey white hair.", []),
+        ("man, grey hair", "man", "a man with grey, white, curly hair.", []),  # the window starts after the run
+        ("man, red beard", "man, red black", "", ["red beard"]),  # a run with nothing after it states no pair
+        ("man, white hair", "man", "a white shirt and grey black hair.", ["white hair"]),  # a later run still claims
     ],
 )
 def test_ungrounded_hue_pairs(text: str, tags: str, prose: str, ungrounded: list[str]) -> None:

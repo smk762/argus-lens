@@ -289,6 +289,65 @@ def test_a_write_keeps_a_stored_thumbnail_the_row_leaves_null() -> None:
     assert asset_upsert.count("COALESCE") == function.count("COALESCE") == 1
 
 
+class _SnapshotConnection:
+    """Stands in for an idle psycopg connection: records each transaction block and the SQL run inside it."""
+
+    def __init__(self) -> None:
+        from psycopg.pq import TransactionStatus
+
+        self.events: list[str] = []
+        self.info = self
+        self.transaction_status = TransactionStatus.IDLE
+
+    @contextlib.contextmanager
+    def transaction(self):  # noqa: ANN201
+        """A transaction block that records where it begins and commits."""
+        from psycopg.pq import TransactionStatus
+
+        self.events.append("BEGIN")
+        self.transaction_status = TransactionStatus.INTRANS
+        yield
+        self.transaction_status = TransactionStatus.IDLE
+        self.events.append("COMMIT")
+
+    def cursor(self, **_kwargs: object) -> contextlib.AbstractContextManager[_SnapshotConnection]:
+        """This object, as its own cursor."""
+        return contextlib.nullcontext(self)
+
+    def execute(self, query: object, _params: object = None) -> None:
+        """Record *query* as text."""
+        self.events.append(query if isinstance(query, str) else query.as_string(None))  # type: ignore[attr-defined]
+
+    def fetchall(self) -> list[dict]:
+        """No rows."""
+        return []
+
+
+def test_read_results_reads_captions_and_variants_from_one_snapshot() -> None:
+    """Both tables are read in a single REPEATABLE READ transaction, so a write that commits between the two
+    reads can't pair a caption with another revision's variants (pack ecb0e47ff7)."""
+    pytest.importorskip("psycopg")
+    from argus_lens.exporters.postgres import PostgresDatasetExporter
+
+    conn = _SnapshotConnection()
+    assert list(PostgresDatasetExporter(conn).read_results()) == []  # type: ignore[arg-type]
+    assert conn.events == [
+        "BEGIN",
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        'SELECT * FROM "lens"."caption" ORDER BY "asset_sha256", "version"',
+        'SELECT * FROM "lens"."caption_variant" ORDER BY "asset_sha256", "version", "variant"',
+        "COMMIT",
+    ]
+
+    # Inside a caller's open transaction the level can't be set any more: the reads still share that transaction.
+    from psycopg.pq import TransactionStatus
+
+    conn = _SnapshotConnection()
+    conn.transaction_status = TransactionStatus.INTRANS
+    assert list(PostgresDatasetExporter(conn).read_results()) == []  # type: ignore[arg-type]
+    assert [e.split()[0] for e in conn.events] == ["BEGIN", "SELECT", "SELECT", "COMMIT"]
+
+
 def test_the_postgres_upsert_names_only_the_schemas_columns() -> None:
     """The plain-Postgres upsert takes table and column names from the schema constants, not from a row's keys,
     and sends every value as a bound parameter (pack 79064aef32)."""
