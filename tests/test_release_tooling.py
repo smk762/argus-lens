@@ -163,11 +163,17 @@ def test_publish_invocation_marker_ignores_the_target_name_and_catches_docker() 
     assert _publish_invocation("npx -y supabase@3.4.0 start -x imgproxy\n") is not None
 
 
-def _record_if_called(directory: Path, name: str, log: Path) -> None:
-    """An executable named ``name`` that appends that name to ``log`` and exits 0."""
-    script = directory / name
-    script.write_text(f"#!/bin/sh\nprintf '%s\\n' '{name}' >> '{log}'\nexit 0\n")
+def _logging_shell(directory: Path, log: Path) -> Path:
+    """A ``SHELL`` that records the recipe it was given and exits 0, executing nothing.
+
+    Make runs ``$(SHELL) -c <recipe>`` and does not take ``SHELL`` from the environment, so the
+    logger is passed on the command line. A ``PATH`` stub is not enough: the runner's ``npx`` can
+    be resolved first and then try to start the real stack (pack 412f719d50).
+    """
+    script = directory / "sh"
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexit 0\n")
     script.chmod(0o755)
+    return script
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
@@ -176,19 +182,16 @@ def test_supabase_refusal_does_not_invoke_docker(tmp_path: Path, target: str) ->
     """A refused target never executes docker, compose, or the supabase CLI (pack 412f719d50).
 
     ``make -n`` never runs a command, so a dry-run stdout check cannot prove docker was not invoked.
-    Stub those binaries on ``PATH`` and run the target for real: the guard must stop first.
+    Run the target for real with a logging ``SHELL``: the guard must stop before that shell starts.
     """
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
     log = tmp_path / "invoked.log"
-    for name in ("docker", "docker-compose", "podman", "npx", "supabase", "compose"):
-        _record_if_called(bindir, name, log)
-    path = os.pathsep.join([str(bindir), os.environ.get("PATH", "")])
-    allowed = _make(target, "SUPABASE_NETWORK=lens-local", dry_run=False, extra_env={"PATH": path})
+    shell = _logging_shell(tmp_path, log)
+    allowed = _make(target, "SUPABASE_NETWORK=lens-local", f"SHELL={shell}", dry_run=False)
     assert allowed.returncode == 0, allowed.stderr
-    assert log.read_text().splitlines()[0] == "npx"  # same PATH really does reach a publish command
+    recorded = log.read_text()
+    assert "npx" in recorded and "supabase@" in recorded, recorded  # the logger really sees the recipe
     log.unlink()
-    refused = _make(target, dry_run=False, extra_env={"PATH": path})
+    refused = _make(target, f"SHELL={shell}", dry_run=False)
     assert refused.returncode != 0
     assert "SUPABASE_NETWORK is unset" in refused.stderr
     assert not log.exists()
