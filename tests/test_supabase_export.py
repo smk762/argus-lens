@@ -519,32 +519,98 @@ def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
     assert stack.counts()["caption"] == 1
 
 
+def _assert_publishable_roles_cannot_reach_lens(conn: Any) -> None:
+    """anon and authenticated cannot enter lens, read or write a relation, or call a function.
+
+    ``has_table_privilege`` does not see ``GRANT SELECT (col)`` (or INSERT, UPDATE, REFERENCES on a column), so
+    a role that can read or write one column would otherwise pass (pack 1bcb46e0f2).
+    """
+    for role in ("anon", "authenticated"):
+        assert conn.execute("SELECT has_schema_privilege(%s, 'lens', 'USAGE')", (role,)).fetchone() == (False,)
+        tables = conn.execute(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p')"
+            " AND has_table_privilege(%s, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')",
+            (role,),
+        ).fetchall()
+        assert tables == [], (role, tables)
+        # Column grants are not table privileges. False for every lens relation, not merely an empty table grant.
+        columns = conn.execute(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p')"
+            " AND has_any_column_privilege(%s, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')",
+            (role,),
+        ).fetchall()
+        assert columns == [], (role, columns)
+        # A trigger function can't be called directly, whatever its grant, so only callable ones count.
+        functions = conn.execute(
+            "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+            " WHERE n.nspname = 'lens' AND p.prorettype <> 'trigger'::regtype"
+            " AND has_function_privilege(%s, p.oid, 'EXECUTE')",
+            (role,),
+        ).fetchall()
+        assert functions == [], (role, functions)
+
+
+class _ColumnGrantResult:
+    """One scripted probe: no table or function grant; an optional column grant on one role."""
+
+    def __init__(self, sql: str, params: object, column_role: str | None) -> None:
+        self.sql, self.params, self.column_role = sql, params, column_role
+
+    def fetchone(self) -> tuple[bool]:
+        """Schema usage is not granted."""
+        return (False,)
+
+    def fetchall(self) -> list[tuple[str, ...]]:
+        """Return the scripted column grant, which has_table_privilege would not report."""
+        granted = (
+            self.column_role is not None
+            and "has_any_column_privilege" in self.sql
+            and isinstance(self.params, tuple)
+            and self.params[:1] == (self.column_role,)
+        )
+        return [("asset",)] if granted else []
+
+
+class _ColumnGrantConn:
+    """Records privilege probes and answers them without a database."""
+
+    def __init__(self, column_role: str | None = None) -> None:
+        self.column_role = column_role
+        self.queries: list[tuple[str, object]] = []
+
+    def execute(self, sql: str, params: object = None) -> _ColumnGrantResult:
+        """Record one statement."""
+        self.queries.append((sql, params))
+        return _ColumnGrantResult(sql, params, self.column_role)
+
+
+def test_reach_check_rejects_a_column_grant_has_table_privilege_misses() -> None:
+    """GRANT SELECT (col) does not show up in has_table_privilege; the reach check must still fail."""
+    quiet = _ColumnGrantConn()
+    _assert_publishable_roles_cannot_reach_lens(quiet)
+    column_probes = [(sql, params) for sql, params in quiet.queries if "has_any_column_privilege" in sql]
+    assert [params for _, params in column_probes] == [("anon",), ("authenticated",)]
+    assert column_probes and all(
+        "SELECT, INSERT, UPDATE, REFERENCES" in sql and "n.nspname = 'lens'" in sql for sql, _ in column_probes
+    )
+    # The table probe is empty, so only the column probe can fail the check.
+    with pytest.raises(AssertionError, match="anon"):
+        _assert_publishable_roles_cannot_reach_lens(_ColumnGrantConn(column_role="anon"))
+
+
 @needs_pg
 def test_stack_anon_and_authenticated_cannot_reach_the_dataset() -> None:
     """What the database grants, not what the migration text says: anon and authenticated (the publishable key
-    and a signed-in user) can't enter the lens schema, read or write a table, or call a function. Revoking from
-    PUBLIC is only enough if no role was granted EXECUTE some other way, so this checks each role
-    (packs 8cddfa47f6, ad710dce93)."""
+    and a signed-in user) can't enter the lens schema, read or write a table (including one column of it), or
+    call a function. has_table_privilege does not see a column grant, so that is checked separately. Revoking
+    from PUBLIC is only enough if no role was granted EXECUTE some other way, so this checks each role
+    (packs 8cddfa47f6, ad710dce93, 1bcb46e0f2)."""
     import psycopg
 
     with psycopg.connect(PG_URL) as conn:
-        for role in ("anon", "authenticated"):
-            assert conn.execute("SELECT has_schema_privilege(%s, 'lens', 'USAGE')", (role,)).fetchone() == (False,)
-            tables = conn.execute(
-                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-                " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p')"
-                " AND has_table_privilege(%s, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')",
-                (role,),
-            ).fetchall()
-            assert tables == [], (role, tables)
-            # A trigger function can't be called directly, whatever its grant, so only callable ones count.
-            functions = conn.execute(
-                "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
-                " WHERE n.nspname = 'lens' AND p.prorettype <> 'trigger'::regtype"
-                " AND has_function_privilege(%s, p.oid, 'EXECUTE')",
-                (role,),
-            ).fetchall()
-            assert functions == [], (role, functions)
+        _assert_publishable_roles_cannot_reach_lens(conn)
 
 
 @needs_pg
