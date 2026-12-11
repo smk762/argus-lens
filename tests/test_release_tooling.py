@@ -72,11 +72,34 @@ _NETWORK_VARS = {
 }
 
 
-def _make(*args: str, dry_run: bool = True) -> subprocess.CompletedProcess[str]:
-    """``make -n`` (print, run nothing) in the repo, with the network and outer-make variables cleared."""
+def _make(
+    *args: str,
+    dry_run: bool = True,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """``make`` in the repo (``-n`` unless ``dry_run`` is false), network and outer-make variables cleared."""
     env = {k: v for k, v in os.environ.items() if k not in _NETWORK_VARS}
+    if extra_env:
+        env.update(extra_env)
     cmd = ["make", *(["-n"] if dry_run else []), *args]
     return subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+
+
+# A publish command, not the bare word "supabase": the target name contains it, and make echoes recipe
+# lines, so that substring both false-fails on a banner and misses a docker command (pack 412f719d50).
+_PUBLISH_INVOCATION = re.compile(
+    r"(?m)^[ \t]*(?:(?:sudo|command|exec)[ \t]+)*"
+    r"(?:docker-compose|docker|podman-compose|podman|compose)(?:[ \t]|$)"
+    r"|(?:&&|\|\||;|\|)[ \t]*(?:(?:sudo|command|exec)[ \t]+)*"
+    r"(?:docker-compose|docker|podman-compose|podman|compose)\b"
+    r"|npx[ \t]+-y[ \t]+supabase@"
+)
+
+
+def _publish_invocation(stdout: str) -> str | None:
+    """The docker/compose or supabase-CLI invocation echoed in ``stdout``, if any."""
+    found = _PUBLISH_INVOCATION.search(stdout)
+    return found.group(0) if found else None
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
@@ -87,7 +110,7 @@ def test_supabase_targets_refuse_to_publish_on_every_interface_by_default(target
     refused = _make(target)
     assert refused.returncode != 0
     assert "SUPABASE_NETWORK is unset" in refused.stderr
-    assert "supabase" not in refused.stdout  # nothing would have run
+    assert _publish_invocation(refused.stdout) is None, refused.stdout
     pinned = _make(target, "SUPABASE_NETWORK=lens-local")
     assert pinned.returncode == 0, pinned.stderr
     assert "--network-id lens-local" in pinned.stdout
@@ -108,7 +131,7 @@ def test_publish_all_needs_a_named_acknowledgement_and_warns(target: str) -> Non
     bare = _make(target, "SUPABASE_PUBLISH_ALL=1")
     assert bare.returncode != 0
     assert "SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan" in bare.stderr
-    assert "supabase" not in bare.stdout
+    assert _publish_invocation(bare.stdout) is None, bare.stdout
     wrong = _make(target, "SUPABASE_PUBLISH_ALL=1", "SUPABASE_PUBLISH_ALL_ACK=1")
     assert wrong.returncode != 0
     acked = _make(target, "SUPABASE_PUBLISH_ALL=1", "SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan")
@@ -118,6 +141,57 @@ def test_publish_all_needs_a_named_acknowledgement_and_warns(target: str) -> Non
     assert "stock postgres login" in acked.stderr
     pinned = _make(target, "SUPABASE_NETWORK=lens-local")
     assert "WARNING" not in pinned.stderr
+
+
+def test_publish_invocation_marker_ignores_the_target_name_and_catches_docker() -> None:
+    """A refusal signal is a docker/compose or CLI invocation, not the bare substring ``supabase``.
+
+    The target name contains ``supabase``, so an echoed banner fails ``"supabase" not in stdout`` even
+    though nothing ran, and a docker command that never says ``supabase`` would pass that check
+    (pack 412f719d50).
+    """
+    banner = "make: nothing to be done for 'supabase-start'.\n"
+    assert _publish_invocation(banner) is None
+    assert "supabase" in banner  # the old substring check false-fails on the target name
+    assert _publish_invocation("See the comment above supabase-start\n") is None
+    assert _publish_invocation("/home/docker/argus-lens\n") is None
+    docker = "docker compose up -d\n"
+    assert _publish_invocation(docker) is not None
+    assert "supabase" not in docker  # the old substring check false-passes on this command
+    assert _publish_invocation("docker-compose up\n") is not None
+    assert _publish_invocation("cd stack && docker compose up\n") is not None
+    assert _publish_invocation("npx -y supabase@3.4.0 start -x imgproxy\n") is not None
+
+
+def _record_if_called(directory: Path, name: str, log: Path) -> None:
+    """An executable named ``name`` that appends that name to ``log`` and exits 0."""
+    script = directory / name
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' '{name}' >> '{log}'\nexit 0\n")
+    script.chmod(0o755)
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize("target", ["supabase-start", "supabase-start-mcp", "supabase-reset"])
+def test_supabase_refusal_does_not_invoke_docker(tmp_path: Path, target: str) -> None:
+    """A refused target never executes docker, compose, or the supabase CLI (pack 412f719d50).
+
+    ``make -n`` never runs a command, so a dry-run stdout check cannot prove docker was not invoked.
+    Stub those binaries on ``PATH`` and run the target for real: the guard must stop first.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "invoked.log"
+    for name in ("docker", "docker-compose", "podman", "npx", "supabase", "compose"):
+        _record_if_called(bindir, name, log)
+    path = os.pathsep.join([str(bindir), os.environ.get("PATH", "")])
+    allowed = _make(target, "SUPABASE_NETWORK=lens-local", dry_run=False, extra_env={"PATH": path})
+    assert allowed.returncode == 0, allowed.stderr
+    assert log.read_text().splitlines()[0] == "npx"  # same PATH really does reach a publish command
+    log.unlink()
+    refused = _make(target, dry_run=False, extra_env={"PATH": path})
+    assert refused.returncode != 0
+    assert "SUPABASE_NETWORK is unset" in refused.stderr
+    assert not log.exists()
 
 
 def _fake_supabase(tmp_path: Path, *lines: str) -> str:
