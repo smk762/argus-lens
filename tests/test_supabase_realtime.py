@@ -475,10 +475,35 @@ async def test_proxy_cut_drops_a_connection_still_dialing_upstream(monkeypatch) 
             data = b""
         assert data == b"", "the connection was proxied after cut()"
     finally:
+        go.set()
         writer.transport.abort()
         await proxy.close()
         upstream.close()
         await upstream.wait_closed()
+
+
+async def test_proxy_cut_dial_test_releases_gate_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the dial-cut test fails before setting ``go``, teardown still releases the pending dial."""
+    before = asyncio.all_tasks()
+    real_wait_for = asyncio.wait_for
+
+    async def fail_after_dialing(awaitable: Any, timeout: float | None) -> Any:
+        await real_wait_for(awaitable, timeout)
+        raise TimeoutError("simulated failure before go.set()")
+
+    with monkeypatch.context() as inner:
+        inner.setattr(asyncio, "wait_for", fail_after_dialing)
+        with pytest.raises(TimeoutError, match="simulated failure"):
+            await test_proxy_cut_drops_a_connection_still_dialing_upstream(inner)
+
+    leaked = [t for t in asyncio.all_tasks() - before if not t.done()]
+    try:
+        await asyncio.wait_for(asyncio.gather(*leaked), 1)
+    except TimeoutError:
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
+        pytest.fail("pending dial task remained blocked on `go` after teardown")
 
 
 def _dataset_shas() -> list[str]:
