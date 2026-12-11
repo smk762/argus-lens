@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -493,6 +494,60 @@ async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], ver
         await exporter.write(result_to_rows(*dataset[index], version=version))
 
 
+async def _cleanup(*steps: Callable[[], Awaitable[Any]]) -> None:
+    """Run every cleanup step, then re-raise what they raised.
+
+    A failure in ``collector.stop`` or ``realtime.close`` must not skip the asset delete or
+    ``proxy.close()``: those leave the proxy listening and dataset rows in the shared lens schema.
+    """
+    errors: list[BaseException] = []
+    for step in steps:
+        try:
+            await step()
+        except Exception as error:  # noqa: BLE001 - one cleanup failure must not skip the steps after it
+            errors.append(error)
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise ExceptionGroup("cleanup failed", errors)
+
+
+def test_a_failing_cleanup_step_does_not_skip_the_rest() -> None:
+    """Later cleanup steps still run when an earlier one raises, and that error is not swallowed."""
+
+    async def scenario() -> None:
+        ran: list[str] = []
+
+        async def record(name: str, *, fail: bool = False) -> None:
+            """Note that *name* ran, then fail if asked."""
+            ran.append(name)
+            if fail:
+                raise RuntimeError(name)
+
+        with pytest.raises(RuntimeError, match="^stop$"):
+            await _cleanup(
+                lambda: record("stop", fail=True),
+                lambda: record("close"),
+                lambda: record("delete"),
+                lambda: record("proxy"),
+            )
+        assert ran == ["stop", "close", "delete", "proxy"]
+
+        # A later failure must not hide that every step, including the last, still ran.
+        ran.clear()
+        with pytest.raises(ExceptionGroup) as raised:
+            await _cleanup(
+                lambda: record("stop", fail=True),
+                lambda: record("close", fail=True),
+                lambda: record("delete"),
+                lambda: record("proxy", fail=True),
+            )
+        assert ran == ["stop", "close", "delete", "proxy"]
+        assert [error.args[0] for error in raised.value.exceptions] == ["stop", "close", "proxy"]
+
+    asyncio.run(scenario())
+
+
 @needs_stack
 def test_stack_every_change_arrives_once_across_a_dropped_connection() -> None:
     """Connect, lose the socket while captions are written, reconnect: every change once, in order, none missed.
@@ -545,16 +600,18 @@ def test_stack_every_change_arrives_once_across_a_dropped_connection() -> None:
             assert [c.op for c in collector.seen].count("delete") == 1
             assert subscriber.cursor == feed[-1]["seq"]
         finally:
-            await collector.stop()
-            await through.realtime.close()
-            await (
-                direct.schema("lens")
-                .table("asset")
-                .delete(returning="minimal")
-                .in_("sha256", _dataset_shas())
-                .execute()
+            await _cleanup(
+                collector.stop,
+                through.realtime.close,
+                lambda: (
+                    direct.schema("lens")
+                    .table("asset")
+                    .delete(returning="minimal")
+                    .in_("sha256", _dataset_shas())
+                    .execute()
+                ),
+                proxy.close,
             )
-            await proxy.close()
 
     asyncio.run(scenario())
 
