@@ -62,7 +62,18 @@ eval = ["torch>=2.1", "transformers>=4.46"]
 # argus-cortex[server]: the shared cross-site write guard (argus_cortex.server)
 # and the admin bearer check (argus_cortex.auth); uploads are capped with
 # argus_cortex.limits.
-server = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.7", "argus-cortex[server]>=0.20.0,<0.21"]
+#
+# fastapi 0.165.0 and 0.165.1 call opentelemetry._logs.get_logger with three
+# positional arguments. opentelemetry-api 1.46.0 made those keyword-only, so a
+# request raises TypeError in fastapi/telemetry/_asgi.py. 1.45.x and 1.46.1
+# still take the positional form (argus-echo pins 1.45.2). Drop only 1.46.0.
+server = [
+    "fastapi>=0.110",
+    "opentelemetry-api>=1.44.0,!=1.46.0",
+    "uvicorn>=0.27",
+    "python-multipart>=0.0.7",
+    "argus-cortex[server]>=0.20.0,<0.21",
+]
 all = [
     "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21",
     "onnxruntime>=1.16",
@@ -78,6 +89,7 @@ all = [
     "argus-cortex[server]>=0.20.0,<0.21",
     "argus-cortex[postgres,s3]>=0.20.0,<0.21",
     "fastapi>=0.110",
+    "opentelemetry-api>=1.44.0,!=1.46.0",
     "uvicorn>=0.27",
     "python-multipart>=0.0.7",
 ]
