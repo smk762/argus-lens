@@ -44,7 +44,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `OPENAI_API_KEY` / `REPLICATE_API_TOKEN` / `HF_TOKEN` / `NVIDIA_API_KEY` | -- | API key for the matching cloud backend (each backend reads its own variable) |
 | `IMMICH_URL` / `IMMICH_API_KEY` | -- | Immich server URL + API key for the `/immich/*` endpoints (unset: those endpoints return 503) |
 | `ARGUS_PORT` | `8080` | Host port for the server |
-| `LENS_BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on; set the LAN address or `0.0.0.0` for argus-iris, Frigate or another machine to reach lens (the caption endpoints have no auth) |
+| `LENS_BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on; set the LAN address or `0.0.0.0` for argus-iris, Frigate or another machine to reach lens (the caption endpoints are guarded by `ARGUS_LENS_API_TOKEN` alone) |
 | `WD14_MODEL_DIR` | `~/.cache/wd14_tagger/` | WD14 ONNX model directory (auto-downloads on first use) |
 | `WD14_MODEL_SHA256`, `WD14_TAGS_SHA256` | unset | SHA-256 of `model.onnx` and `selected_tags.csv` for a `WD14_MODEL_REPO` that isn't one of the five pinned v3 repos; without both, such a repo is refused |
 | `HF_HOME` | `~/.cache/huggingface` | HuggingFace model cache (auto-downloads on first use) |
@@ -67,7 +67,7 @@ Copy or create a `.env` file for the Docker deployment:
 
 - Proxy on this host: keep the default; the proxy forwards to `127.0.0.1:${ARGUS_PORT}`.
 - Proxy on another host: set `LENS_BIND_ADDRESS` to this host's LAN address, and if you can, firewall the port to the proxy's address (and argus-iris's, which calls `/admin/unload` on it).
-- Either way, set `LENS_TRUSTED_HOSTS` to the proxy's host name, add the browser frontends' origins to `LENS_CORS_ORIGINS`, and set `ARGUS_ADMIN_TOKEN` so iris can evict. The caption endpoints have no auth, so anyone who reaches the port can write sidecars.
+- Either way, set `LENS_TRUSTED_HOSTS` to the proxy's host name, add the browser frontends' origins to `LENS_CORS_ORIGINS`, set `ARGUS_ADMIN_TOKEN` so iris can evict, and set `ARGUS_LENS_API_TOKEN`: without it every `POST` answers `503`, and anyone who reaches the port with it can write sidecars.
 
 `LENS_BIND_ADDRESS=0.0.0.0` publishes on every interface, as before this default changed.
 

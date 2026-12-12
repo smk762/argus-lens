@@ -521,7 +521,7 @@ class ArgusLens:
 
         return {
             "backend": self._backend.name,
-            "loaded": self._loaded,
+            "loaded": self._resident(),  # as model_state has it: not a model the registry has since freed
             "coordinator": getattr(self._coordinator, "name", "none"),
             "free_vram_mb": free_vram_mb(),
             "idle_s": self.idle_s,
@@ -672,12 +672,14 @@ class ArgusLens:
                 raise EngineClosed("this engine is closed; build a new one to caption")
             self._active += 1
             self._last_used = time.monotonic()
-            if self._loaded and getattr(self._backend, "models_evicted", False):
+            resident = self._resident()
+            if self._loaded and not resident:
                 # The registry freed the model while it sat idle: this caption loads it again, so it is a cold
-                # start that needs its footprint free, not a resident model that asks for no room.
+                # start that needs its footprint free, not a resident model that asks for no room. _loaded is
+                # left alone: residency is asked again behind the cold-start lock, and clearing the flag here
+                # would undo the load of a caption already reloading (a hybrid's prose model is still out of
+                # the registry while its tag stage runs), so its follower would lease the footprint again.
                 logger.info("model_evicted_by_registry", backend=self._backend.name)
-                self._loaded = False
-            resident = self._loaded
         try:
             with contextlib.ExitStack() as cold_start:
                 if use_lease and not resident:
@@ -686,7 +688,7 @@ class ArgusLens:
                     # resident and asks for no room. (A failed load leaves it cold, and the next
                     # request in line tries the load itself.)
                     cold_start.enter_context(self._cold_start_lock)
-                    resident = self._loaded
+                    resident = self._resident()
                     if resident:
                         cold_start.close()
                 # The lease waits for min_vram_mb *free*, and a resident model is already

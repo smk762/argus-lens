@@ -4,10 +4,11 @@ services:
     # The argus-iris broker's node agent matches GPU processes to the
     # lens-captioner resident by this name (gpu-tenant.yaml).
     container_name: ${LENS_CONTAINER_NAME:-argus-lens}
-    # Published on the host's loopback only by default: the caption endpoints have no auth and write sidecars
-    # into LENS_SOURCE_PATH, so only this host can reach them. To serve the LAN (argus-iris evicting through
-    # /admin/unload on this port, Frigate calling /v1, a studio on another machine), set LENS_BIND_ADDRESS to the
-    # host's LAN address, or 0.0.0.0 for every interface, behind a firewall you trust.
+    # Published on the host's loopback only by default: the caption endpoints write sidecars into
+    # LENS_SOURCE_PATH, and the bearer token (ARGUS_LENS_API_TOKEN, below) is all that guards them, so only this
+    # host can reach them. To serve the LAN (argus-iris evicting through /admin/unload on this port, Frigate
+    # calling /v1, a studio on another machine), set LENS_BIND_ADDRESS to the host's LAN address, or 0.0.0.0 for
+    # every interface, behind a firewall you trust.
     ports:
       - "${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"
     # How the suite finds this service (argus-cortex#212): argus-iris's node agents read these labels and build
@@ -31,6 +32,9 @@ services:
       - ARGUS_OPENAI_COMPAT_API_KEY=${ARGUS_OPENAI_COMPAT_API_KEY:-}
       - ARGUS_OPENAI_COMPAT_PROMPT=${ARGUS_OPENAI_COMPAT_PROMPT:-}
       - WD14_MODEL_REPO=${WD14_MODEL_REPO:-}
+      # A WD14_MODEL_REPO outside the five pinned v3 repos is refused without both digests.
+      - WD14_MODEL_SHA256=${WD14_MODEL_SHA256:-}
+      - WD14_TAGS_SHA256=${WD14_TAGS_SHA256:-}
       # LLM refinement of assembled captions (unset ARGUS_REFINE_MODEL = off).
       - ARGUS_REFINE_MODEL=${ARGUS_REFINE_MODEL:-}
       - ARGUS_REFINE_BASE_URL=${ARGUS_REFINE_BASE_URL:-}

@@ -232,6 +232,22 @@ def test_tape_claims_drop_only_on_evidence(claim: str, transcript: str, contradi
     assert is_contradicted(claim, transcript) is contradicted
 
 
+@pytest.mark.parametrize(
+    ("claim", "transcript"),
+    [
+        ("Becquerel", "HENRIBECQUEREL"),  # OCR ran the name into the word before it
+        ("Kodak", "KODAKFILM"),
+        ("Professor Becquerel", "PROF.HENRIBECQUEREL"),
+        ("Curie", "EPICURIEAN"),  # or the sign says another word
+    ],
+)
+def test_a_word_inside_a_longer_token_is_no_near_miss(claim: str, transcript: str) -> None:
+    """A word that is_confirmed won't read inside a longer token must not then count as read wrongly: the claim
+    is neither confirmed nor contradicted, so it is kept (0.18 confirmed these; dropping them is a regression)."""
+    assert not is_confirmed(claim, transcript)
+    assert not is_contradicted(claim, transcript)
+
+
 def test_unread_claim_survives_a_partial_transcript() -> None:
     """OCR that read other text but none of the claimed name leaves the sentence in place."""
     prose = 'A cinema facade carries a sign reading "CINE RADIO". Pedestrians cross in front.'

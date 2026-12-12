@@ -328,6 +328,78 @@ def test_a_model_the_registry_evicted_is_cold_again() -> None:
     assert eng.loaded and eng.model_state == "cpu"
 
 
+def test_a_caption_behind_a_reload_after_eviction_asks_for_no_room() -> None:
+    """After the registry's sweep, one caption reloads a hybrid; one that arrives during its tag stage, while the
+    prose model is still out of the registry, waits for it and then leases as resident. Asking for the footprint
+    again would wait on VRAM the engine's own weights now hold."""
+    import threading
+
+    from argus_lens.backends.base import LocalBackend
+    from argus_lens.backends.hybrid import HybridPipeline
+    from argus_lens.registry import ModelRegistry
+
+    registry = ModelRegistry(idle_seconds=-1.0)
+    in_tag_stage, finish_tag_stage = threading.Event(), threading.Event()
+    finish_tag_stage.set()
+
+    class _Tags(LocalBackend):
+        name = "wd14"
+        emits_tags = True
+
+        def __init__(self) -> None:
+            self._registry = registry
+
+        def caption_image(self, image: Image.Image) -> str:  # noqa: D102
+            with self._acquire("wd14:cpu", object):
+                in_tag_stage.set()
+                assert finish_tag_stage.wait(10)
+                return "1girl"
+
+    class _Prose(LocalBackend):
+        name = "florence2"
+
+        def __init__(self) -> None:
+            self._registry = registry
+
+        def caption_image(self, image: Image.Image) -> str:  # noqa: D102
+            with self._acquire("florence2:cpu", object):
+                return "a caption"
+
+    requested: list[int] = []
+
+    class _Recording:
+        name = "rec"
+
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, min_vram_mb: int, **_):
+            requested.append(min_vram_mb)
+            yield
+
+    eng = ArgusLens(backend=HybridPipeline(_Tags(), _Prose()), coordinator=_Recording(), device="cpu", refiner=None)
+    eng.caption(_img())
+    registry._evict_idle()
+    assert not eng.loaded and eng.vram_status()["loaded"] is False  # /health's gpu.loaded agrees with model_state
+    in_tag_stage.clear()
+    finish_tag_stage.clear()
+    reloading = threading.Thread(target=eng.caption, args=(_img(),))
+    reloading.start()
+    assert in_tag_stage.wait(10)
+    follower = threading.Thread(target=eng.caption, args=(_img(),))
+    follower.start()
+    # The follower reads residency (not resident: the prose model is not back yet) and queues behind the reload.
+    for _ in range(200):
+        if eng.active == 2:
+            break
+        threading.Event().wait(0.01)
+    assert eng.active == 2
+    finish_tag_stage.set()
+    reloading.join(10)
+    follower.join(10)
+    footprint = resolve_min_vram_mb("hybrid")
+    assert requested == [footprint, footprint, 0]
+    assert eng.vram_status()["loaded"] is True
+
+
 def test_lease_shares_the_suite_lock(monkeypatch, tmp_path) -> None:
     """Lens builds cortex's lease on cortex's default lock, so it serialises with curator."""
     from argus_cortex.gpu import default_lock_path
