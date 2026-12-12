@@ -4,8 +4,13 @@ services:
     # The argus-iris broker's node agent matches GPU processes to the
     # lens-captioner resident by this name (gpu-tenant.yaml).
     container_name: ${LENS_CONTAINER_NAME:-argus-lens}
+    # Published on the host's loopback only by default: the caption endpoints write sidecars into
+    # LENS_SOURCE_PATH, and the bearer token (ARGUS_LENS_API_TOKEN, below) is all that guards them, so only this
+    # host can reach them. To serve the LAN (argus-iris evicting through /admin/unload on this port, Frigate
+    # calling /v1, a studio on another machine), set LENS_BIND_ADDRESS to the host's LAN address, or 0.0.0.0 for
+    # every interface, behind a firewall you trust.
     ports:
-      - "${ARGUS_PORT:-8080}:8080"
+      - "${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"
     # How the suite finds this service (argus-cortex#212): argus-iris's node agents read these labels and build
     # the service directory from them. `argus.peer` is the name callers ask for.
     labels:
@@ -27,6 +32,9 @@ services:
       - ARGUS_OPENAI_COMPAT_API_KEY=${ARGUS_OPENAI_COMPAT_API_KEY:-}
       - ARGUS_OPENAI_COMPAT_PROMPT=${ARGUS_OPENAI_COMPAT_PROMPT:-}
       - WD14_MODEL_REPO=${WD14_MODEL_REPO:-}
+      # A WD14_MODEL_REPO outside the five pinned v3 repos is refused without both digests.
+      - WD14_MODEL_SHA256=${WD14_MODEL_SHA256:-}
+      - WD14_TAGS_SHA256=${WD14_TAGS_SHA256:-}
       # LLM refinement of assembled captions (unset ARGUS_REFINE_MODEL = off).
       - ARGUS_REFINE_MODEL=${ARGUS_REFINE_MODEL:-}
       - ARGUS_REFINE_BASE_URL=${ARGUS_REFINE_BASE_URL:-}
@@ -65,6 +73,12 @@ services:
       - LENS_CORS_ORIGINS=${LENS_CORS_ORIGINS:-}
       - LENS_TRUSTED_HOSTS=${LENS_TRUSTED_HOSTS:-}
       - LENS_MAX_UPLOAD_MB=${LENS_MAX_UPLOAD_MB:-}
+      # Bearer token for every POST endpoint. Required: without it those
+      # endpoints answer 503 on every bind address (ADR 0020). Callers (curator,
+      # studios, Frigate's api_key) send the same value. ARGUS_LENS_API_TOKEN
+      # is the suite-wide name (cortex ADR-0012); LENS_API_TOKEN is still read.
+      - ARGUS_LENS_API_TOKEN=${ARGUS_LENS_API_TOKEN:-}
+      - LENS_API_TOKEN=${LENS_API_TOKEN:-}
     volumes:
       # Image library for GET /folders and POST /caption/folder. Read-write:
       # .txt (and optional .xmp) sidecars are written next to the images.
@@ -75,11 +89,16 @@ services:
       # RAM++ checkpoint (~3 GB) for ARGUS_BACKEND=ram / hybrid:ram+*; persisted so a
       # fresh container doesn't re-download it.
       - ~/.cache/ram_plus:/home/lens/.cache/ram_plus
-      # The host-wide GPU lease's lock directory, shared by every argus service.
-      # The image runs as uid 1000, so the directory must be writable by it: create
-      # it before the first `up` (`install -d -m 1777 /tmp/argus-gpu`), or Docker
-      # creates it root-owned 755 and the lease can't create its lock file.
-      - ${ARGUS_GPU_LOCK_DIR:-/tmp/argus-gpu}:/run/argus-gpu
+      # The host-wide GPU lease's lock directory, shared by every argus service
+      # (argus-cortex docs/gpu.md, ADR-0014). /run is emptied at boot, so make it
+      # root:argus 2770, writable by the argus group (gid 8120, group_add below)
+      # and no one else, with the tmpfiles.d line
+      #   d /run/argus-gpu 2770 root argus -
+      # in /etc/tmpfiles.d/argus-gpu.conf, then `sudo systemd-tmpfiles --create`.
+      # Not 1777: in a world-writable directory any local account could plant the
+      # lock file, or hold it and stall every argus GPU job (cortex warns). Without
+      # it, Docker creates the directory root-owned 755 and the lease can't lock.
+      - ${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu
       # The suite settings file, /etc/argus/suite.env (root, group argus, mode 640;
       # `python -m argus_cortex.settings --container` prints the host steps). The
       # directory, not the file: an edited or rotated file still reaches the
@@ -88,7 +107,7 @@ services:
       # a blank one (`${NAME:-}`) falls through to it.
       - /etc/argus:/etc/argus:ro
     # The suite file's group (argus, gid 8120), so the unprivileged image user
-    # (uid 1000) can read the 640 file.
+    # (uid 1000) can read the 640 file and write in the 2770 GPU lock directory.
     group_add:
       - "8120"
     deploy:

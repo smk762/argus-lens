@@ -1,5 +1,11 @@
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
 
+# Build base, not a runtime. build-docker.sh tags this `gpu_base`, and Dockerfile starts
+# `FROM gpu_base`, then pip-installs into this root-owned venv (cache at /root/.cache/pip)
+# and runs groupadd/useradd. A USER set here is the user that build starts as, and both
+# steps need root, so this stage stays root. The images that actually run drop privileges:
+# Dockerfile and Dockerfile.standalone both end with `USER lens` (uid 1000).
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1
 

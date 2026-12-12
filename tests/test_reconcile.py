@@ -572,6 +572,8 @@ def test_consistent_or_unclear_side_is_kept(prose: str) -> None:
     [
         ("A Confederate soldier beside men in blue and gray uniforms.", None),  # both colours: ambiguous
         ("A Union soldier in blue/grey jackets.", None),
+        ("A Union soldier in a blue-gray uniform.", None),  # a hyphenated compound names both colours
+        ("A Confederate soldier in blue-grey jackets.", None),
         ("A Union soldier in a blue-trimmed gray jacket.", ("Union", "gray")),  # the jacket is gray, the trim blue
         ("A Confederate soldier wears a blue sash over gray uniform.", None),  # the uniform is gray: consistent
     ],

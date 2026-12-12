@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import io
 import os
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -30,6 +31,17 @@ from argus_lens.exporters.supabase_storage import SupabaseThumbnailStore
 from supabase import create_client
 
 THUMBNAIL_EDGE = 256
+
+# An opener with no file:, ftp: or http: handler, so a redirect cannot switch the download off https.
+_HTTPS_ONLY = urllib.request.OpenerDirector()
+for _handler in (
+    urllib.request.HTTPSHandler(),
+    urllib.request.HTTPRedirectHandler(),
+    urllib.request.HTTPDefaultErrorHandler(),
+    urllib.request.HTTPErrorProcessor(),
+    urllib.request.UnknownHandler(),
+):
+    _HTTPS_ONLY.add_handler(_handler)
 
 
 def _sha256(data: bytes) -> str:
@@ -44,6 +56,14 @@ def local_images(root: Path | None) -> dict[str, Path]:
     return {_sha256(path.read_bytes()): path for path in root.rglob("*") if path.is_file()}
 
 
+def public_url(photo: dict) -> str:
+    """The photo's public original URL, refused unless it is ``https``: urllib also opens ``file:`` and ``ftp:``."""
+    url = str(photo.get("url") or "")
+    if urllib.parse.urlsplit(url).scheme.lower() != "https" or not urllib.parse.urlsplit(url).netloc:
+        raise SystemExit(f"{photo.get('id', photo.get('sha256'))}: the fixture's url {url!r} is not an https URL")
+    return url
+
+
 def original(photo: dict, local: dict[str, Path]) -> bytes:
     """Bytes to make the photo's thumbnail from: the captioned file when it is local, else the public original.
 
@@ -52,7 +72,10 @@ def original(photo: dict, local: dict[str, Path]) -> bytes:
     """
     if photo["sha256"] in local:
         return local[photo["sha256"]].read_bytes()
-    with urllib.request.urlopen(photo["url"], timeout=120) as response:  # noqa: S310 - a fixed public https URL
+    url = public_url(photo)
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise SystemExit(f"{photo.get('id', photo.get('sha256'))}: the fixture's url {url!r} is not an https URL")
+    with _HTTPS_ONLY.open(url, timeout=120) as response:  # noqa: S310 - https only, checked above
         data = response.read()
     if _sha256(data) != photo["source_sha256"]:
         raise SystemExit(f"{photo['url']} no longer matches the fixture's source_sha256")

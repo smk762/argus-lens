@@ -29,9 +29,10 @@ _SIDE_BEFORE_NOUN_RE = re.compile(rf"\b(?:([Aa]n?)\s+)?{_SIDE}{_ARMY}?\s+({_NOUN
 _SIDE_ARMY_RE = re.compile(rf"\b{_SIDE}{_ARMY}\b")
 _COLOR = r"(?:blue|navy|gr[ae]y|butternut)"
 # A uniform's colour: the colour word nearest the garment ("a blue-trimmed gray jacket" is gray), or a coordinated
-# pair ("blue and gray uniforms" names both). Up to two filler words may sit between, but never another colour.
+# pair ("blue and gray uniforms" names both, and so does the compound "blue-gray"). Up to two filler words may sit
+# between, but never another colour.
 _UNIFORM_COLOR_RE = re.compile(
-    rf"\b({_COLOR}(?:\s*[,/&]\s*{_COLOR}|\s+(?:and|or)\s+{_COLOR})*)\b"
+    rf"\b({_COLOR}(?:\s*[,/&-]\s*{_COLOR}|\s+(?:and|or)\s+{_COLOR})*)\b"
     rf"(?:[\s-]+(?!{_COLOR}\b)[a-z]+){{0,2}}?\s+(?:uniforms?|coats?|jackets?|tunics?|frock|kepis?)\b",
     re.IGNORECASE,
 )

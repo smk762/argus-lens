@@ -37,14 +37,16 @@ class _StubBackend(CaptionBackend):
 def _clean_env(monkeypatch) -> None:
     """Keep host env from leaking into the allow-list or the admin gate."""
     monkeypatch.delenv("LENS_CORS_ORIGINS", raising=False)
-    monkeypatch.delenv("ARGUS_ADMIN_TOKEN", raising=False)
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
     monkeypatch.delenv("LENS_TRUSTED_HOSTS", raising=False)
 
 
 def _client(**kwargs) -> TestClient:
-    # /admin/unload is the sample write route: open it as a loopback serve would, so only the Origin guard decides.
-    kwargs.setdefault("admin_open_without_token", True)
-    return TestClient(create_app(default_backend=_StubBackend(), **kwargs))
+    # /admin/unload is the sample write route: every request carries the admin token, so only the Origin guard decides.
+    return TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), **kwargs),
+        headers={"Authorization": "Bearer secret"},
+    )
 
 
 def _post(client: TestClient, origin: str | None = None) -> int:

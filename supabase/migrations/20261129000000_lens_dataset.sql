@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS lens.caption_variant (
     position     integer NOT NULL,
     caption      text NOT NULL,
     PRIMARY KEY (asset_sha256, version, variant),
-    FOREIGN KEY (asset_sha256, version) REFERENCES lens.caption(asset_sha256, version) ON DELETE CASCADE
+    FOREIGN KEY (asset_sha256, version) REFERENCES lens.caption(asset_sha256, version)
+        ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS lens.caption_fragment (
@@ -51,10 +52,27 @@ CREATE TABLE IF NOT EXISTS lens.caption_fragment (
     position     integer NOT NULL,
     fragment     text NOT NULL,
     PRIMARY KEY (asset_sha256, version, source, category, position),
-    FOREIGN KEY (asset_sha256, version) REFERENCES lens.caption(asset_sha256, version) ON DELETE CASCADE
+    FOREIGN KEY (asset_sha256, version) REFERENCES lens.caption(asset_sha256, version)
+        ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS caption_fragment_lookup_idx ON lens.caption_fragment (category, fragment);
+
+DO $$
+DECLARE fk record;
+BEGIN
+    FOR fk IN SELECT c.conrelid::regclass AS child, c.conname FROM pg_constraint c
+              JOIN pg_class t ON t.oid = c.conrelid
+              WHERE c.contype = 'f' AND c.confrelid = 'lens.caption'::regclass AND c.confupdtype <> 'c'
+                AND t.relnamespace = 'lens'::regnamespace
+                AND t.relname IN ('caption_variant', 'caption_fragment', 'caption_embedding')
+    LOOP
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I, ADD CONSTRAINT %I FOREIGN KEY (asset_sha256, version) '
+                       'REFERENCES lens.caption(asset_sha256, version) ON UPDATE CASCADE ON DELETE CASCADE',
+                       fk.child, fk.conname, fk.conname);
+    END LOOP;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS lens.caption_change (
     seq          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -88,7 +106,7 @@ CREATE OR REPLACE TRIGGER caption_change AFTER INSERT OR UPDATE OR DELETE ON len
 CREATE OR REPLACE FUNCTION lens.write_captions(datasets jsonb) RETURNS integer
 LANGUAGE sql SET search_path = '' AS $$
   INSERT INTO lens.asset SELECT * FROM jsonb_populate_recordset(null::lens.asset, datasets->'asset')
-    ON CONFLICT (sha256) DO UPDATE SET name = EXCLUDED.name, uri = EXCLUDED.uri, width = EXCLUDED.width, height = EXCLUDED.height, camera = EXCLUDED.camera, taken_at = EXCLUDED.taken_at, exif = EXCLUDED.exif, thumbnail_key = EXCLUDED.thumbnail_key;
+    ON CONFLICT (sha256) DO UPDATE SET name = EXCLUDED.name, uri = EXCLUDED.uri, width = EXCLUDED.width, height = EXCLUDED.height, camera = EXCLUDED.camera, taken_at = EXCLUDED.taken_at, exif = EXCLUDED.exif, thumbnail_key = COALESCE(EXCLUDED.thumbnail_key, lens.asset.thumbnail_key);
   INSERT INTO lens.caption SELECT * FROM jsonb_populate_recordset(null::lens.caption, datasets->'caption')
     ON CONFLICT (asset_sha256, version) DO UPDATE SET final_caption = EXCLUDED.final_caption, selected_category = EXCLUDED.selected_category, raw_tags = EXCLUDED.raw_tags, raw_prose = EXCLUDED.raw_prose, backend = EXCLUDED.backend, lens_version = EXCLUDED.lens_version, refine_model = EXCLUDED.refine_model, subject_count = EXCLUDED.subject_count, profile = EXCLUDED.profile, removed_phrases = EXCLUDED.removed_phrases, compaction_notes = EXCLUDED.compaction_notes, metadata = EXCLUDED.metadata;
   DELETE FROM lens.caption_variant child USING jsonb_populate_recordset(null::lens.caption, datasets->'caption') parent
@@ -108,7 +126,8 @@ CREATE TABLE IF NOT EXISTS lens.caption_embedding (
     model        text NOT NULL,
     embedding    vector NOT NULL,
     PRIMARY KEY (asset_sha256, version, model),
-    FOREIGN KEY (asset_sha256, version) REFERENCES lens.caption(asset_sha256, version) ON DELETE CASCADE
+    FOREIGN KEY (asset_sha256, version) REFERENCES lens.caption(asset_sha256, version)
+        ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 CREATE OR REPLACE FUNCTION lens.match_captions(query_embedding text, match_model text, match_count integer)
@@ -120,6 +139,18 @@ LANGUAGE sql STABLE SET search_path = extensions, public AS $$
     ORDER BY distance, e.asset_sha256, e.version
     LIMIT match_count
 $$;
+
+CREATE OR REPLACE FUNCTION lens.drop_stale_embeddings() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+    DELETE FROM lens.caption_embedding WHERE asset_sha256 = NEW.asset_sha256 AND version = NEW.version;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE TRIGGER drop_stale_embeddings AFTER UPDATE OF final_caption ON lens.caption
+    FOR EACH ROW WHEN (OLD.final_caption IS DISTINCT FROM NEW.final_caption)
+    EXECUTE FUNCTION lens.drop_stale_embeddings();
 
 COMMENT ON SCHEMA lens IS 'Photos and the captions argus-lens wrote for them. A photo (asset) has one or more captions, numbered by version; variants, fragments and embeddings hang off a caption.';
 COMMENT ON TABLE lens.asset IS 'One row per photo, keyed by sha256. People refer to a photo by name, but two photos can share one.';
@@ -171,6 +202,7 @@ COMMENT ON COLUMN lens.caption_embedding.version IS 'The caption''s version (see
 COMMENT ON COLUMN lens.caption_embedding.model IS 'The embedding model. Only compare vectors of the same model.';
 COMMENT ON COLUMN lens.caption_embedding.embedding IS 'pgvector vector (type extensions.vector).';
 COMMENT ON FUNCTION lens.match_captions(text, text, integer) IS 'Nearest captions to a query embedding by cosine distance (0 = same direction), for one model. Pass the query as pgvector text, e.g. (SELECT embedding::text FROM lens.caption_embedding WHERE ...). Returns asset_sha256, version, distance, nearest first.';
+COMMENT ON FUNCTION lens.drop_stale_embeddings() IS 'Trigger: when a caption''s final_caption changes, its embeddings are deleted, because an embedding is valid only for the text it was computed from. The caption_change write row for that caption is the cue to embed it again.';
 
 GRANT USAGE ON SCHEMA lens TO service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA lens TO service_role;
@@ -180,7 +212,7 @@ ALTER TABLE lens.caption_variant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_fragment ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_change ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lens.caption_embedding ENABLE ROW LEVEL SECURITY;
-REVOKE EXECUTE ON FUNCTION lens.match_captions(text, text, integer) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION lens.match_captions(text, text, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION lens.match_captions(text, text, integer) TO service_role;
 DO $$
 BEGIN
@@ -189,7 +221,7 @@ BEGIN
   END IF;
 END
 $$;
-REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION lens.write_captions(jsonb) TO service_role;
 DO $$
 BEGIN

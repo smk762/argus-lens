@@ -7,6 +7,183 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-12
+
+### Upgrading
+
+- **`POST /admin/unload` now needs `ARGUS_ADMIN_TOKEN` on every server, loopback-bound ones included.** Unset, it
+  answers `503`. A loopback lens used to leave it open to any request without a proxy forwarding header, but nginx's
+  default `proxy_pass` adds none, so every caller behind such a proxy could unload the models
+  ([ADR 0019](docs/adr/0019-always-require-the-admin-token-for-admin-unload.md)). Set the token wherever iris or
+  anything else evicts lens, local development included. `create_app` no longer takes `admin_open_without_token`.
+- **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
+  host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
+  If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls
+  lens, set `LENS_BIND_ADDRESS` to the host's LAN address, or `0.0.0.0`.
+- **The GPU lock directory is `/run/argus-gpu`, `root:argus` mode `2770`, not `/tmp/argus-gpu` `1777`**
+  (argus-cortex [#294](https://github.com/smk762/argus-cortex/issues/294),
+  [#316](https://github.com/smk762/argus-cortex/pull/316), ADR-0014). The compose default and `.env.example` for
+  `ARGUS_GPU_LOCK_DIR` change to `/run/argus-gpu`. In a world-writable directory any local account could plant the
+  lock file or hold it and stall every argus GPU job; cortex still accepts one, with a warning. Create it with the
+  tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in `/etc/tmpfiles.d/argus-gpu.conf`, then
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`. If `.env` sets
+  `ARGUS_GPU_LOCK_DIR=/tmp/argus-gpu`, change it to `/run/argus-gpu`. Every GPU service on the host (curator, lens,
+  forge, retina) must switch together, or they lock different files and stop excluding each other.
+- **A `WD14_MODEL_REPO` that isn't one of the five pinned SmilingWolf v3 repos is refused** unless
+  `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
+  then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
+  the model. It used to be fetched from `main` unverified, with a warning. `docker-compose.yaml` passes both
+  variables to the container.
+- **`SUPABASE_PUBLISH_ALL=1` alone no longer starts the local Supabase stack on every interface**: set
+  `SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan` as well. The target then warns that the secret key and the
+  stock postgres login are reachable from every network the host is on.
+
+### Security
+
+- **Breaking: every `POST` endpoint needs `ARGUS_LENS_API_TOKEN`, on every bind address** (#238,
+  ADR 0020, cortex ADR-0012). The caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints take
+  `Authorization: Bearer <token>`; a missing or wrong token is a `401`, and with the variable unset they answer
+  `503`. `ARGUS_LENS_API_TOKEN` is the suite-wide name (`peers.peer_token_env("lens")`), so one line in the suite
+  file reaches lens and every caller that reads it with cortex's `peers.peer_token`; `LENS_API_TOKEN` still works,
+  with a deprecation warning, and the suite-wide name wins when both are set. The check is argus-cortex's
+  `server.api_token` (one app-wide dependency, `/admin/unload` exempt by route template), not a copy in lens. Every
+  deployment must set it, and so must local use: a `serve` bound to `127.0.0.1` earns no exemption, because a
+  same-host proxy or tunnel makes every caller arrive from loopback. `GET` endpoints and `/admin/unload` (its own `ARGUS_ADMIN_TOKEN`) are unchanged, and
+  `/health` gains `api_token_required`. Callers must send the token: argus-curator, argus-lightbox, the studios and
+  Frigate (`api_key` in its `genai` block).
+- `create_app` gains `open_without_token` (default `False`): an embedder that serves the app itself is closed
+  without the token unless it passes `True`. `argus-lens serve` never does.
+- Requires `argus-cortex>=0.20.0,<0.21` (was `>=0.18.1,<0.19`) for `server.api_token`. Cortex 0.19 and 0.20 change
+  how the suite file is read (quoting; a root-owned file must be `root:argus` mode `640`) and move the GPU lock to
+  `/run/argus-gpu`, which lens's compose already mounts; see argus-cortex's changelog. Cortex 0.20 also stops
+  sending a credential over plain `http://` to a host that is neither loopback nor in `ARGUS_PLAIN_HTTP_KEY_HOSTS`:
+  the broker and admin tokens to an `http://<ip>:8120` iris, and a remote model's API key. List such a host there
+  (the suite file) or use https.
+- A remote-model lease (ADR 0017) whose grant names a globally routable Ollama host is handed back and the call goes,
+  unleased, to the configured self-hosted URL, with a `remote_lease_grant_not_self_hosted` warning. The self-hosted
+  rule was checked on the configured URL only, so a public address registered with argus-iris would have received
+  the prompt and image.
+
+### Added
+
+- **Immich: caption the whole library, or what changed since a time.** `/immich/caption/stream` takes
+  `library: true` in place of `album_id`, and `since` (ISO 8601). With `write_back_mode: missing` a scheduled
+  run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
+  `list_library_assets`.
+
+### Changed
+
+- **Breaking: an Immich write-back no longer replaces a description lens did not write** (#256, ADR 0021).
+  `POST /immich/caption/stream` takes `write_back_mode`: `missing` writes only to assets with no
+  description, `refresh` (the default) also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
+  each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
+  is not captioned, and is counted in the final line's new `skipped` field. **Upgrading:** descriptions written by
+  0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them.
+  A scheduled run should send `missing` so that it captions only new assets. A lens caption you edited by hand
+  keeps its tag, so the default replaces the edit: remove the `argus-lens` tag from that asset to keep it.
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
+
+### Fixed
+
+- **Immich 3: an album's assets are found again.** Immich 3 no longer lists `assets` in `GET /api/albums/{id}`, so
+  `/immich/caption/stream` and `/immich/pull` saw every album as empty and did nothing, without an error. The
+  assets are now read through the metadata search limited to the album; Immich 2 is read as before. A search that
+  returns more assets than the album holds is refused (a `502`), because Immich ignores a filter it doesn't know
+  and would answer with the whole library.
+- **Refine: a monochrome rewrite that copies a run of colours from its inputs is no longer rejected.** A tag or
+  prose phrase such as "red black beard" or "grey white hair" now grounds each colour with the noun after the run,
+  the way the rewrite is read.
+- **`curate_index.py export` stays inside the destination.** A row whose `name` or `shoot_id` is not a single path
+  part (absolute, with a separator, or `..`) is skipped and counted, and such a `--name` is refused. Before, the
+  export could write captions and links outside the destination, and the prune could delete files there.
+- **WD14: a cached model whose `selected_tags.csv` is missing gets the CSV downloaded**, in the default cache or a
+  per-repo subdir, instead of failing on every load. In a caller's flat model dir, which is never written to, the
+  error now names the missing file when the model is resolved.
+- **Dataset export: `read_results()` reads captions and variants in one `REPEATABLE READ` transaction**, so a
+  concurrent write cannot pair a caption with another revision's variants.
+- **Dataset export: a re-export no longer clears `asset.thumbnail_key`.** A write whose asset row has no
+  `thumbnail_key` keeps the stored one, on the plain-Postgres path and in `lens.write_captions`; a new key still
+  replaces it.
+- **Dataset export: moving a caption to a new key moves its variants, fragments and embeddings.** Their foreign keys
+  now cascade on update, so the key move the change feed records no longer fails on a caption that has children.
+  `ensure_schema()` and the Supabase migration upgrade the foreign keys of an existing database once.
+- **Supabase migration: `lens.write_captions` and `lens.match_captions` are revoked from `anon` and `authenticated`
+  by name**, not only from `PUBLIC`, so a default privilege cannot leave them callable with the publishable key.
+- The plain-Postgres upsert names the schema's columns, not a row's keys; a key outside the schema is not written,
+  as on the Supabase path.
+- A remote-model call that runs unleased because argus-iris can't be reached logs `remote_call_unleased` each time,
+  so those calls can be counted; they used to run silently.
+- The DNS cache behind the self-hosted check is read and changed under a lock: two threads leasing at once could
+  raise `RuntimeError: dictionary changed size during iteration` while a full cache was evicting, and fail the call.
+- `/v1/chat/completions` gives each completion a random id (`argus-cmpl-<uuid4 hex>`); it was the Unix second, so
+  two completions in the same second shared one.
+- A text claim is no longer confirmed by a word inside a longer, unrelated OCR token ("Paul" in "PAULSON"): a word
+  read across tokens must start and end on token boundaries, as OCR's split pieces ("BECQ UEREL") do. Such a
+  word is no near miss either, so a name OCR ran into its neighbour ("Kodak" in "KODAKFILM") is left
+  unverified and its sentence is kept, not dropped as contradicted.
+- `workflows/curate_index.py` reads the whole word after a number when checking for a magnitude ("3 dozen"), so a
+  wide gap before it, or a longer word starting with one ("hundredweight"), no longer changes the count.
+- `make test-supabase`, `make eval-agent-load` and `make eval-agent-check` stop with a clear error when
+  `supabase status` fails or reports a connection variable empty, instead of running against empty values.
+- A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
+  says `unloaded`, `gpu.loaded` is false and `gpu.resident` drops it, and the next caption reloads it as a cold
+  start, leasing its full footprint instead of asking the coordinator for no room. A caption that arrives
+  while that reload runs waits for it and then leases as resident.
+- The `/v1` (Frigate) router's engines count like the rest: `/health` lists them in `gpu.resident` (as
+  `v1:<model>`) and reports them busy, `/admin/unload` frees them and answers 409 while a `/v1` caption runs.
+- Stopping the server drains running captions, unloads every engine (`/v1` ones included) and closes the lineage
+  recorder's connection pool once, after them.
+- `workflows/curate_index.py export` skips a row whose source image is missing (no dangling link, no orphan
+  caption; an earlier export's pair for it is pruned) or whose `rel_path` is absolute or climbs out with `..`, and
+  says how many it skipped.
+- A text claim with no name in it (empty, or titles only) is no longer reported as confirmed by the transcript.
+- Rewriting a caption with a different `final_caption` under the same asset and version deletes its embeddings
+  (a new trigger, `lens.drop_stale_embeddings`), so `match_captions` no longer ranks it by its old text; the change
+  feed's `write` row is the cue to embed it again. The same text written again keeps them. Existing databases get
+  the trigger from `ensure_vector_schema()` or by applying the Supabase migration again.
+- WD14 model files already in the cache are checked against their pin once per process, as a fresh download is. A
+  truncated, corrupted or replaced model or tag CSV now fails with `DigestMismatch` naming the file, instead of
+  being served from the cache indefinitely.
+- A model download with no pinned digest that ends short of its `Content-Length`, or is empty, is refused
+  (`IncompleteDownload`) and never renamed into place, where it would have been cached as complete.
+- `/v1` answers a `data:image/*;base64` URI with no payload (no comma, or nothing after it) with a 400
+  `invalid_image`, not a 422 "no image found".
+- A failed read of iris's `GET /services` keeps the last good list and retries after 15 s, instead of clearing it
+  for five minutes: a transient error no longer sends calls to iris-managed Ollamas unleased.
+- `workflows/curate_index.py` reads headcount words up to ninety-nine ("Seven people, two of them children" is 7,
+  not 2), and a count it can't read ("a hundred people", "dozens") is unknown rather than the next number.
+- `eval/agent_query/load_fixture.py` downloads only `https` originals.
+- CI pins `actions/checkout` and `astral-sh/setup-uv` to commit SHAs.
+- The release workflow pins every action to a commit SHA too.
+- The agent-query eval resumes from a `runs.jsonl` whose last record was cut inside a multi-byte character: the
+  torn line is dropped like any other cut-off record instead of stopping the resume with `UnicodeDecodeError`.
+- A remote model host's DNS answer is cached for five minutes, not for the life of the process, so a re-addressed
+  GPU box is classified (self-hosted or not) by its new address; a full cache makes room instead of never caching
+  a new host.
+- A slow or stalled iris `GET /services` read no longer holds up every caption: one thread refreshes while the
+  others use the last snapshot.
+- The affiliation check reads a hyphenated "blue-gray uniform" as both colours (ambiguous), not as gray alone, so it
+  no longer drops "Union" from such a caption.
+- uv resolves no release younger than seven days (`exclude-newer`), with `argus-cortex` exempt.
+- `/v1/chat/completions` answers a data URI whose base64 holds a non-ASCII character with `400 invalid_image`,
+  not a 500.
+- The curate workflow's headcount reads "3 dozen" or "2 hundred people" as no count it can read (null), like
+  "three dozen", instead of 3 or 2. A symlink `export` over an earlier `--copy` export replaces the copy with the
+  link, so a source changed since the copy is what gets trained on.
+- On a monochrome image, the refiner checks every hue in a run of them ("red black beard" checks red beard too),
+  so an invented colour placed before a grounded one is rejected.
+- The WD14 digest cache also keys on inode and ctime, so a verified file replaced with same-size bytes and its
+  mtime put back is hashed again; the key comes from the hashed handle, and a file changed mid-hash isn't cached.
+- The agent-query eval's resume stops on a bad last record that ends in a newline (it was written whole, so it
+  is corruption), instead of dropping it as a cut-off write.
+- Dependabot waits seven days after a release before proposing it.
+- The docs list only `host:port` in the `LENS_URL_ALLOWED_HOSTS` example, and document `ARGUS_GPU_LOCK_DIR`
+  (compose only: the host directory mounted for the GPU lock; its mode is advised, not checked).
+- The Supabase stack tests delete only the assets they wrote, never the rest of the stack's `lens.asset`.
+- `uv.lock` is relocked to current releases. `filelock` 4.3.3 (pulled in by the `torch`/`local` extras) clears the
+  open Dependabot advisories against 4.2.x. No requirement in `pyproject.toml` changed: argus-cortex 0.20.0 and
+  argus-ci v1.0.0 were already the latest.
+
 ## [0.18.0] - 2026-12-05
 
 ### Upgrading
@@ -18,8 +195,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `up`, give uid 1000 back what the root container wrote:
   `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
-  must be writable by uid 1000: `sudo install -d -m 1777 /tmp/argus-gpu` (or your `ARGUS_GPU_LOCK_DIR`).
-  For another uid, set compose's `user:` and make those paths writable by it.
+  must be writable by uid 1000. (Superseded: this note used to say `sudo install -d -m 1777 /tmp/argus-gpu`, which
+  leaves the lock open to every local account. Create it for the argus group instead, as the Unreleased "Upgrading"
+  note says: `/run/argus-gpu`, `root:argus` `2770`, made by the tmpfiles.d line `d /run/argus-gpu 2770 root argus -`.)
+  For another uid, set compose's `user:` and make those paths writable by it. The suite settings file
+  `/etc/argus/suite.env` stays owned by root, group `argus` (gid 8120), mode 640: the container joins group 8120
+  (`group_add`), which is how uid 1000 reads it. The 0.16.0 note that it must be root-owned because the image ran
+  as root no longer applies.
 
 ### Added
 
@@ -168,7 +350,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the suite file (`HF_TOKEN`, `CORTEX_PG_URL`, a cloud key) reach the code that reads the environment; a variable
   already set is never replaced. `compose.suite.yaml` is an opt-in override that mounts the file read-only at
   `/etc/argus/suite.env` (`COMPOSE_FILE=docker-compose.yaml:compose.suite.yaml`). The lens image runs as root, so the
-  mounted file must be root-owned today (argus-cortex#218).
+  mounted file must be root-owned today (argus-cortex#218). (Superseded in 0.18.0: the image runs as uid 1000 and
+  reads the file through group `argus`, gid 8120.)
 - `docker-compose.yaml` labels the container for argus-iris's service directory (`argus.peer: lens`,
   `argus.service: argus-lens`, `argus.health: /health`, `argus.port: "8080"`) and sets `ARGUS_PEER=lens`.
 
@@ -605,7 +788,9 @@ Breaking changes, most likely to bite first:
   `argus_lens.gpu` re-exports it and keeps lens's own per-backend footprint estimates.
   - The `lease` lock defaults to `<tempdir>/argus-gpu.lock` (was `argus-lens-gpu.lock`), the same file
     argus-curator takes, so the two serialise without configuration on one host. The lock is created
-    `0666` so services running as different container users can share it.
+    `0666` so services running as different container users can share it. *(Superseded: any account
+    that can reach a `0666` lock can hold it and stall every GPU job on the host, so keep it in a
+    `2770` root:argus directory; see [docs/gpu-sharing.md](docs/gpu-sharing.md).)*
   - The lease now honours `min_vram_mb`: after taking the lock it waits until NVML reports that much
     free VRAM, which accounts for ComfyUI/Ollama. Lens asks for its footprint only when the model has
     to load; a resident model takes the lock with no VRAM wait (it would otherwise wait on its own
@@ -1096,7 +1281,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/smk762/argus-lens/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/smk762/argus-lens/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/smk762/argus-lens/compare/v0.15.0...v0.16.0

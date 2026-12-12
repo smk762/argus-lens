@@ -145,6 +145,51 @@ def test_parse_count_takes_the_first_count(answer: str, count: int) -> None:
     assert curate._parse_count(answer) == count
 
 
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [
+        ("Seven people, two of them children.", 7),
+        ("Eight people, one holding a camera.", 8),
+        ("Nine.", 9),
+        ("Eleven people, three seated.", 11),
+        ("Nineteen", 19),
+        ("Twenty people, one on stage.", 20),
+        ("Twenty-one people, two dancing.", 21),
+        ("thirty two people, one waving", 32),
+    ],
+)
+def test_parse_count_reads_every_number_word_up_to_ninety_nine(answer: str, count: int) -> None:
+    """A spelled-out headcount above six is read, not skipped so a later number becomes the count."""
+    assert curate._parse_count(answer) == count
+
+
+@pytest.mark.parametrize(
+    "answer", ["A hundred people, two of them children.", "Two hundred people.", "Dozens of people, one waving."]
+)
+def test_parse_count_a_count_it_cannot_read_is_none(answer: str) -> None:
+    """A count past the number words is unknown (None), never replaced by a later, smaller number."""
+    assert curate._parse_count(answer) is None
+
+
+@pytest.mark.parametrize("answer", ["3 dozen people.", "2 hundred people, one waving.", "5 thousand fans"])
+def test_parse_count_a_digit_count_with_a_magnitude_is_none(answer: str) -> None:
+    """A digit scaled by a magnitude word is no headcount this can read, never the bare digit (pack 97242a5a19)."""
+    assert curate._parse_count(answer) is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [
+        ("3          dozen people.", None),
+        ("two\n\n\n\n\n\n\n\n\nhundred people", None),
+        ("2     hundredweight of sacks", 2),
+    ],
+)
+def test_parse_count_reads_the_whole_word_after_a_number(answer: str, count: int | None) -> None:
+    """The magnitude check reads the whole next word, whatever the gap before it, and never a prefix of a longer word."""
+    assert curate._parse_count(answer) == count
+
+
 @pytest.mark.parametrize("answer", ["No one is visible in the image.", "Nobody.", "no people", "No person is shown."])
 def test_parse_count_negations_are_zero(answer: str) -> None:
     """'No one' must not parse as 1 via the word 'one'."""
@@ -246,6 +291,45 @@ def test_export_replaces_dangling_symlink(tmp_path) -> None:
     assert link.is_symlink() and link.resolve() == image.resolve()
     curate.main(["export", str(run), str(dest), "--copy"])  # copy mode replaces the link with a real file
     assert not link.is_symlink() and link.read_bytes() == image.read_bytes()
+
+
+def test_export_skips_a_missing_source_and_prunes_its_old_pair(tmp_path, capsys) -> None:
+    """A source image gone since the inventory gets no link and no caption, an earlier export's pair for it is
+    removed, and the summary says so (pack fbe8136117)."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert len(list(dest.rglob("*"))) == 3  # alice/, the link, the caption
+    image.unlink()
+    for copy in (False, True):
+        curate.main(["export", str(run), str(dest), *(["--copy"] if copy else [])])
+        assert [p.name for p in dest.rglob("*")] == ["alice"]  # no dangling link, no orphan caption
+        assert "skipped 1 whose source image is missing" in capsys.readouterr().out
+
+
+def test_a_symlink_export_replaces_an_earlier_copy(tmp_path) -> None:
+    """A symlink export over an earlier --copy export's file makes the link asked for, so a source changed since
+    the copy is what gets trained on (pack 50517822e6)."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest), "--copy"])
+    out = next(dest.rglob("*.jpg"))
+    Image.new("RGB", (16, 16)).save(image)  # the source changes after the copy
+    curate.main(["export", str(run), str(dest)])
+    assert out.is_symlink() and out.resolve() == image.resolve()
+
+
+@pytest.mark.parametrize("rel_path", ["/etc/hostname", "../outside.jpg", "alice/../../outside.jpg"])
+def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, capsys) -> None:
+    """A rel_path that is absolute or climbs out with .. is skipped, never linked (pack 057a7d7508)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    Image.new("RGB", (8, 8)).save(tmp_path / "outside.jpg")
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"alice/pics/s1/IMG_1.jpg"', json.dumps(rel_path)))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in dest.rglob("*") if p.is_file() or p.is_symlink()]
+    assert "skipped 1 whose path is outside the source root" in capsys.readouterr().out
 
 
 def test_a_copy_export_refreshes_a_copy_whose_source_changed(tmp_path) -> None:
@@ -457,3 +541,55 @@ def test_an_atomic_write_is_fsynced_before_it_replaces_the_file(tmp_path, monkey
     else:
         curate.write_csv(path, ["a"], [[1]])
     assert events == ["fsync", "replace"] and path.read_text()
+
+
+@pytest.mark.parametrize("name", ["ABSOLUTE", "../outside", "..", "alice/../../outside", ""])
+def test_export_never_writes_or_prunes_outside_the_destination(tmp_path, name: str, capsys) -> None:
+    """A row whose name is not one folder name (absolute, with a separator, or ``..``) is skipped: nothing is
+    written outside dest, and the prune leaves an export-named file out there alone (pack a51900c53e)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bystander = outside / "s0_IMG_0_0123abcd.txt"  # named the way export names its own files
+    bystander.write_text("not this run's")
+    name = str(outside) if name == "ABSOLUTE" else name
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"name": "alice"', f'"name": {json.dumps(name)}'))
+    dest = tmp_path / "data" / "set"
+    dest.mkdir(parents=True)
+    before = sorted(p for p in tmp_path.rglob("*") if dest not in p.parents)
+
+    curate.main(["export", str(run), str(dest)])
+
+    assert bystander.read_text() == "not this run's"
+    assert sorted(p for p in tmp_path.rglob("*") if dest not in p.parents) == before
+    assert not list(dest.iterdir())
+    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+
+
+def test_export_skips_a_shoot_id_that_is_a_path(tmp_path, capsys) -> None:
+    """A shoot_id with a separator would nest the file under a folder that does not exist: the row is skipped
+    instead of crashing the export (pack a51900c53e)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"shoot_id": "s1"', '"shoot_id": "../s1"'))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in tmp_path.rglob("*.txt")]
+    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["ABSOLUTE", "../outside", ".."])
+def test_export_refuses_a_name_argument_that_is_a_path(tmp_path, name: str) -> None:
+    """``--name`` picks the folders the prune works in, so a path there is refused before anything is deleted
+    (pack a51900c53e)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bystander = outside / "s0_IMG_0_0123abcd.txt"
+    bystander.write_text("not this run's")
+    dest = tmp_path / "data" / "set"
+    dest.mkdir(parents=True)
+    with pytest.raises(SystemExit, match="not a folder name"):
+        curate.main(["export", str(run), str(dest), "--name", str(outside) if name == "ABSOLUTE" else name])
+    assert bystander.read_text() == "not this run's"

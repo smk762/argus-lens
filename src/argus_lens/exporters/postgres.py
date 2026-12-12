@@ -15,6 +15,7 @@ from typing import Any
 
 from argus_lens.exporters.dataset import (
     CHANGE_TABLE,
+    COLUMNS,
     COMMENT_STATEMENTS,
     EMBEDDING_TABLE,
     JSON_COLUMNS,
@@ -28,22 +29,30 @@ from argus_lens.exporters.dataset import (
     DatasetRows,
     parse_vector,
     rows_to_results,
+    upsert_assignment,
     vector_literal,
 )
 from argus_lens.types import CaptionResult
 
 try:
     import psycopg
+    from psycopg import sql
+    from psycopg.pq import TransactionStatus
     from psycopg.rows import dict_row
     from psycopg.types.json import Jsonb
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise ImportError("The Postgres exporter requires: pip install argus-lens[postgres]") from exc
 
 
-def _upsert_sql(table: str, columns: list[str]) -> str:
-    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` for *table*. Names come from this package, never from input."""
+def _upsert_sql(table: str) -> str:
+    """``INSERT ... ON CONFLICT (pk) DO UPDATE`` for *table*, a known table (``TABLES``).
+
+    Table and column names come from this package's constants (``COLUMNS``, never a row's keys), and every value is
+    a bound parameter. A row key outside ``COLUMNS`` is not written, as on the Supabase path.
+    """
     key = PRIMARY_KEYS[table]
-    updates = [f"{c} = EXCLUDED.{c}" for c in columns if c not in key]
+    columns = COLUMNS[table]
+    updates = [upsert_assignment(table, c) for c in columns if c not in key]
     action = f"DO UPDATE SET {', '.join(updates)}" if updates else "DO NOTHING"
     placeholders = ", ".join(f"%({c})s" for c in columns)
     return (
@@ -55,6 +64,18 @@ def _upsert_sql(table: str, columns: list[str]) -> str:
 def _params(table: str, row: dict[str, Any]) -> dict[str, Any]:
     """*row* with its JSON columns wrapped for psycopg."""
     return {k: Jsonb(v) if k in JSON_COLUMNS[table] else v for k, v in row.items()}
+
+
+def _select_all(cur: psycopg.Cursor[dict[str, Any]], table: str) -> list[dict[str, Any]]:
+    """Every row of *table* (one of ``TABLES``) read on *cur*, ordered by its primary key."""
+    # *table* can be a caller's argument (checked against TABLES by read_rows), so it is quoted as an identifier.
+    query = sql.SQL("SELECT * FROM {}.{} ORDER BY {}").format(
+        sql.Identifier(SCHEMA),
+        sql.Identifier(table),
+        sql.SQL(", ").join(sql.Identifier(key) for key in PRIMARY_KEYS[table]),
+    )
+    cur.execute(query)
+    return list(cur.fetchall())
 
 
 class PostgresDatasetExporter:
@@ -92,7 +113,7 @@ class PostgresDatasetExporter:
                 )
             for table, table_rows in rows.as_dict().items():
                 if table_rows:
-                    sql = _upsert_sql(table, list(table_rows[0]))
+                    sql = _upsert_sql(table)
                     cur.executemany(sql, [_params(table, row) for row in table_rows])
 
     def write_many(self, all_rows: Iterable[DatasetRows]) -> int:
@@ -164,12 +185,25 @@ class PostgresDatasetExporter:
         # In a transaction block of its own: a bare SELECT would leave psycopg's implicit transaction open, and
         # a later write() would then be a savepoint inside it, never committed.
         with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(f"SELECT * FROM {SCHEMA}.{table} ORDER BY {', '.join(PRIMARY_KEYS[table])}")
-            return list(cur.fetchall())
+            return _select_all(cur, table)
 
     def read_results(self) -> Iterator[tuple[str, int, CaptionResult]]:
-        """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows."""
-        yield from rows_to_results(self.read_rows("caption"), self.read_rows("caption_variant"))
+        """Yield ``(asset_sha256, version, CaptionResult)`` for every caption, rebuilt from its rows.
+
+        The captions and their variants are read in one REPEATABLE READ transaction, so both come from the same
+        snapshot: a write() that commits between the two reads can't pair a caption with another revision's
+        variants. On a connection whose caller already has a transaction open the isolation level can no longer
+        be set, and the reads run at that transaction's level.
+        """
+        # SET TRANSACTION must be the transaction's first statement, which it is only when the block below is
+        # what begins the transaction.
+        begins = self._conn.info.transaction_status == TransactionStatus.IDLE
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            if begins:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            captions = _select_all(cur, "caption")
+            variants = _select_all(cur, "caption_variant")
+        yield from rows_to_results(captions, variants)
 
     def close(self) -> None:
         """Close the connection if this exporter opened it."""

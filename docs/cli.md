@@ -143,7 +143,12 @@ Exposes both the native /caption endpoints and an OpenAI-compatible
       enabled: true
       provider: openai
       base_url: http://&lt;this-host&gt;:&lt;port&gt;/v1
+      api_key: &lt;ARGUS_LENS_API_TOKEN&gt;
       model: argus-hybrid
+
+Every POST endpoint needs ARGUS_LENS_API_TOKEN (or the older
+LENS_API_TOKEN) as a bearer token, on every --host including 127.0.0.1,
+and answers 503 until it is set. Frigate sends its api_key that way.
 
 **Usage**:
 
@@ -154,7 +159,7 @@ $ argus-lens serve [OPTIONS]
 **Options**:
 
 * `-p, --port INTEGER`: Port to listen on  [default: 8080]
-* `--host TEXT`: Host to bind to (0.0.0.0 exposes the unauthenticated API to the network)  [default: 127.0.0.1]
+* `--host TEXT`: Host to bind to. Every POST needs ARGUS_LENS_API_TOKEN as a bearer token, on any host  [default: 127.0.0.1]
 * `-b, --backend TEXT`: Default backend for /caption endpoints  [env var: ARGUS_BACKEND; default: hybrid]
 * `--cors`: Enable CORS for the localhost dev frontend (:3000)
 * `--cors-origin TEXT`: Allowed CORS origin (repeatable; implies CORS; or LENS_CORS_ORIGINS)

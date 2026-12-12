@@ -451,9 +451,13 @@ class ArgusLens:
     def model_state(self) -> str:
         """Where the model is, in cortex's ``ResidentState`` terms: ``unloaded``, ``cpu`` (loaded with
         ``device="cpu"``, or ``"auto"`` on a host without CUDA) or ``gpu`` (loaded on any other device)."""
-        if not self._loaded:
+        if not self._resident():
             return "unloaded"
         return self._loaded_state
+
+    def _resident(self) -> bool:
+        """Loaded, and the model still in the registry: its idle sweep can free it without :meth:`unload`."""
+        return self._loaded and not getattr(self._backend, "models_evicted", False)
 
     def _resolved_state(self) -> str:
         """``"cpu"`` or ``"gpu"`` for the device the model was just loaded on; called at load, never from /health.
@@ -475,8 +479,8 @@ class ArgusLens:
 
     @property
     def loaded(self) -> bool:
-        """True while the backend's model is resident (loaded and not yet unloaded)."""
-        return self._loaded
+        """True while the backend's model is resident (loaded, and not unloaded or evicted since)."""
+        return self._resident()
 
     def unload(self) -> bool:
         """Release the backend's model/resources and free the CUDA cache (#37).
@@ -517,13 +521,13 @@ class ArgusLens:
 
         return {
             "backend": self._backend.name,
-            "loaded": self._loaded,
+            "loaded": self._resident(),  # as model_state has it: not a model the registry has since freed
             "coordinator": getattr(self._coordinator, "name", "none"),
             "free_vram_mb": free_vram_mb(),
             "idle_s": self.idle_s,
         }
 
-    def close(self, drain_timeout_s: float = CLOSE_DRAIN_TIMEOUT_S) -> None:
+    def close(self, drain_timeout_s: float = CLOSE_DRAIN_TIMEOUT_S, *, close_recorder: bool = True) -> None:
         """Stop the idle reaper (if running), let in-flight inferences finish, unload the model and close the
         lineage recorder.
 
@@ -531,7 +535,8 @@ class ArgusLens:
         ``unload()`` refuses while an inference runs and a caption composes and refines after it. A caption still
         running when the wait times out is returned unrecorded, with a warning, never written to a closed store.
         Once drained the engine is closed: a later inference raises :class:`EngineClosed` rather than reload the
-        model with the idle reaper stopped.
+        model with the idle reaper stopped. Pass ``close_recorder=False`` when other engines share the recorder:
+        the owner closes it once they have all drained.
         """
         if self._reaper_stop is not None:
             self._reaper_stop.set()
@@ -540,6 +545,8 @@ class ArgusLens:
                 logger.warning("close_with_captions_running", active=self._active, captions=self._captions)
             self._closed = True  # under _load_lock: no inference starts between the drain and the unload
         self.unload()
+        if not close_recorder:
+            return
         with self._record_lock:
             if self._recorder is not None:
                 self._recorder.close()
@@ -665,7 +672,14 @@ class ArgusLens:
                 raise EngineClosed("this engine is closed; build a new one to caption")
             self._active += 1
             self._last_used = time.monotonic()
-            resident = self._loaded
+            resident = self._resident()
+            if self._loaded and not resident:
+                # The registry freed the model while it sat idle: this caption loads it again, so it is a cold
+                # start that needs its footprint free, not a resident model that asks for no room. _loaded is
+                # left alone: residency is asked again behind the cold-start lock, and clearing the flag here
+                # would undo the load of a caption already reloading (a hybrid's prose model is still out of
+                # the registry while its tag stage runs), so its follower would lease the footprint again.
+                logger.info("model_evicted_by_registry", backend=self._backend.name)
         try:
             with contextlib.ExitStack() as cold_start:
                 if use_lease and not resident:
@@ -674,7 +688,7 @@ class ArgusLens:
                     # resident and asks for no room. (A failed load leaves it cold, and the next
                     # request in line tries the load itself.)
                     cold_start.enter_context(self._cold_start_lock)
-                    resident = self._loaded
+                    resident = self._resident()
                     if resident:
                         cold_start.close()
                 # The lease waits for min_vram_mb *free*, and a resident model is already

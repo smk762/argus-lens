@@ -275,10 +275,26 @@ _NO_PEOPLE = re.compile(
 # A run of digits with any inner "," or "." ("1,000", "1.5"), so a separator never splits one number in two.
 _NUMBER = r"\d(?:[\d,.]*\d)?"
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+")
+# Spelled-out counts: 0-19 and the tens. "twenty-one" / "twenty one" is read as a tens word plus a unit.
+_UNITS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_TEENS = ("ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_NUMBER_WORDS = {w: i for i, w in enumerate(_UNITS + _TEENS)} | _TENS | {"none": 0}
+# A word that scales or approximates a count ("a hundred", "dozens"): no number this reader can give.
+_MAGNITUDE_WORDS = {"hundred", "hundreds", "thousand", "thousands", "million", "millions", "dozen", "dozens"}
 # "2-3 people", "2 to 3", "two or three": a range, not a count. The second number may be digits or a word.
 _RANGE_AFTER = re.compile(
-    r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+    r"\s*(?:-|\u2013|to\b|or\b)\s*(?:\d|(?:" + "|".join(w for w in _NUMBER_WORDS if w != "none") + r")\b)"
 )
+_UNIT_AFTER = re.compile(r"[-\s]+(" + "|".join(_UNITS[1:]) + r")\b")
+# The whole next word, however much space comes before it: a fixed-width slice cut it short ("hund").
+_NEXT_WORD = re.compile(r"[^a-z]*([a-z]+)")
+
+
+def _magnitude_after(text: str, end: int) -> bool:
+    """Whether the word right after *end* scales the number before it ("hundred", "dozen")."""
+    word = _NEXT_WORD.match(text, end)
+    return word is not None and word.group(1) in _MAGNITUDE_WORDS
 
 
 def _parse_count(text: str) -> int | None:
@@ -288,8 +304,9 @@ def _parse_count(text: str) -> int | None:
     headcount ("One person, around 30 years old" -> 1). A thousands-separated number is
     read whole ("1,000 people" -> 1000). An answer that leads with a decimal ("1.5") or
     a range ("2-3 people", "two or three") has no single count, so it is None, never a truncated value.
+    Number words run from zero to ninety-nine; a count this can't read ("a hundred", "dozens") is None too,
+    so a later number never stands in for it.
     """
-    words = {"zero": 0, "none": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
     text = text.lower()
     # A negation counts as 0 where it appears, and its own words are skipped, or
     # "No one is visible" would match the word "one".
@@ -301,13 +318,24 @@ def _parse_count(text: str) -> int | None:
         if value[0].isdigit():
             if _RANGE_AFTER.match(text, token.end()):
                 return None
+            if _magnitude_after(text, token.end()):
+                return None  # "3 dozen", "2 hundred people"
             if value.isdigit():
                 return int(value)
             if _THOUSANDS.fullmatch(value):
                 return int(value.replace(",", ""))
             return None
-        if value in words:
-            return None if _RANGE_AFTER.match(text, token.end()) else words[value]
+        if value in _MAGNITUDE_WORDS:
+            return None
+        if value in _NUMBER_WORDS:
+            end, count = token.end(), _NUMBER_WORDS[value]
+            if value in _TENS and (unit := _UNIT_AFTER.match(text, end)):
+                end, count = unit.end(), count + _UNITS.index(unit.group(1))
+            if _RANGE_AFTER.match(text, end):
+                return None
+            if _magnitude_after(text, end):
+                return None  # "two hundred people", "three dozen"
+            return count
     return 0 if negation else None
 
 
@@ -713,6 +741,12 @@ def _stale_copy(copy: Path, src: Path) -> bool:
     return (have.st_size, have.st_mtime_ns) != (want.st_size, want.st_mtime_ns)
 
 
+def _one_path_part(value: object) -> bool:
+    """Whether *value* is a string that names one directory entry: no separator, and not empty, ``.`` or ``..``."""
+    separators = {"/", "\\", "\0", os.sep, os.altsep}
+    return isinstance(value, str) and value not in ("", ".", "..") and not any(s in value for s in separators if s)
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
@@ -722,8 +756,19 @@ def cmd_export(args: argparse.Namespace) -> None:
     root = Path(json.loads((run / "inventory.json").read_text())["source_root"]).expanduser().resolve()
     dest = Path(args.dest)
     rows = list(read_jsonl(run / f"captions.{args.target}.jsonl"))
+    # A person's name becomes a folder under dest that export writes to and prunes: one that is absolute or holds
+    # a separator or ".." would put that folder, and the prune's deletes, outside dest.
+    if bad := [n for n in args.name or [] if not _one_path_part(n)]:
+        raise SystemExit(f"--name {bad[0]!r} is not a folder name: it must be one path part, not a path")
     if args.name:
         rows = [r for r in rows if r["name"] in args.name]
+    unsafe = [r for r in rows if not _one_path_part(r["name"]) or not _one_path_part(str(r["shoot_id"]))]
+    for row in unsafe:
+        print(
+            f"skipping {row['rel_path']!r}: name {row['name']!r} or shoot_id {row['shoot_id']!r} is not one path part",
+            file=sys.stderr,
+        )
+    rows = [r for r in rows if _one_path_part(r["name"]) and _one_path_part(str(r["shoot_id"]))]
     # Before --ids and --single_person narrow the rows: a person they leave no image of is still in scope, so an
     # earlier export's files for them are pruned rather than left for kohya to train on.
     names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
@@ -732,23 +777,37 @@ def cmd_export(args: argparse.Namespace) -> None:
         rows = [r for r in rows if r["image_id"] in wanted]
     if args.single_person:
         rows = [r for r in rows if not r["subjects"].get("multiple")]
-    written = 0
+    written = missing = outside = 0
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
         caption = row["variants"].get(args.variant)
         if caption is None:
             raise SystemExit(f"unknown variant {args.variant!r}; have {sorted(row['variants'])}")
-        src = root / row["rel_path"]
+        rel = Path(row["rel_path"])
+        if rel.is_absolute() or ".." in rel.parts:
+            # An absolute path would replace root, and ".." climb out of it: the link would expose a file the
+            # inventory never walked.
+            print(f"skipping {row['rel_path']!r}: not a path under the source root", file=sys.stderr)
+            outside += 1
+            continue
+        src = root / rel
+        if not src.is_file():
+            # Moved or deleted since the inventory: a link to it would dangle (kohya fails or skips it) and its
+            # caption would describe no image. Not kept, so an earlier export's pair for it is pruned below.
+            print(f"skipping {row['rel_path']!r}: the source image is missing", file=sys.stderr)
+            missing += 1
+            continue
         out_dir = dest / row["name"]
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
         image_out = out_dir / f"{stem}{src.suffix.lower()}"
         # exists() follows links: drop a dangling or stale link, or a stale copy, from an earlier export so it is
-        # made again.
+        # made again. A symlink export also replaces any copy an earlier --copy export left, stale or not.
         stale_link = image_out.is_symlink() and (
             args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src
         )
-        if stale_link or (args.copy and _stale_copy(image_out, src)):
+        old_copy = not image_out.is_symlink() and image_out.is_file()
+        if stale_link or (old_copy and (not args.copy or _stale_copy(image_out, src))):
             image_out.unlink()
         if not image_out.exists():
             if args.copy:
@@ -760,6 +819,12 @@ def cmd_export(args: argparse.Namespace) -> None:
         written += 1
     pruned = _prune_export(dest, names_in_scope, kept)
     note = f", removed {pruned} files an earlier export left that this selection excludes" if pruned else ""
+    if missing:
+        note += f", skipped {missing} whose source image is missing"
+    if outside:
+        note += f", skipped {outside} whose path is outside the source root"
+    if unsafe:
+        note += f", skipped {len(unsafe)} whose name or shoot_id is not one path part"
     print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
 
 

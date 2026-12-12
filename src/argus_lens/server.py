@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import json
 import math
 import os
@@ -13,14 +12,17 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 try:
     from argus_cortex.auth import bearer
     from argus_cortex.limits import BadInput, TooLarge, read_upload
-    from argus_cortex.server import WriteGuard, cross_site_refuse, env_flag
+    from argus_cortex.peers import peer_token_env
+    from argus_cortex.server import WriteGuard, api_token, api_token_required, cross_site_refuse, env_flag
     from argus_cortex.service import install_health
+    from argus_cortex.settings import Setting
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel
@@ -39,10 +41,10 @@ from argus_lens.assembly.profiles import available_profiles
 from argus_lens.backends.replay import ReplayMiss
 from argus_lens.connectors.base import AssetRef
 from argus_lens.connectors.filesystem import IMAGE_SUFFIXES
-from argus_lens.connectors.immich import ImmichSink, ImmichSource
+from argus_lens.connectors.immich import LENS_TAG, ImmichSink, ImmichSource
 from argus_lens.connectors.xmp import XmpSink
 from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
-from argus_lens.openai_compat import create_openai_router
+from argus_lens.openai_compat import _EnginePool, create_openai_router
 from argus_lens.types import (
     BACKEND_TOKEN_BUDGETS,
     CAPTION_TARGET_STYLES,
@@ -63,20 +65,19 @@ _PULL_CONCURRENCY = 4  # parallel Immich downloads per /immich/pull request
 _LOCALHOST_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 # Per-file cap on uploaded images and manifests, in MB (LENS_MAX_UPLOAD_MB).
 DEFAULT_MAX_UPLOAD_MB = 50.0
-# /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503) unless
-# create_app is told the server listens on loopback only (ADR 0016).
+# /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503), whatever
+# the bind address: no request tells a caller behind a same-host proxy from a local one (ADR 0019).
 _ADMIN_TOKEN_VAR = "ARGUS_ADMIN_TOKEN"
-
-
-def is_loopback_host(host: str) -> bool:
-    """Whether a bind address listens on loopback only (``127.0.0.1``, ``::1``, ``localhost``)."""
-    host = host.strip().strip("[]").lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+_ADMIN_UNLOAD_PATH = "/admin/unload"
+# Every other route that isn't a read takes Authorization: Bearer $ARGUS_LENS_API_TOKEN, cortex's server.api_token
+# (cortex ADR-0012, lens ADR 0020). With it unset those routes are closed (503) on every bind address;
+# create_app(open_without_token=True) is for tests and an embedder with its own auth. LENS_API_TOKEN, the name lens used first, is still read.
+API_TOKEN = Setting(
+    peer_token_env("lens"),  # ARGUS_LENS_API_TOKEN: one suite-file line configures lens and its callers
+    "Bearer token every route that is not a read needs (each POST but /admin/unload).",
+    aliases=("LENS_API_TOKEN",),
+    secret=True,
+)
 
 
 class CaptionURLRequest(BaseModel):
@@ -122,10 +123,20 @@ class ImmichPullRequest(BaseModel):
 
 
 class ImmichCaptionRequest(BaseModel):
-    """Caption an Immich album's assets in memory, optionally writing back."""
+    """Caption an Immich album's assets (or the whole library's) in memory, optionally writing back.
 
-    album_id: str
+    Name an ``album_id``, or set ``library`` to caption every image in the
+    library; ``since`` (ISO 8601) then keeps only assets updated after it.
+    ``write_back_mode`` says which assets a write-back may touch: ``missing``
+    (only assets with no description), ``refresh`` (the default: those, and
+    assets whose description lens wrote) or ``overwrite`` (every asset).
+    """
+
+    album_id: str | None = None
+    library: bool = False
+    since: str | None = None
     asset_ids: list[str] | None = None
+    write_back_mode: Literal["missing", "refresh", "overwrite"] = "refresh"
     trigger_word: str = ""
     target_style: str = "photo"
     target_category: str = "identity"
@@ -137,6 +148,15 @@ class ImmichCaptionRequest(BaseModel):
     prose_enrichment: bool = True
     write_back: bool = False
     write_xmp: bool = False
+
+
+def _is_iso_timestamp(value: str) -> bool:
+    """Whether *value* is an ISO 8601 date-time with a date and a time (``2026-12-01T00:00:00Z``)."""
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return "T" in value.upper()
 
 
 def _immich_config() -> tuple[str, str]:
@@ -666,6 +686,20 @@ async def _read_upload(upload: UploadFile, max_bytes: int, what: str = "upload")
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _decode_error(data: bytes) -> Exception | None:
+    """Fully decode *data* as an image: None if it decodes, else the error. Blocking, so callers run it in a thread."""
+    try:
+        Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as exc:
+        return exc
+    return None
+
+
+def _decodable(payloads: list[bytes]) -> list[bool]:
+    """Whether each of *payloads* decodes as an image (blocking: one worker-thread call checks the whole request)."""
+    return [_decode_error(data) is None for data in payloads]
+
+
 def create_app(
     default_backend: str = "hybrid",
     cors: bool = False,
@@ -675,7 +709,7 @@ def create_app(
     read_only: bool | None = None,
     allowed_backends: list[str] | None = None,
     trusted_hosts: list[str] | None = None,
-    admin_open_without_token: bool = False,
+    open_without_token: bool = False,
     **kwargs: Any,
 ) -> FastAPI:
     """Create a FastAPI application for image captioning.
@@ -684,17 +718,27 @@ def create_app(
     ``LENS_CORS_ORIGINS``, comma-separated) allow-lists other origins, and
     *cors_allow_any* is a credential-less wildcard. Whatever CORS allows, a
     cross-site write (POST from a browser page on another origin) is refused
-    unless that origin is named: the caption endpoints write sidecars and have
-    no auth. A browser page served from this server's own host:port may write
+    unless that origin is named: the caption endpoints write sidecars, and a
+    browser sends a cross-site form post without asking. A browser page served from this server's own host:port may write
     when that host is an IP literal or ``localhost``; a server reached by a DNS
     name (``http://morpheus:8100``) must name it in *trusted_hosts* (or
     ``LENS_TRUSTED_HOSTS``, comma-separated host names, no port), because a
     bare hostname match is what DNS rebinding forges.
 
     ``/admin/unload`` requires ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``. With
-    the variable unset it answers 503, unless *admin_open_without_token* is set:
-    ``argus-lens serve`` sets it only when it binds a loopback address, so no
-    unconfigured server that the network can reach unloads models for anyone.
+    the variable unset it answers 503 on every server, loopback-bound ones
+    included, so no unconfigured server unloads models for anyone (ADR 0019).
+
+    Every other route that is not a read (each ``POST``: the caption, folder,
+    manifest, URL, Immich and ``/v1/chat/completions`` endpoints) requires
+    ``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (``LENS_API_TOKEN`` is
+    still read), checked by cortex's ``server.api_token``. With it unset those
+    routes answer 503 on every server, loopback-bound ones included, so no
+    unconfigured server captions or writes sidecars for anyone (ADR 0020).
+    *open_without_token* is for an embedder that does its own authentication
+    in front of the app, and for tests; ``argus-lens serve`` never sets it. With
+    the variable set the token is required whatever *open_without_token* says.
+    ``/health`` reports which holds as ``api_token_required``.
 
     *read_only* (or ``LENS_READ_ONLY=1``) refuses every request that would
     write: ``.txt``/``.xmp`` sidecars, Immich pulls to disk and Immich
@@ -722,13 +766,20 @@ def create_app(
         # A self-hosted remote model iris doesn't manage is a warning (#200); off the loop, never blocking startup.
         asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
         async with aregistered(engine.coordinator):
-            yield
+            try:
+                yield
+            finally:
+                await asyncio.to_thread(_shutdown_engines)
 
     app = FastAPI(
         title="Argus Lens",
         description="Structured image captioning API",
         version="0.1.0",
         lifespan=lifespan,
+        # On every route, present and future: only reads and /admin/unload (its own token) pass without it.
+        dependencies=[
+            Depends(api_token(API_TOKEN, open_without_token=open_without_token, exempt_paths=(_ADMIN_UNLOAD_PATH,)))
+        ],
     )
 
     if cors_origins is None and (env_origins := os.environ.get("LENS_CORS_ORIGINS")):
@@ -834,6 +885,30 @@ def create_app(
             return engine
         return await asyncio.to_thread(_engine_for_sync, name)
 
+    def _all_engines() -> list[tuple[str, ArgusLens]]:
+        """Every engine this server holds: the caption pool's and the /v1 router's (``v1:<model>``)."""
+        # A snapshot without engines_lock, which a first-use backend build holds for seconds: /health runs on the loop.
+        return list(engines.items()) + [(f"v1:{model}", eng) for model, eng in v1_pool.engines().items()]
+
+    def _shutdown_engines() -> None:
+        """At shutdown: let running captions finish, unload every model, then close the shared lineage recorder.
+
+        The engines drain side by side, so the wait is one drain timeout, not one per engine; the recorder is
+        closed once, after all of them, as they share it.
+        """
+        pool = [eng for _, eng in _all_engines()]
+        if pool:
+            from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+            with ThreadPoolExecutor(max_workers=len(pool), thread_name_prefix="lens-close") as closer:
+                for future in [closer.submit(eng.close, close_recorder=False) for eng in pool]:
+                    try:
+                        future.result()
+                    except Exception as exc:  # noqa: BLE001 - one engine's failure must not leave the rest loaded
+                        logger.warning("engine_close_failed", error=str(exc))
+        if recorder is not None:
+            recorder.close()
+
     # Root for GET /folders browsing + relative folder captioning (UI folder picker).
     default_source = source_root or os.environ.get("LENS_SOURCE_PATH")
     if read_only is None:
@@ -850,14 +925,16 @@ def create_app(
     # OpenAI-compatible /v1 endpoints (Frigate GenAI provider).
     # Always mounted — Frigate's genai block uses POST /v1/chat/completions.
     # Engine kwargs are forwarded so model_dir / florence_model_id are honoured.
-    app.include_router(create_openai_router(allowed_backends=allowed, **kwargs), prefix="/v1")
+    v1_pool = _EnginePool(**kwargs)
+    app.include_router(create_openai_router(allowed_backends=allowed, pool=v1_pool, **kwargs), prefix="/v1")
 
     _STATE_RANK = {"unloaded": 0, "cpu": 1, "gpu": 2}
 
     def _resident_health() -> dict[str, Any]:
         """cortex's ``ResidentHealth`` fields over every pooled engine, which argus-iris reads: the furthest-loaded
-        engine's ``model_state``, ``busy`` while any caption runs, and the most recent use as ``idle_s``."""
-        pool = list(engines.values())
+        engine's ``model_state``, ``busy`` while any caption runs, and the most recent use as ``idle_s``. The /v1
+        router's engines count too: a Frigate caption holds VRAM like any other."""
+        pool = [eng for _, eng in _all_engines()]
         idles = [i for i in (eng.idle_s for eng in pool) if i is not None]
         return {
             "model_state": max((eng.model_state for eng in pool), key=_STATE_RANK.__getitem__),
@@ -888,15 +965,19 @@ def create_app(
         (``null`` = any registered backend). ``gpu`` describes the default
         engine; ``gpu.resident`` lists every backend whose model is loaded,
         including ones a request switched to (#107).
+
+        ``api_token_required`` tells a client whether its POSTs need
+        ``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (ADR 0020).
         """
         immich = _immich_configured()
         gpu = await asyncio.to_thread(engine.vram_status)
-        gpu["resident"] = sorted(name for name, eng in list(engines.items()) if eng.loaded)
+        gpu["resident"] = sorted(name for name, eng in _all_engines() if eng.loaded)
         return {
             **_resident_health(),
             "backend": default_name,
             "allowed_backends": sorted(allowed) if allowed is not None else None,
             "source_root": str(Path(default_source).resolve()) if default_source else None,
+            "api_token_required": api_token_required(API_TOKEN, open_without_token),
             "immich": immich,
             "immich_write_back": immich and not read_only,
             "gpu": gpu,
@@ -920,26 +1001,28 @@ def create_app(
         extra=_health_fields,
     )
 
-    require_admin = bearer(_ADMIN_TOKEN_VAR, open_when_unset=admin_open_without_token)
+    # A reverse proxy or tunnel on this host makes every caller arrive from loopback, with or without a forwarding
+    # header, so neither the bind address nor the request can earn an exemption: no token, no unload (ADR 0019).
+    require_admin = bearer(_ADMIN_TOKEN_VAR)
 
-    @app.post("/admin/unload", dependencies=[Depends(require_admin)])
+    @app.post(_ADMIN_UNLOAD_PATH, dependencies=[Depends(require_admin)])
     async def admin_unload() -> dict[str, Any]:
         """Unload the model to free VRAM for a co-resident GPU tenant (#37).
 
         The model reloads lazily on the next caption. Needs ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``; with
-        the variable unset it is a 503, except on a server bound to loopback only (``admin_open_without_token``).
-        Every engine is unloaded, including backends a request switched to;
+        the variable unset it is a 503, on every server (ADR 0019).
+        Every engine is unloaded, including backends a request switched to and the /v1 router's;
         ``unloaded`` is true when any of them freed a model. The reply is cortex's ``ResidentActionReply``
         (``model_state`` after the call); while a caption runs it is 409 with a ``ResidentBusyReply`` and nothing
         is unloaded.
         """
-        active = sum(eng.active for eng in list(engines.values()))
+        active = sum(eng.active for _, eng in _all_engines())
         if active:
             return JSONResponse(status_code=409, content={"status": "busy", "active": active})
 
         def _unload_all() -> bool:
             """Unload each pooled engine; True if any was resident."""
-            return any([eng.unload() for eng in list(engines.values())])
+            return any([eng.unload() for _, eng in _all_engines()])
 
         unloaded = await asyncio.to_thread(_unload_all)
         return {
@@ -1017,10 +1100,10 @@ def create_app(
         """
         eng = await _engine_for(backend)
         data = await _read_upload(file, max_upload, f"upload {file.filename or 'image'!r}")
-        try:
-            Image.open(io.BytesIO(data)).convert("RGB")
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid image: {exc}") from exc
+        # A full decode of a large upload takes seconds: off the event loop, like the caption call.
+        error = await asyncio.to_thread(_decode_error, data)
+        if error is not None:
+            raise HTTPException(status_code=400, detail=f"Invalid image: {error}") from error
 
         # Pass the original bytes (not a decoded PIL) so the engine can key a
         # replay lookup on the file's sha256 — the content id cortex records.
@@ -1099,16 +1182,12 @@ def create_app(
         un-recorded image doesn't discard the captions that did resolve (#48).
         """
         eng = await _engine_for(backend)
-        payloads: list[bytes] = []
-        names: list[str] = []
-        for f in files:
-            data = await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}")
-            try:
-                Image.open(io.BytesIO(data)).convert("RGB")
-            except Exception:
-                continue
-            payloads.append(data)
-            names.append(f.filename or "image")
+        uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
+        # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
+        ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
+        kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
+        payloads = [data for data, _ in kept]
+        names = [f.filename or "image" for _, f in kept]
         # Results/errors are keyed by name: two uploads sharing a filename (or
         # both sent without one) must not collapse into a single entry.
         names = _unique_names(names)
@@ -1151,16 +1230,12 @@ def create_app(
     ) -> StreamingResponse:
         """Caption uploaded images, streaming one NDJSON result line per image."""
         eng = await _engine_for(backend)  # before streaming starts, so a bad name is a 400
-        payloads: list[bytes] = []
-        names: list[str] = []
-        for f in files:
-            data = await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}")
-            try:
-                Image.open(io.BytesIO(data)).convert("RGB")
-            except Exception:
-                continue
-            payloads.append(data)
-            names.append(f.filename or "image")
+        uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
+        # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
+        ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
+        kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
+        payloads = [data for data, _ in kept]
+        names = [f.filename or "image" for _, f in kept]
         # As in /caption/batch: duplicate filenames get distinct line names.
         names = _unique_names(names)
 
@@ -1595,11 +1670,20 @@ def create_app(
 
         Each asset is fetched via the Immich API (no disk writes) and captioned
         with the requested target profile. Streams one ``{type:"progress",
-        done, total, asset_id, name, final_caption|error}`` line per asset,
-        then a final ``{type:"complete", total, captioned, failed}`` line.
+        done, total, asset_id, name, final_caption|error|skipped}`` line per asset,
+        then a final ``{type:"complete", total, captioned, failed, skipped}``
+        line. ``album_id`` names the album; ``library: true`` takes every image
+        in the library instead, and ``since`` only those updated after it.
+
         When ``write_back`` is true, the caption is pushed back to Immich as
-        the asset description, with the raw tags (when available) as keywords;
-        if only the write-back step fails, the progress line keeps
+        the asset description, with the raw tags (when available) as keywords
+        and the ``argus-lens`` tag that marks the description as lens's. A
+        description a person wrote is never replaced unless asked (ADR 0021):
+        ``write_back_mode`` is ``missing`` (only an asset with no description
+        is captioned and written), ``refresh`` (the default: also one whose
+        description lens wrote) or ``overwrite`` (every asset). An asset left
+        alone is a ``{..., skipped: <why>}`` progress line, decided before any
+        captioning. If only the write-back step fails, the progress line keeps
         ``final_caption`` alongside ``error`` (and counts as failed).
 
         ``write_xmp`` is rejected here (400): assets are fetched via the Immich
@@ -1618,6 +1702,19 @@ def create_app(
                     "with write_xmp=true (or use write_back to store captions in Immich itself)."
                 ),
             )
+        if req.library == bool(req.album_id):
+            raise HTTPException(
+                status_code=400, detail="name an album_id, or set library to true for the whole library; not both"
+            )
+        if not req.library and req.since is not None:
+            raise HTTPException(status_code=400, detail="since applies to a library run: set library to true")
+        if req.library and req.asset_ids is not None:
+            raise HTTPException(status_code=400, detail="asset_ids select from an album: name an album_id")
+        if req.since is not None and not _is_iso_timestamp(req.since):
+            # Checked here: Immich's refusal of it would come back as a 502, which a scheduler retries.
+            raise HTTPException(
+                status_code=400, detail="since must be an ISO 8601 timestamp, e.g. 2026-12-01T00:00:00Z"
+            )
         _refuse_if_read_only(req.write_back, "Immich write-back")
         eng = await _engine_for(req.backend)
         url, api_key = _immich_config()
@@ -1632,14 +1729,39 @@ def create_app(
 
         try:
             try:
-                assets = await asyncio.to_thread(_immich_album_assets, source, req.album_id, req.asset_ids)
+                if req.library:
+                    assets = await asyncio.to_thread(source.list_library_assets, req.since)
+                else:
+                    assets = await asyncio.to_thread(_immich_album_assets, source, req.album_id, req.asset_ids)
             except _IMMICH_UPSTREAM_ERRORS as exc:
                 raise _immich_502(exc) from exc
         except BaseException:  # the stream has not taken the clients yet: close them on any way out
             _close()
             raise
         total = len(assets)
-        logger.info("immich_caption_start", album_id=req.album_id, total=total, write_back=req.write_back)
+        logger.info(
+            "immich_caption_start",
+            album_id=req.album_id,
+            library=req.library,
+            total=total,
+            write_back=req.write_back,
+            write_back_mode=req.write_back_mode if req.write_back else None,
+        )
+
+        def _kept_description(ref: AssetRef) -> str | None:
+            """Why a write-back must leave *ref* alone, or None when it may write (ADR 0021).
+
+            Asked before the caption is computed, so an asset that is kept costs one read and no GPU work.
+            ``overwrite`` asks Immich nothing.
+            """
+            if req.write_back_mode == "overwrite":
+                return None
+            state = source.asset_state(ref)
+            if not state["description"]:
+                return None
+            if LENS_TAG in state["tags"]:
+                return None if req.write_back_mode == "refresh" else "has a description lens wrote"
+            return "has a description lens did not write"
 
         def _caption_one(asset: dict[str, Any]) -> dict[str, Any]:
             """Fetch, caption, and optionally write back one asset.
@@ -1652,6 +1774,17 @@ def create_app(
             before the tag upsert), so the line must not read as a no-op.
             """
             ref = AssetRef(id=asset["id"])
+            if sink is not None:
+                try:
+                    kept = _kept_description(ref)
+                except Exception as exc:  # noqa: BLE001 - never write to an asset whose description is unknown
+                    return {
+                        "asset_id": asset["id"],
+                        "name": asset["name"],
+                        "error": f"could not read the asset's description, so nothing was written: {exc}",
+                    }
+                if kept is not None:
+                    return {"asset_id": asset["id"], "name": asset["name"], "skipped": kept}
             try:
                 # Pass the original bytes (not a decoded PIL) so the engine can
                 # key a replay lookup on the file's sha256 — the content id
@@ -1676,7 +1809,11 @@ def create_app(
             outcome = {"asset_id": asset["id"], "name": asset["name"], "final_caption": result.final_caption}
             if sink is not None:
                 try:
-                    sink.write(ref, keywords=_parse_keywords(result.raw_tags), description=result.final_caption)
+                    # The marker tag goes on only with a description: it says "lens wrote this description".
+                    marker = [LENS_TAG] if result.final_caption else []
+                    sink.write(
+                        ref, keywords=[*_parse_keywords(result.raw_tags), *marker], description=result.final_caption
+                    )
                 except Exception as exc:  # noqa: BLE001 - report per-asset, keep going
                     outcome["error"] = f"write_back failed (caption computed; description may already be set): {exc}"
             return outcome
@@ -1687,6 +1824,7 @@ def create_app(
             """Yield a progress line per asset, then a final completion summary line."""
             captioned = 0
             failed = 0
+            skipped = 0
             try:
                 for i, asset in enumerate(assets):
                     # Fetch + caption + write-back is blocking network/GPU work —
@@ -1694,11 +1832,14 @@ def create_app(
                     outcome = await clients.run(_caption_one, asset)
                     if "error" in outcome:
                         failed += 1
+                    elif "skipped" in outcome:
+                        skipped += 1
                     else:
                         captioned += 1
                     yield json.dumps({"type": "progress", "done": i + 1, "total": total, **outcome}) + "\n"
-                logger.info("immich_caption_done", captioned=captioned, failed=failed)
-                yield json.dumps({"type": "complete", "total": total, "captioned": captioned, "failed": failed}) + "\n"
+                logger.info("immich_caption_done", captioned=captioned, failed=failed, skipped=skipped)
+                summary = {"total": total, "captioned": captioned, "failed": failed, "skipped": skipped}
+                yield json.dumps({"type": "complete", **summary}) + "\n"
             finally:
                 clients.release()  # a caption still in its thread finishes its write-back before the clients close
 

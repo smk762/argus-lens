@@ -6,7 +6,8 @@ One more is optional:
 
     LENS_TEST_LIGHTBOX_DATA   a baked argus-lightbox fixture directory (``index.json`` and its thumbnails)
 
-The stack tests use their own bucket and delete it afterwards.
+The stack tests use their own bucket and delete it afterwards, with the asset rows that point into it; other rows on
+the stack are left alone.
 """
 
 from __future__ import annotations
@@ -180,30 +181,69 @@ def _open(flavour: str, transport: Any = None) -> _Store:
     return _Store(exporter, exporter._exporter._client, bucket=BUCKET)
 
 
-def _remove_bucket(store: _Store) -> None:
-    """Delete the test bucket and everything in it, if it exists."""
+def _remove_bucket(store: _Store) -> list[str]:
+    """Delete the test bucket and everything in it, if it exists; return the top-level keys it held.
+
+    The listing is paged (one ``list()`` returns a page, 100 entries by default), and ``empty_bucket`` removes every
+    object, nested ones included, before the bucket is deleted: a bucket left non-empty can't be deleted, and the
+    next run would start on stale objects.
+    """
     storage = store.client.storage
+    names: list[str] = []
     try:
-        names = [item["name"] for item in store.exporter.run(storage.from_(BUCKET).list())]
-        if names:
-            store.exporter.run(storage.from_(BUCKET).remove(names))
+        offset, page_size = 0, 1000
+        while True:
+            page = store.exporter.run(storage.from_(BUCKET).list(None, {"limit": page_size, "offset": offset}))
+            names += [item["name"] for item in page if item.get("id")]  # a folder entry has no id
+            offset += len(page)
+            if len(page) < page_size:
+                break
+        store.exporter.run(storage.empty_bucket(BUCKET))
         store.exporter.run(storage.delete_bucket(BUCKET))
     except StorageApiError as error:
         if str(error.status) != "404":
             raise
+    return names
+
+
+def _remove_own_assets(store: _Store, keys: list[str]) -> None:
+    """Delete only the asset rows whose thumbnail is one of *keys* (this test bucket's), not the rest of the table.
+
+    The bucket is this module's alone, so a row pointing into it was written here; captions and their children go
+    with it (ON DELETE CASCADE). Anything else on the stack, a developer's data or another run's, is left alone.
+    """
+    if keys:
+        table = store.client.schema("lens").table("asset")
+        store.exporter.run(table.delete(returning="minimal").in_("thumbnail_key", keys).execute())
+
+
+def _own(rows: list[dict[str, Any]], shas: Any) -> list[dict[str, Any]]:
+    """The rows of *rows* for the assets in *shas*: the table may hold other data."""
+    return [row for row in rows if row["sha256"] in shas]
 
 
 @pytest.fixture(params=FLAVOURS)
 def store(request):
-    """A store of each flavour on a fresh bucket in the local stack; the bucket and rows are removed afterwards."""
+    """A store of each flavour on a fresh bucket in the local stack; the bucket and its rows are removed afterwards."""
     opened = _open(request.param)
-    _remove_bucket(opened)
+    _remove_own_assets(opened, _remove_bucket(opened))  # a run that died before its teardown
     opened.ensure_bucket()
     yield opened
-    _remove_bucket(opened)
-    client = opened.client
-    opened.exporter.run(client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute())
+    _remove_own_assets(opened, _remove_bucket(opened))
     opened.exporter.close()
+
+
+@needs_stack
+def test_teardown_removes_a_bucket_with_nested_objects(store) -> None:
+    """A nested object (a folder entry in the top-level listing) doesn't stop the teardown deleting the bucket."""
+    key = store.put(THUMB)
+    files = store.client.storage.from_(BUCKET)
+    store.exporter.run(files.upload("nested/dir/x.jpg", THUMB, {"content-type": "image/jpeg"}))
+    assert key in _remove_bucket(store)
+    with pytest.raises(StorageApiError) as caught:
+        store.exporter.run(store.client.storage.get_bucket(BUCKET))
+    assert str(caught.value.status) in ("400", "404")  # gone
+    store.ensure_bucket()  # the fixture's own teardown expects a bucket
 
 
 @needs_stack
@@ -224,12 +264,12 @@ def test_stack_put_get_and_exists(store) -> None:
 @needs_stack
 def test_stack_replayed_and_repeated_uploads_leave_one_object(store) -> None:
     """Every upload is delivered and its response lost, then replayed: still one object per thumbnail."""
-    transport = _DropFirstResponse(by_body=False)
+    transport = _DropFirstResponse()
     flaky = _open(store.exporter.flavour, transport)
     flaky.ensure_bucket()  # the replayed create is answered "already exists"
     assert flaky.put(THUMB) == thumbnail_key(THUMB)
-    assert flaky.put(THUMB) == thumbnail_key(THUMB)  # and a plain repeat
-    assert transport.dropped == 2  # the bucket creation and the first upload
+    assert flaky.put(THUMB) == thumbnail_key(THUMB)  # and a plain repeat, itself dropped and replayed
+    assert transport.dropped == 3  # the bucket creation and both uploads
     listed = store.exporter.run(store.client.storage.from_(BUCKET).list())
     assert [item["name"] for item in listed] == [thumbnail_key(THUMB)]
     assert store.get(thumbnail_key(THUMB)) == THUMB
@@ -277,7 +317,7 @@ def test_stack_asset_rows_reference_stored_thumbnails(store) -> None:
         key = store.put(thumbs[asset.sha256])
         rows.append(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), result))
     store.exporter.write_many(rows)
-    assets = store.exporter.read_rows("asset")
+    assets = _own(store.exporter.read_rows("asset"), thumbs)
     assert len(assets) == len(thumbs)
     for row in assets:
         assert row["thumbnail_key"] == thumbnail_key(thumbs[row["sha256"]])
@@ -311,7 +351,27 @@ def test_stack_lightbox_fixture_round_trips_with_its_thumbnails(store) -> None:
         )  # fmt: skip
         rows.append(result_to_rows(asset, results[photo["sha256"]]))
     assert store.exporter.write_many(rows) == len(photos)
-    assert {sha: result for sha, _, result in store.exporter.read_results()} == results
-    for row in store.exporter.read_rows("asset"):
+    assert {sha: result for sha, _, result in store.exporter.read_results() if sha in results} == results
+    for row in _own(store.exporter.read_rows("asset"), thumbs):
         assert store.get(row["thumbnail_key"]) == thumbs[row["sha256"]]
         assert not any("gps" in key.lower() for key in row["exif"])
+
+
+@needs_stack
+def test_stack_teardown_leaves_other_assets_alone(store) -> None:
+    """The fixture's cleanup removes the rows that point into its bucket, never a row someone else wrote."""
+    (mine, mine_result), (other, other_result) = _dataset()[:2]
+    store.exporter.write_many(
+        [
+            result_to_rows(dataclasses.replace(mine, thumbnail_key=store.put(THUMB)), mine_result),
+            result_to_rows(dataclasses.replace(other, thumbnail_key=None), other_result),
+        ]
+    )
+    try:
+        _remove_own_assets(store, _remove_bucket(store))
+        left = {row["sha256"] for row in store.exporter.read_rows("asset")}
+        assert other.sha256 in left and mine.sha256 not in left
+    finally:
+        table = store.client.schema("lens").table("asset")
+        store.exporter.run(table.delete(returning="minimal").eq("sha256", other.sha256).execute())
+        store.ensure_bucket()  # the fixture's teardown expects its bucket

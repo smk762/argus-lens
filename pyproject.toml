@@ -39,20 +39,20 @@ dependencies = [
     # (URL fetches; [remote] brings httpx). Capped below the next minor: cortex is pre-1.0,
     # where a minor bump may break. The GPU extras add [remote] (the broker
     # client, httpx) and [yaml] (reads gpu-tenant.yaml).
-    "argus-cortex[remote]>=0.18.1,<0.19",
+    "argus-cortex[remote]>=0.20.0,<0.21",
 ]
 
 [project.optional-dependencies]
 wd14 = ["onnxruntime>=1.16", "numpy>=1.24"]
-wd14-gpu = ["onnxruntime-gpu>=1.16", "numpy>=1.24", "argus-cortex[gpu,remote,yaml]>=0.18.1,<0.19"]
-torch = ["torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.18.1,<0.19"]
-local = ["onnxruntime>=1.16", "numpy>=1.24", "torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.18.1,<0.19"]
+wd14-gpu = ["onnxruntime-gpu>=1.16", "numpy>=1.24", "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
+torch = ["torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
+local = ["onnxruntime>=1.16", "numpy>=1.24", "torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
 openai = ["openai>=1.30"]
 replicate = ["replicate>=0.25"]
 replay = ["psycopg[binary]>=3.1"]
 # Record captions into the cortex lineage store (LENS_RECORD_LINEAGE=1); the S3
 # extra lets it also put the original bytes in the blob store.
-lineage = ["argus-cortex[postgres,s3]>=0.18.1,<0.19"]
+lineage = ["argus-cortex[postgres,s3]>=0.20.0,<0.21"]
 cli = ["typer>=0.12", "rich>=13.0"]
 # The Postgres dataset exporter (exporters.postgres): psycopg only, no cortex store layer.
 postgres = ["psycopg[binary]>=3.1"]
@@ -62,9 +62,20 @@ eval = ["torch>=2.1", "transformers>=4.46"]
 # argus-cortex[server]: the shared cross-site write guard (argus_cortex.server)
 # and the admin bearer check (argus_cortex.auth); uploads are capped with
 # argus_cortex.limits.
-server = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.7", "argus-cortex[server]>=0.18.1,<0.19"]
+#
+# fastapi 0.165.0 and 0.165.1 call opentelemetry._logs.get_logger with three
+# positional arguments. opentelemetry-api 1.46.0 made those keyword-only, so a
+# request raises TypeError in fastapi/telemetry/_asgi.py. 1.45.x and 1.46.1
+# still take the positional form (argus-echo pins 1.45.2). Drop only 1.46.0.
+server = [
+    "fastapi>=0.110",
+    "opentelemetry-api>=1.44.0,!=1.46.0",
+    "uvicorn>=0.27",
+    "python-multipart>=0.0.7",
+    "argus-cortex[server]>=0.20.0,<0.21",
+]
 all = [
-    "argus-cortex[gpu,remote,yaml]>=0.18.1,<0.19",
+    "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21",
     "onnxruntime>=1.16",
     "numpy>=1.24",
     "torch>=2.1",
@@ -75,13 +86,14 @@ all = [
     "psycopg[binary]>=3.1",
     "typer>=0.12",
     "rich>=13.0",
-    "argus-cortex[server]>=0.18.1,<0.19",
-    "argus-cortex[postgres,s3]>=0.18.1,<0.19",
+    "argus-cortex[server]>=0.20.0,<0.21",
+    "argus-cortex[postgres,s3]>=0.20.0,<0.21",
     "fastapi>=0.110",
+    "opentelemetry-api>=1.44.0,!=1.46.0",
     "uvicorn>=0.27",
     "python-multipart>=0.0.7",
 ]
-dev = ["pytest>=8.0", "argus-cortex[remote,yaml]>=0.18.1,<0.19", "pytest-asyncio>=0.23", "ruff==0.15.16", "interrogate>=1.7", "httpx2>=2.7"]
+dev = ["pytest>=8.0", "argus-cortex[remote,yaml]>=0.20.0,<0.21", "pytest-asyncio>=0.23", "ruff==0.15.16", "interrogate>=1.7", "httpx2>=2.7"]
 
 [project.scripts]
 argus-lens = "argus_lens.cli:app"
@@ -98,6 +110,11 @@ Changelog = "https://github.com/smk762/argus-lens/blob/main/CHANGELOG.md"
 # 0.13.4 removed the compromised emSign root from uv's own trust store.
 # 0.13.5 also ships CPython builds whose bundled pip is 26.2.2.
 required-version = ">=0.13.5"
+# A dependency cooldown: resolve no release younger than a week, so a malicious or broken upload has time to be
+# caught and yanked first.
+exclude-newer = "7 days"
+# argus-cortex is this suite's own library, released in step with lens, so it is exempt.
+exclude-newer-package = { argus-cortex = false }
 
 [tool.hatch.version]
 source = "vcs"

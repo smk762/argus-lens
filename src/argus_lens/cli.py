@@ -526,7 +526,9 @@ def eval_command(
 def serve(
     port: int = Option(8080, "--port", "-p", help="Port to listen on"),
     host: str = Option(
-        "127.0.0.1", "--host", help="Host to bind to (0.0.0.0 exposes the unauthenticated API to the network)"
+        "127.0.0.1",
+        "--host",
+        help="Host to bind to. Every POST needs ARGUS_LENS_API_TOKEN as a bearer token, on any host",
     ),
     backend: str = Option(
         "hybrid", "--backend", "-b", envvar="ARGUS_BACKEND", help="Default backend for /caption endpoints"
@@ -558,7 +560,12 @@ def serve(
           enabled: true
           provider: openai
           base_url: http://<this-host>:<port>/v1
+          api_key: <ARGUS_LENS_API_TOKEN>
           model: argus-hybrid
+
+    Every POST endpoint needs ARGUS_LENS_API_TOKEN (or the older
+    LENS_API_TOKEN) as a bearer token, on every --host including 127.0.0.1,
+    and answers 503 until it is set. Frigate sends its api_key that way.
     """
     try:
         import uvicorn
@@ -567,12 +574,21 @@ def serve(
         raise typer.Exit(1) from _exc
 
     from argus_cortex import settings
+    from argus_cortex.server import api_token_required
 
-    from argus_lens.server import create_app, is_loopback_host
+    from argus_lens.server import API_TOKEN, create_app
 
     # Shared values kept in the suite file (HF_TOKEN, CORTEX_PG_URL, a cloud key) reach the code that reads
     # os.environ. Only unset variables are filled, so this service's own environment still wins.
     settings.apply()
+    # The bind address earns no exemption: a same-host proxy or tunnel makes every caller arrive from loopback
+    # (ADR 0020, as ADR 0019 for /admin/unload). The server still starts, so /health answers.
+    if not api_token_required(API_TOKEN, open_without_token=True):
+        typer.echo(
+            f"{API_TOKEN.name} is not set: every POST endpoint (caption, folder, manifest, URL, Immich, /v1) "
+            "answers 503 until it is set. Callers send it as Authorization: Bearer.",
+            err=True,
+        )
     app = create_app(
         default_backend=backend,
         cors=cors,
@@ -581,8 +597,6 @@ def serve(
         source_root=source_root,
         read_only=read_only or None,
         allowed_backends=allow_backend or None,
-        # Without ARGUS_ADMIN_TOKEN, /admin/unload stays open only to a server nothing off this machine can reach.
-        admin_open_without_token=is_loopback_host(host),
     )
     uvicorn.run(app, host=host, port=port)
 

@@ -381,7 +381,7 @@ def _replay_client(rows: dict[tuple[str, str], tuple]) -> Any:
 
     from argus_lens.server import create_app
 
-    return TestClient(create_app(default_backend=_backend_with(rows)))
+    return TestClient(create_app(open_without_token=True, default_backend=_backend_with(rows)))
 
 
 def test_server_caption_returns_recorded_caption() -> None:
@@ -439,6 +439,33 @@ def test_server_batch_skips_undecodable_and_keeps_good() -> None:
     assert "good.png" in results
     assert results["good.png"]["final_caption"] == _RECORDED_ROW[0]
     assert "bad.jpg" not in results  # undecodable file skipped, not a 500
+
+
+@pytest.mark.parametrize("route", ["/caption", "/caption/batch", "/caption/stream"])
+def test_server_upload_decode_check_runs_off_the_event_loop(route: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The full decode that validates an upload runs in a worker thread, never on the event loop, so a large
+    upload can't stall /health and the other clients' requests while it decodes (pack 72f8649fb6)."""
+    import asyncio
+
+    from argus_lens import server
+
+    on_loop: list[bool] = []
+    real_open = server.Image.open
+
+    def _recording_open(*a: Any, **kw: Any) -> Any:
+        """Note whether an event loop runs on this thread, then open for real."""
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real_open(*a, **kw)
+
+    monkeypatch.setattr(server.Image, "open", _recording_open)
+    client = _replay_client({})
+    field = "file" if route == "/caption" else "files"
+    client.post(route, files=[(field, ("a.png", _png_bytes(), "image/png"))])
+    assert on_loop and not any(on_loop), on_loop
 
 
 def test_server_stream_miss_reports_uploaded_name() -> None:

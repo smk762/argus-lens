@@ -152,8 +152,9 @@ def _served(chat: openai_compat.VisionChat, handler) -> None:  # noqa: ANN001
     chat._http = httpx.Client(base_url=chat.base_url, headers=chat.headers, transport=httpx.MockTransport(handler))
 
 
-def test_openai_compat_judge_sends_one_request_per_claim_with_one_encoding() -> None:
+def test_openai_compat_judge_sends_one_request_per_claim_with_one_encoding(monkeypatch) -> None:
     """Each claim is one chat completion carrying the same image, the claim and the key."""
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "judge:8000")  # cortex 0.20: else the key isn't sent over http
     requests: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

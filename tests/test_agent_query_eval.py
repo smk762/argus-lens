@@ -8,11 +8,14 @@ of ``make test-supabase``: the exporter tests there write to the same tables the
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
 import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -485,6 +488,28 @@ def test_a_cut_off_last_record_is_dropped_so_the_eval_resumes(tmp_path: Path) ->
     assert run_eval.load_runs(tmp_path / "missing.jsonl") == []
 
 
+def test_a_last_record_cut_mid_character_is_dropped_too(tmp_path: Path) -> None:
+    """A kill inside a multi-byte UTF-8 character leaves bytes that don't decode: the same cut-off repair, not a crash."""
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1}, ensure_ascii=False)
+    torn = json.dumps({"task": "t2", "answer": "caf\u00e9"}, ensure_ascii=False).encode()
+    runs.write_bytes(whole.encode() + b"\n" + torn[: torn.index("\u00e9".encode()) + 1])
+    assert run_eval.load_runs(runs) == [json.loads(whole)]
+    assert runs.read_bytes() == (whole + "\n").encode()
+
+
+def test_a_bad_last_record_that_ends_in_a_newline_stops_the_resume(tmp_path: Path) -> None:
+    """A cut-off write never reaches its newline, so a bad last line that has one is corruption: the resume stops
+    and the file is left alone, never cut (pack 198193ded7)."""
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
+    runs.write_text(whole + "\n" + "not json\n\n")
+    before = runs.read_bytes()
+    with pytest.raises(SystemExit, match=r"runs.jsonl:2 is not a JSON record"):
+        run_eval.load_runs(runs)
+    assert runs.read_bytes() == before
+
+
 def test_a_complete_last_record_without_its_newline_gets_one(tmp_path: Path) -> None:
     """A kill between the record and its newline leaves a line that parses: the next append must not join it."""
     runs = tmp_path / "runs.jsonl"
@@ -504,13 +529,30 @@ def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path,
     whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
     runs.write_text(whole + "\n" + '{"task": "t2", "ar')
 
+    inode = runs.stat().st_ino
+    real_open = io.open
+
     def _no_rewrite(self, *args, **kwargs):
         raise AssertionError("runs.jsonl was rewritten")
 
+    def _no_truncating_open(file, mode="r", *args, **kwargs):
+        """open() with every mode but one that empties the file first ("w")."""
+        if "w" in mode:
+            raise AssertionError(f"{file} was opened for rewriting ({mode!r})")
+        return real_open(file, mode, *args, **kwargs)
+
+    # Every way to rewrite it: the Path helpers, open(..., "w") through builtins or Path.open (which calls io.open),
+    # and a new file swapped in with os.replace (the inode would change) (pack 7b4c2d788b).
     monkeypatch.setattr(Path, "write_text", _no_rewrite)
     monkeypatch.setattr(Path, "write_bytes", _no_rewrite)
+    monkeypatch.setattr(builtins, "open", _no_truncating_open)
+    monkeypatch.setattr(io, "open", _no_truncating_open)
+    monkeypatch.setattr(os, "replace", _no_rewrite)
+    monkeypatch.setattr(os, "rename", _no_rewrite)
     assert run_eval.load_runs(runs) == [json.loads(whole)]
+    monkeypatch.undo()
     assert runs.read_bytes() == (whole + "\n").encode()
+    assert runs.stat().st_ino == inode
 
 
 def test_a_bad_record_before_the_last_stops_the_resume(tmp_path: Path) -> None:
@@ -518,3 +560,44 @@ def test_a_bad_record_before_the_last_stops_the_resume(tmp_path: Path) -> None:
     runs.write_text('{"broken\n{"task": "t1"}\n')
     with pytest.raises(SystemExit, match=":1 is not a JSON record"):
         run_eval.load_runs(runs)
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.org/x.jpg", "http://example.org/x.jpg", ""])
+def test_load_fixture_fetches_only_https_originals(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixture loader refuses any original URL but https, before urllib could open a local file or ftp."""
+    pytest.importorskip("supabase")
+    import urllib.request
+
+    import load_fixture
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("opened a non-https URL"))
+    with pytest.raises(SystemExit, match="not an https URL"):
+        load_fixture.original({"id": "p1", "sha256": "0" * 64, "url": url, "source_sha256": "0" * 64}, {})
+
+
+def test_load_fixture_original_checks_the_scheme_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``original`` refuses a non-https URL itself, and its opener has no handler for ``file:``, ``ftp:`` or ``http:``,
+    so neither a looser ``public_url`` nor a redirect can switch the download off https."""
+    pytest.importorskip("supabase")
+    import urllib.error
+    import urllib.request
+
+    import load_fixture
+
+    monkeypatch.setattr(load_fixture, "public_url", lambda photo: "file:///etc/passwd")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("opened a non-https URL"))
+    with pytest.raises(SystemExit, match="not an https URL"):
+        load_fixture.original({"id": "p1", "sha256": "0" * 64, "source_sha256": "0" * 64}, {})
+    for url in ("file:///etc/passwd", "ftp://example.org/x.jpg", "http://example.org/x.jpg"):
+        with pytest.raises(urllib.error.URLError, match="unknown url type"):
+            load_fixture._HTTPS_ONLY.open(url, timeout=1)
+
+
+def test_load_fixture_every_fixture_original_is_https(data: fixture_module.Fixture) -> None:
+    """Every photo in the shipped fixture passes the loader's https check."""
+    pytest.importorskip("supabase")
+    import load_fixture
+
+    for photo in data.photos:
+        url = load_fixture.public_url(photo)  # raises for anything but https
+        assert url == photo["url"] and urlsplit(url).scheme == "https" and urlsplit(url).netloc  # pack b1047f6356

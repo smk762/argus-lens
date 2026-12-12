@@ -222,6 +222,11 @@ class ModelRegistry:
         _free_entry(entry)
         return True
 
+    def is_cached(self, key: str) -> bool:
+        """Whether *key* is loaded (or loading) now: False once the idle sweep, :meth:`evict` or :meth:`clear` freed it."""
+        with self._lock:
+            return key in self._models or key in self._loading
+
     def status(self) -> dict[str, dict[str, Any]]:
         """Return current cache state for diagnostics."""
         with self._lock:

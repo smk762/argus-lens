@@ -41,6 +41,9 @@ EMBEDDING_TABLE = "caption_embedding"
 #: The nearest-neighbour function both write paths query.
 MATCH_FUNCTION = "match_captions"
 
+#: The trigger function that drops a caption's embeddings when its final_caption changes.
+STALE_EMBEDDINGS_FUNCTION = "drop_stale_embeddings"
+
 #: Each table's primary key: what an upsert conflicts on.
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     EMBEDDING_TABLE: ("asset_sha256", "version", "model"),
@@ -72,6 +75,18 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     "caption_variant": ("asset_sha256", "version", "variant", "position", "caption"),
     "caption_fragment": ("asset_sha256", "version", "source", "category", "position", "fragment"),
 }
+
+#: Columns an upsert keeps when the row written leaves them NULL. A caption write carries its asset row, and a caller
+#: that does not know the asset's thumbnail must not erase the one already recorded.
+KEPT_WHEN_NULL: dict[str, tuple[str, ...]] = {"asset": ("thumbnail_key",)}
+
+
+def upsert_assignment(table: str, column: str) -> str:
+    """The ``ON CONFLICT DO UPDATE SET`` item for *column* of *table*: the new value, or the stored one if it is NULL."""
+    if column in KEPT_WHEN_NULL.get(table, ()):
+        return f"{column} = COALESCE(EXCLUDED.{column}, {SCHEMA}.{table}.{column})"
+    return f"{column} = EXCLUDED.{column}"
+
 
 #: Columns holding JSON (``jsonb``): a writer wraps these for its driver.
 JSON_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -124,7 +139,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         position     integer NOT NULL,
         caption      text NOT NULL,
         PRIMARY KEY (asset_sha256, version, variant),
-        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version) ON DELETE CASCADE
+        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version)
+            ON UPDATE CASCADE ON DELETE CASCADE
     )
     """,
     f"""
@@ -136,10 +152,31 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         position     integer NOT NULL,
         fragment     text NOT NULL,
         PRIMARY KEY (asset_sha256, version, source, category, position),
-        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version) ON DELETE CASCADE
+        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version)
+            ON UPDATE CASCADE ON DELETE CASCADE
     )
     """,
     f"CREATE INDEX IF NOT EXISTS caption_fragment_lookup_idx ON {SCHEMA}.caption_fragment (category, fragment)",
+    # A caption's children follow it when an UPDATE moves it to a new key (the change feed below announces such a
+    # move), so their foreign keys cascade on update as well as on delete. CREATE TABLE IF NOT EXISTS leaves a table
+    # made before that alone: this re-declares any child foreign key that does not cascade on update yet, once.
+    f"""
+    DO $$
+    DECLARE fk record;
+    BEGIN
+        FOR fk IN SELECT c.conrelid::regclass AS child, c.conname FROM pg_constraint c
+                  JOIN pg_class t ON t.oid = c.conrelid
+                  WHERE c.contype = 'f' AND c.confrelid = '{SCHEMA}.caption'::regclass AND c.confupdtype <> 'c'
+                    AND t.relnamespace = '{SCHEMA}'::regnamespace
+                    AND t.relname IN ('caption_variant', 'caption_fragment', '{EMBEDDING_TABLE}')
+        LOOP
+            EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I, ADD CONSTRAINT %I FOREIGN KEY (asset_sha256, version) '
+                           'REFERENCES {SCHEMA}.caption(asset_sha256, version) ON UPDATE CASCADE ON DELETE CASCADE',
+                           fk.child, fk.conname, fk.conname);
+        END LOOP;
+    END
+    $$
+    """,
     # The change feed: one row per caption write or delete, appended by the trigger below. A reader that keeps
     # the last ``seq`` it handled can ask for everything after it, which is how a subscriber fills the gap left
     # by a dropped connection. It has no foreign key on purpose: a delete is recorded after its caption is gone.
@@ -194,7 +231,8 @@ VECTOR_STATEMENTS: tuple[str, ...] = (
         model        text NOT NULL,
         embedding    vector NOT NULL,
         PRIMARY KEY (asset_sha256, version, model),
-        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version) ON DELETE CASCADE
+        FOREIGN KEY (asset_sha256, version) REFERENCES {SCHEMA}.caption(asset_sha256, version)
+            ON UPDATE CASCADE ON DELETE CASCADE
     )
     """,
     # Exact search by cosine distance (0 = same direction). The query is text in pgvector's form, "[1,2,3]", so
@@ -209,6 +247,24 @@ VECTOR_STATEMENTS: tuple[str, ...] = (
         ORDER BY distance, e.asset_sha256, e.version
         LIMIT match_count
     $$
+    """,
+    # An embedding describes the final_caption it was computed from. Rewriting a caption under the same key with
+    # other text drops its embeddings, so a search never ranks it by the old text; the caption_change feed's 'write'
+    # row for that rewrite is the cue to embed it again. A rewrite with the same text keeps them. A trigger, not a
+    # line in write_captions: it covers both write paths, and it exists only where the embeddings table does.
+    f"""
+    CREATE OR REPLACE FUNCTION {SCHEMA}.{STALE_EMBEDDINGS_FUNCTION}() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = '' AS $$
+    BEGIN
+        DELETE FROM {SCHEMA}.{EMBEDDING_TABLE} WHERE asset_sha256 = NEW.asset_sha256 AND version = NEW.version;
+        RETURN NULL;
+    END
+    $$
+    """,
+    f"""
+    CREATE OR REPLACE TRIGGER {STALE_EMBEDDINGS_FUNCTION} AFTER UPDATE OF final_caption ON {SCHEMA}.caption
+        FOR EACH ROW WHEN (OLD.final_caption IS DISTINCT FROM NEW.final_caption)
+        EXECUTE FUNCTION {SCHEMA}.{STALE_EMBEDDINGS_FUNCTION}()
     """,
 )
 
@@ -272,6 +328,7 @@ VECTOR_COMMENT_STATEMENTS: tuple[str, ...] = (
     f"""COMMENT ON COLUMN {SCHEMA}.caption_embedding.model IS 'The embedding model. Only compare vectors of the same model.'""",
     f"""COMMENT ON COLUMN {SCHEMA}.caption_embedding.embedding IS 'pgvector vector (type extensions.vector).'""",
     f"""COMMENT ON FUNCTION {SCHEMA}.{MATCH_FUNCTION}(text, text, integer) IS 'Nearest captions to a query embedding by cosine distance (0 = same direction), for one model. Pass the query as pgvector text, e.g. (SELECT embedding::text FROM {SCHEMA}.{EMBEDDING_TABLE} WHERE ...). Returns asset_sha256, version, distance, nearest first.'""",
+    f"""COMMENT ON FUNCTION {SCHEMA}.{STALE_EMBEDDINGS_FUNCTION}() IS 'Trigger: when a caption''s final_caption changes, its embeddings are deleted, because an embedding is valid only for the text it was computed from. The caption_change write row for that caption is the cue to embed it again.'""",
 )
 
 

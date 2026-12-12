@@ -195,6 +195,9 @@ def test_unreachable_ocr_server_is_an_error_not_a_drop() -> None:
         ("Ed Al", "BRONZE MEDALLION", False),
         ("Al Ma", "AL-MA STREET", True),
         ("Al Ma", "ALMA", True),
+        ("Paul", "PAULSON HARDWARE", False),  # a word is never read inside a longer token
+        ("Curie", "EPICURIEAN", False),
+        ("Becquerel", "HENRI BECQ UEREL", True),  # but OCR's split pieces still join up
     ],
 )
 def test_is_confirmed_tolerates_ocr_output(claim: str, transcript: str, confirmed: bool) -> None:
@@ -227,6 +230,22 @@ _TAPE = [
 def test_tape_claims_drop_only_on_evidence(claim: str, transcript: str, contradicted: bool) -> None:
     """A claim goes only when the reader saw its text and read something else."""
     assert is_contradicted(claim, transcript) is contradicted
+
+
+@pytest.mark.parametrize(
+    ("claim", "transcript"),
+    [
+        ("Becquerel", "HENRIBECQUEREL"),  # OCR ran the name into the word before it
+        ("Kodak", "KODAKFILM"),
+        ("Professor Becquerel", "PROF.HENRIBECQUEREL"),
+        ("Curie", "EPICURIEAN"),  # or the sign says another word
+    ],
+)
+def test_a_word_inside_a_longer_token_is_no_near_miss(claim: str, transcript: str) -> None:
+    """A word that is_confirmed won't read inside a longer token must not then count as read wrongly: the claim
+    is neither confirmed nor contradicted, so it is kept (0.18 confirmed these; dropping them is a regression)."""
+    assert not is_confirmed(claim, transcript)
+    assert not is_contradicted(claim, transcript)
 
 
 def test_unread_claim_survives_a_partial_transcript() -> None:
@@ -410,3 +429,11 @@ def test_a_malformed_ocr_url_is_refused_not_read_as_unset(monkeypatch: pytest.Mo
     with pytest.raises(PeerRefused, match="LENS_OCR_URL") as refused:
         ocr_url_from_env()
     assert "ocr.test" not in str(refused.value)
+
+
+@pytest.mark.parametrize("claim", ["", "Professor", "Dr. Prof."])
+def test_a_claim_with_no_name_is_neither_confirmed_nor_contradicted(claim: str) -> None:
+    """Titles alone name no one: nothing in any transcript backs them, and nothing contradicts them (pack cf4d579c0b)."""
+    for transcript in ("", "PROFESSOR HENRI BECQUEREL"):
+        assert not is_confirmed(claim, transcript)
+        assert not is_contradicted(claim, transcript)

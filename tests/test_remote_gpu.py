@@ -155,10 +155,18 @@ def test_serve_runs_the_check_at_startup(monkeypatch) -> None:
     from tests.test_meta_endpoints import _StubBackend
 
     ran = threading.Event()
-    monkeypatch.setattr(remote_gpu, "check_remote_models", lambda engine: ran.set())
+    checked: list = []
+
+    def _check(engine) -> None:
+        checked.append(engine)
+        ran.set()
+
+    monkeypatch.setattr(remote_gpu, "check_remote_models", _check)
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
-    with TestClient(create_app(default_backend=_StubBackend())):
+    default = _StubBackend()
+    with TestClient(create_app(open_without_token=True, default_backend=default)):
         assert ran.wait(5)
+    assert len(checked) == 1 and checked[0].backend is default  # the default engine, once
 
 
 def test_a_failed_lookup_is_not_cached(monkeypatch) -> None:
@@ -178,3 +186,75 @@ def test_a_failed_lookup_is_not_cached(monkeypatch) -> None:
     assert remote_gpu._resolve("ollama-box") == frozenset()
     assert remote_gpu._resolve("ollama-box") == {"10.0.0.7"}
     assert remote_gpu._resolve("ollama-box") == {"10.0.0.7"}  # an answer is cached: no third lookup
+
+
+def test_a_cached_dns_answer_expires(monkeypatch) -> None:
+    """A re-addressed host is classified by its new address once the cached answer's TTL has passed."""
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_TTL_S", 300.0, raising=False)
+    answer = ["192.168.1.20"]
+    lookups: list[str] = []
+
+    def _getaddrinfo(host, *_args):
+        lookups.append(host)
+        return [(2, 1, 6, "", (answer[0], 0))]
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", _getaddrinfo)
+    assert remote_gpu._resolve("gpu-box") == {"192.168.1.20"}
+    answer[0] = "8.8.8.8"  # the record is re-pointed
+    clock[0] += 299.0
+    assert remote_gpu._resolve("gpu-box") == {"192.168.1.20"} and len(lookups) == 1  # still cached
+    clock[0] += 1.0
+    assert remote_gpu._resolve("gpu-box") == {"8.8.8.8"} and len(lookups) == 2  # expired: asked again
+
+
+def test_a_full_dns_cache_still_caches_new_hosts(monkeypatch) -> None:
+    """A full cache makes room (expired answers first, then the oldest) instead of never caching a new host."""
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_MAX", 2)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_TTL_S", 300.0, raising=False)
+    lookups: list[str] = []
+
+    def _getaddrinfo(host, *_args):
+        lookups.append(host)
+        return [(2, 1, 6, "", ("192.168.1.20", 0))]
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", _getaddrinfo)
+    for host in ("a", "b", "c", "c"):
+        remote_gpu._resolve(host)
+    assert lookups == ["a", "b", "c"]  # c was cached although the cache was full
+    assert set(remote_gpu._RESOLVED) == {"b", "c"}  # the oldest answer made room
+
+
+def test_concurrent_lookups_never_break_the_dns_cache(monkeypatch) -> None:
+    """Another thread's lookup landing while a full cache is evicting waits its turn instead of raising (#9275355eca)."""
+    import threading
+
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_MAX", 2)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED_TTL_S", 300.0, raising=False)
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", lambda host, *_: [(2, 1, 6, "", ("192.168.1.20", 0))])
+    racer = threading.Thread(target=remote_gpu._resolve, args=("racer",), daemon=True)
+    fired = []
+
+    class _Racing(dict):
+        """A dict whose eviction scan lets another thread's lookup run part-way through it."""
+
+        def items(self):  # noqa: ANN202
+            for i, item in enumerate(super().items()):
+                if i == 1 and not fired:
+                    fired.append(True)
+                    racer.start()
+                    racer.join(0.5)  # unguarded, it changes the dict mid-scan; guarded, it waits for the lock
+                yield item
+
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", _Racing({"a": (0.0, frozenset()), "b": (0.0, frozenset())}))
+    assert remote_gpu._resolve("main") == {"192.168.1.20"}
+    racer.join(5)
+    assert not racer.is_alive() and fired
+    assert {"main", "racer"} <= set(remote_gpu._RESOLVED)
