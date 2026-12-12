@@ -1,18 +1,19 @@
-"""ADR 0017 must say what the five-minute /services cache costs, and what a dead grant does.
+"""ADR 0022 must say what the five-minute /services cache costs, and what a dead grant does.
 
 The served-URL check keeps iris's ``GET /services`` for five minutes. An Ollama that dies in that window is still
 leased, and a newly registered one is not. A grant whose ``base_url`` cannot be reached is not redirected. Those
-facts were missing from the record, so a caption could fail where an unleased call would have run and nothing said so.
+facts were missing from ADR 0017, so a caption could fail where an unleased call would have run and nothing said so.
+ADR 0017 is accepted and so never edited; ADR 0022 records them.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-_ADR = Path(__file__).resolve().parents[1] / "docs/adr/0017-lease-remote-ollama-models-from-argus-iris.md"
+_ADR = Path(__file__).resolve().parents[1] / "docs/adr/0022-keep-the-iris-services-snapshot-when-a-lease-or-grant-fails.md"
 
 
-def test_adr_0017_documents_services_cache_staleness_and_unreachable_grant() -> None:
+def test_adr_0022_documents_services_cache_staleness_and_unreachable_grant() -> None:
     """The record names both directions of the five-minute window, and the dead-grant behaviour."""
     text = " ".join(_ADR.read_text(encoding="utf-8").split())
     assert "An Ollama that has gone down is still treated as served" in text

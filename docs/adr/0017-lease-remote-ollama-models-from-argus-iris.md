@@ -19,10 +19,6 @@ it, place it on a node that has the model, or notice an Ollama with no GPU. A li
 on a CPU Ollama for about 4.5 hours, and nothing flagged it (#200, smk762/argus-lightbox#68). The interim fix (#209)
 logs a warning; this decision makes the calls lease.
 
-This decision keeps one exception to the suite rule, by choice: while iris is unreachable, a call to an Ollama iris
-serves runs unleased (see Decision and Consequences). Without it, an iris outage would stop every caption that uses a
-remote model.
-
 ## Decision drivers
 
 - #200, and argus-darkroom's `expand` kind, which already leases `ollama:<model>` per call and calls the grant's
@@ -50,24 +46,6 @@ remote model.
   - one of iris's live `ollama` services (`GET /services`, cached for five minutes) has the URL's host and port.
   Otherwise the call runs unleased at its configured URL, as before, and the #209 warning names an unserved
   self-hosted URL.
-- That five-minute snapshot is the whole served-URL check (`IrisServices`, `ttl_s` 300s). A failed `GET /services`
-  does not start another five minutes: it keeps the last good snapshot and retries after 15 seconds (`retry_s`).
-  Inside the window an Ollama that has gone down is still treated as served, so the call is leased and the grant may
-  name it; an Ollama registered since the last good read is treated as unserved for up to five minutes, so its URL
-  runs unleased at the configured URL. The snapshot is not dropped when a lease fails or a granted `base_url` cannot
-  be reached. Invalidating the cache on a lease or connection failure was considered and not taken: a refused
-  connection is about the host iris placed, not about whether the configured URL is still in `/services`. Dropping
-  the snapshot would make the next call lease again (iris may grant the same host) or, once a refresh shows the
-  configured URL gone, run unleased at that URL. That does not save this caption, and it would hide a URL iris still
-  serves if the failure was a blip. A lease that fails because iris itself is unreachable is the exception below.
-- A call whose grant names an unreachable host is not sent to the configured URL instead, and the failure does not
-  drop the `/services` snapshot. The lease is released as the call returns or raises. Prose
-  (`OpenAICompatBackend.caption_image`) lets the transport error out, so that caption fails — including where the
-  configured URL is still up and an unleased call would have run. Refine (`Refiner.refine`) catches it, keeps the
-  deterministic captions, and a connection failure starts the unavailable cooldown (default 60s) so later images
-  skip the endpoint. Verify (`Reconciler.reconcile`) logs `reconcile_verify_failed`, counts the error and leaves the
-  prose; the caption does not fail. A folder walk and an Immich album record that image's error and continue;
-  `/caption/batch` does not catch it, so one dead grant aborts the batch.
 - The grant's `base_url` (an Ollama root) is where the call goes, with the configured URL's path (`/v1`) kept. cortex's
   `RemoteBackend` drops credential headers on another origin.
 - Remote leases go through a copy of the broker client with no fallback. While iris is unreachable a remote call runs
@@ -86,24 +64,11 @@ remote model.
   it in between. The tag model stays resident, so only the lock is lost.
 - Bad: the kinds' figures are for the usual models. A larger model is caught by iris's learned p95 only after a few
   leases.
-- Bad: an exception to the every-GPU-job-through-iris rule. While iris is unreachable (the broker refuses the
-  connection, times out or answers 5xx), a call to an Ollama iris serves runs unleased: no queueing, no VRAM
-  accounting and no placement, while other tenants that reach iris may be granted the same GPU. The Ollama can then
-  load the model over VRAM another tenant's lease holds, so one of them fails or is slowed. It applies only to URLs
-  iris served at its last good `GET /services` read, only while the broker can't be reached, and each call asks the
-  broker again, so leasing resumes with the first call after iris is back. Failing or deferring the call instead was
-  rejected: it would turn an iris outage into failed captions on a deployment whose GPU may well be idle.
-- Bad: the served-URL check can be five minutes stale, in both directions. An Ollama that has gone down is still
-  treated as served, so leases and grants can point at it; if that granted `base_url` is unreachable the prose
-  caption fails instead of falling back to the configured URL, which may still be up. A newly registered Ollama is
-  treated as unserved for up to five minutes (no queue, no placement), and the #209 warning can name a URL iris has
-  since registered. The cache is not invalidated on that failure (see Decision).
 
 ## When to revisit
 
 If iris's grant starts carrying the full OpenAI-compatible URL, or cortex grows a "does iris serve this URL" call
-that replaces the `/services` match, or a dead grant becomes a common caption failure — then invalidate the
-`/services` snapshot on connection failure, or retry the configured URL.
+that replaces the `/services` match.
 
 ## Sources
 

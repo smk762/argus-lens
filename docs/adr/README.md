@@ -45,5 +45,6 @@ The records below were backfilled from `CLAUDE.md` and merged PRs (#194). They w
 | [0019](0019-always-require-the-admin-token-for-admin-unload.md) | Always require `ARGUS_ADMIN_TOKEN` for `/admin/unload`, on every bind address | accepted | 2026-12-07 |
 | [0020](0020-require-an-api-token-for-write-capable-endpoints-off-loopback.md) | Require an API token (`ARGUS_LENS_API_TOKEN`) for write-capable endpoints unless the server is bound to loopback | proposed | 2026-12-09 |
 | [0021](0021-never-replace-an-immich-description-lens-did-not-write-unless-asked.md) | Never replace an Immich description lens did not write, unless asked | accepted | 2026-12-12 |
+| [0022](0022-keep-the-iris-services-snapshot-when-a-lease-or-grant-fails.md) | Keep the iris `/services` snapshot when a lease or a granted host fails, and never redirect a dead grant | proposed | 2026-12-12 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.

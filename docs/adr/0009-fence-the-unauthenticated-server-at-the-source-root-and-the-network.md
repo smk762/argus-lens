@@ -47,8 +47,8 @@ Each input is fenced; the rows of `CLAUDE.md` "Must never happen", "Server safet
   `--cors-any` or `*` allows reads only, without credentials (#75). A same-host write by a bare DNS name needs
   `LENS_TRUSTED_HOSTS` (#119).
 - `/admin/unload` takes a bearer `ARGUS_ADMIN_TOKEN` when one is set (#42), via cortex's `auth.bearer` (#126).
-  Replaced by [ADR 0016](0016-close-admin-unload-without-a-token-unless-bound-to-loopback.md), then
-  [ADR 0019](0019-always-require-the-admin-token-for-admin-unload.md): without a token it is closed on every server.
+  Replaced by [ADR 0016](0016-close-admin-unload-without-a-token-unless-bound-to-loopback.md): without a token it is
+  closed unless the server is bound to loopback.
 - Uploads are capped by `LENS_MAX_UPLOAD_MB` (#126). `serve` binds `127.0.0.1` by default; the Immich source drops
   the API key on a cross-origin redirect; CSV cells that start a formula are quoted (`11d8175`, #114).
 - `--read-only` / `LENS_READ_ONLY` refuses every write path with a 403 before any work (#98).
