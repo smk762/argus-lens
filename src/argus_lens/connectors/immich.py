@@ -23,6 +23,10 @@ DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
 MAX_REDIRECTS = 5
 
 
+class AlbumListingMismatch(ValueError):
+    """Immich answered an album's asset listing with more assets than the album holds."""
+
+
 class _ImmichClient:
     """Shared base: holds connection details, auth header, and a pooled HTTP client."""
 
@@ -126,21 +130,58 @@ class ImmichSource(_ImmichClient):
         ]
 
     def list_album_assets(self, album_id: str) -> list[dict[str, Any]]:
-        """List an album's image assets via ``GET /api/albums/{id}``.
+        """List an album's image assets.
 
         Returns one ``{"id", "name"}`` dict per image asset (``name`` is
         Immich's ``originalFileName``); non-image assets (videos) are skipped.
+
+        Immich 2 lists them in ``GET /api/albums/{id}``. Immich 3 dropped
+        ``assets`` from that answer, so there they are read by searching for
+        the album (:meth:`_search_album_assets`).
         """
         resp = self._http.get(
             self._url(f"/api/albums/{quote(album_id, safe='')}"),
             headers=self._headers(),
         )
         resp.raise_for_status()
+        album = resp.json()
+        assets = album.get("assets")
+        if assets is None:
+            assets = self._search_album_assets(album_id, int(album.get("assetCount") or 0))
         return [
             {"id": asset["id"], "name": asset.get("originalFileName") or asset["id"]}
-            for asset in resp.json().get("assets", [])
+            for asset in assets
             if asset.get("type", "IMAGE") == "IMAGE"
         ]
+
+    def _search_album_assets(self, album_id: str, asset_count: int) -> list[dict[str, Any]]:
+        """Every asset of *album_id* through ``POST /api/search/metadata`` with ``albumIds``, all pages.
+
+        Immich ignores a search field it doesn't know, so a server that
+        dropped or renamed ``albumIds`` would answer with the whole library,
+        and a caption run would then write to every asset in it. More assets
+        than the album's own *asset_count* is therefore refused
+        (:class:`AlbumListingMismatch`), never returned.
+        """
+        assets: list[dict[str, Any]] = []
+        page: int | None = 1
+        while page is not None and asset_count:
+            resp = self._http.post(
+                self._url("/api/search/metadata"),
+                headers=self._headers(),
+                json={"albumIds": [album_id], "page": page, "size": self._page_size},
+            )
+            resp.raise_for_status()
+            found = resp.json()["assets"]
+            assets.extend(found["items"])
+            if len(assets) > asset_count:
+                raise AlbumListingMismatch(
+                    f"Immich returned more than the {asset_count} assets album {album_id!r} holds: "
+                    "the search is not limited to the album"
+                )
+            next_page = found.get("nextPage")
+            page = int(next_page) if next_page else None
+        return assets
 
     def fetch_original(self, ref: AssetRef) -> bytes:
         """Download the asset's original file bytes from Immich (no decoding).
