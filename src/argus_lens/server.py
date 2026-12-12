@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 try:
     from argus_cortex.auth import bearer
@@ -40,7 +40,7 @@ from argus_lens.assembly.profiles import available_profiles
 from argus_lens.backends.replay import ReplayMiss
 from argus_lens.connectors.base import AssetRef
 from argus_lens.connectors.filesystem import IMAGE_SUFFIXES
-from argus_lens.connectors.immich import ImmichSink, ImmichSource
+from argus_lens.connectors.immich import LENS_TAG, ImmichSink, ImmichSource
 from argus_lens.connectors.xmp import XmpSink
 from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
 from argus_lens.openai_compat import _EnginePool, create_openai_router
@@ -122,10 +122,20 @@ class ImmichPullRequest(BaseModel):
 
 
 class ImmichCaptionRequest(BaseModel):
-    """Caption an Immich album's assets in memory, optionally writing back."""
+    """Caption an Immich album's assets (or the whole library's) in memory, optionally writing back.
 
-    album_id: str
+    Name an ``album_id``, or set ``library`` to caption every image in the
+    library; ``since`` (ISO 8601) then keeps only assets updated after it.
+    ``write_back_mode`` says which assets a write-back may touch: ``missing``
+    (only assets with no description), ``refresh`` (those, and assets whose
+    description lens wrote) or ``overwrite`` (every asset).
+    """
+
+    album_id: str | None = None
+    library: bool = False
+    since: str | None = None
     asset_ids: list[str] | None = None
+    write_back_mode: Literal["missing", "refresh", "overwrite"] = "missing"
     trigger_word: str = ""
     target_style: str = "photo"
     target_category: str = "identity"
@@ -1649,11 +1659,20 @@ def create_app(
 
         Each asset is fetched via the Immich API (no disk writes) and captioned
         with the requested target profile. Streams one ``{type:"progress",
-        done, total, asset_id, name, final_caption|error}`` line per asset,
-        then a final ``{type:"complete", total, captioned, failed}`` line.
+        done, total, asset_id, name, final_caption|error|skipped}`` line per asset,
+        then a final ``{type:"complete", total, captioned, failed, skipped}``
+        line. ``album_id`` names the album; ``library: true`` takes every image
+        in the library instead, and ``since`` only those updated after it.
+
         When ``write_back`` is true, the caption is pushed back to Immich as
-        the asset description, with the raw tags (when available) as keywords;
-        if only the write-back step fails, the progress line keeps
+        the asset description, with the raw tags (when available) as keywords
+        and the ``argus-lens`` tag that marks the description as lens's. A
+        description a person wrote is never replaced unless asked (ADR 0021):
+        ``write_back_mode`` is ``missing`` (the default: only an asset with no
+        description is captioned and written), ``refresh`` (also one whose
+        description lens wrote) or ``overwrite`` (every asset). An asset left
+        alone is a ``{..., skipped: <why>}`` progress line, decided before any
+        captioning. If only the write-back step fails, the progress line keeps
         ``final_caption`` alongside ``error`` (and counts as failed).
 
         ``write_xmp`` is rejected here (400): assets are fetched via the Immich
@@ -1672,6 +1691,14 @@ def create_app(
                     "with write_xmp=true (or use write_back to store captions in Immich itself)."
                 ),
             )
+        if req.library == bool(req.album_id):
+            raise HTTPException(
+                status_code=400, detail="name an album_id, or set library to true for the whole library; not both"
+            )
+        if not req.library and req.since is not None:
+            raise HTTPException(status_code=400, detail="since applies to a library run: set library to true")
+        if req.library and req.asset_ids is not None:
+            raise HTTPException(status_code=400, detail="asset_ids select from an album: name an album_id")
         _refuse_if_read_only(req.write_back, "Immich write-back")
         eng = await _engine_for(req.backend)
         url, api_key = _immich_config()
@@ -1686,14 +1713,39 @@ def create_app(
 
         try:
             try:
-                assets = await asyncio.to_thread(_immich_album_assets, source, req.album_id, req.asset_ids)
+                if req.library:
+                    assets = await asyncio.to_thread(source.list_library_assets, req.since)
+                else:
+                    assets = await asyncio.to_thread(_immich_album_assets, source, req.album_id, req.asset_ids)
             except _IMMICH_UPSTREAM_ERRORS as exc:
                 raise _immich_502(exc) from exc
         except BaseException:  # the stream has not taken the clients yet: close them on any way out
             _close()
             raise
         total = len(assets)
-        logger.info("immich_caption_start", album_id=req.album_id, total=total, write_back=req.write_back)
+        logger.info(
+            "immich_caption_start",
+            album_id=req.album_id,
+            library=req.library,
+            total=total,
+            write_back=req.write_back,
+            write_back_mode=req.write_back_mode if req.write_back else None,
+        )
+
+        def _kept_description(ref: AssetRef) -> str | None:
+            """Why a write-back must leave *ref* alone, or None when it may write (ADR 0021).
+
+            Asked before the caption is computed, so an asset that is kept costs one read and no GPU work.
+            ``overwrite`` asks Immich nothing.
+            """
+            if req.write_back_mode == "overwrite":
+                return None
+            state = source.asset_state(ref)
+            if not state["description"]:
+                return None
+            if LENS_TAG in state["tags"]:
+                return None if req.write_back_mode == "refresh" else "has a description lens wrote"
+            return "has a description lens did not write"
 
         def _caption_one(asset: dict[str, Any]) -> dict[str, Any]:
             """Fetch, caption, and optionally write back one asset.
@@ -1706,6 +1758,17 @@ def create_app(
             before the tag upsert), so the line must not read as a no-op.
             """
             ref = AssetRef(id=asset["id"])
+            if sink is not None:
+                try:
+                    kept = _kept_description(ref)
+                except Exception as exc:  # noqa: BLE001 - never write to an asset whose description is unknown
+                    return {
+                        "asset_id": asset["id"],
+                        "name": asset["name"],
+                        "error": f"could not read the asset's description, so nothing was written: {exc}",
+                    }
+                if kept is not None:
+                    return {"asset_id": asset["id"], "name": asset["name"], "skipped": kept}
             try:
                 # Pass the original bytes (not a decoded PIL) so the engine can
                 # key a replay lookup on the file's sha256 — the content id
@@ -1730,7 +1793,11 @@ def create_app(
             outcome = {"asset_id": asset["id"], "name": asset["name"], "final_caption": result.final_caption}
             if sink is not None:
                 try:
-                    sink.write(ref, keywords=_parse_keywords(result.raw_tags), description=result.final_caption)
+                    # The marker tag goes on only with a description: it says "lens wrote this description".
+                    marker = [LENS_TAG] if result.final_caption else []
+                    sink.write(
+                        ref, keywords=[*_parse_keywords(result.raw_tags), *marker], description=result.final_caption
+                    )
                 except Exception as exc:  # noqa: BLE001 - report per-asset, keep going
                     outcome["error"] = f"write_back failed (caption computed; description may already be set): {exc}"
             return outcome
@@ -1741,6 +1808,7 @@ def create_app(
             """Yield a progress line per asset, then a final completion summary line."""
             captioned = 0
             failed = 0
+            skipped = 0
             try:
                 for i, asset in enumerate(assets):
                     # Fetch + caption + write-back is blocking network/GPU work —
@@ -1748,11 +1816,14 @@ def create_app(
                     outcome = await clients.run(_caption_one, asset)
                     if "error" in outcome:
                         failed += 1
+                    elif "skipped" in outcome:
+                        skipped += 1
                     else:
                         captioned += 1
                     yield json.dumps({"type": "progress", "done": i + 1, "total": total, **outcome}) + "\n"
-                logger.info("immich_caption_done", captioned=captioned, failed=failed)
-                yield json.dumps({"type": "complete", "total": total, "captioned": captioned, "failed": failed}) + "\n"
+                logger.info("immich_caption_done", captioned=captioned, failed=failed, skipped=skipped)
+                summary = {"total": total, "captioned": captioned, "failed": failed, "skipped": skipped}
+                yield json.dumps({"type": "complete", **summary}) + "\n"
             finally:
                 clients.release()  # a caption still in its thread finishes its write-back before the clients close
 

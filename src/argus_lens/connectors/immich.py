@@ -21,6 +21,9 @@ from argus_lens.connectors.base import AssetRef
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
 MAX_REDIRECTS = 5
+# The Immich tag lens attaches to every asset it writes a description to. It is how a later run tells its own
+# caption from one a person wrote, and how a person filters lens's captions in Immich.
+LENS_TAG = "argus-lens"
 
 
 class AlbumListingMismatch(ValueError):
@@ -182,6 +185,46 @@ class ImmichSource(_ImmichClient):
             next_page = found.get("nextPage")
             page = int(next_page) if next_page else None
         return assets
+
+    def list_library_assets(self, since: str | None = None) -> list[dict[str, Any]]:
+        """Every image asset of the library as ``{"id", "name"}``, through ``POST /api/search/metadata``.
+
+        *since* (ISO 8601) keeps only assets updated after it (Immich's
+        ``updatedAfter``), so a scheduled run lists what arrived since the last
+        one.
+        """
+        assets: list[dict[str, Any]] = []
+        page: int | None = 1
+        while page is not None:
+            payload: dict[str, Any] = {"page": page, "size": self._page_size, "type": "IMAGE"}
+            if since is not None:
+                payload["updatedAfter"] = since
+            resp = self._http.post(self._url("/api/search/metadata"), headers=self._headers(), json=payload)
+            resp.raise_for_status()
+            found = resp.json()["assets"]
+            assets.extend(
+                {"id": item["id"], "name": item.get("originalFileName") or item["id"]}
+                for item in found["items"]
+                if item.get("type", "IMAGE") == "IMAGE"
+            )
+            next_page = found.get("nextPage")
+            page = int(next_page) if next_page else None
+        return assets
+
+    def asset_state(self, ref: AssetRef) -> dict[str, Any]:
+        """What Immich holds for *ref* now: ``{"description": str, "tags": [str, ...]}``, via ``GET /api/assets/{id}``.
+
+        ``tags`` are the tags' full values (``parent/child`` for a nested
+        one). An answer without ``exifInfo`` raises ``KeyError``: "no
+        description" must be something Immich said, never a field that went
+        missing, because a write-back overwrites on that answer.
+        """
+        resp = self._http.get(self._url(self._asset_path(ref.id)), headers=self._headers())
+        resp.raise_for_status()
+        asset = resp.json()
+        description = asset["exifInfo"].get("description") or ""
+        tags = [tag.get("value") or tag.get("name") or "" for tag in asset.get("tags") or []]
+        return {"description": description.strip(), "tags": tags}
 
     def fetch_original(self, ref: AssetRef) -> bytes:
         """Download the asset's original file bytes from Immich (no decoding).

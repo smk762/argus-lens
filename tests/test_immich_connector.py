@@ -217,6 +217,57 @@ def test_list_album_assets_of_an_empty_immich_3_album_searches_nothing():
     assert mock_post.call_count == 0
 
 
+# --- ImmichSource.asset_state / list_library_assets (#256) ---
+
+
+def test_asset_state_reads_the_description_and_tag_values():
+    """The description (trimmed, "" when unset) and each tag's full value, from ``GET /api/assets/{id}``."""
+    asset = {
+        "exifInfo": {"description": "  a robin  "},
+        "tags": [{"name": "lens", "value": "argus-lens"}, {"name": "robin", "value": "birds/robin"}],
+    }
+    with patch("httpx.Client.get", return_value=_FakeResponse(json_data=asset)) as mock_get:
+        state = ImmichSource("http://immich.local", "key").asset_state(AssetRef(id="a/1"))
+    assert state == {"description": "a robin", "tags": ["argus-lens", "birds/robin"]}
+    assert mock_get.call_args[0][0] == "http://immich.local/api/assets/a%2F1"
+
+    bare = {"exifInfo": {"description": None}}
+    with patch("httpx.Client.get", return_value=_FakeResponse(json_data=bare)):
+        assert ImmichSource("http://immich.local", "key").asset_state(AssetRef(id="a")) == {
+            "description": "",
+            "tags": [],
+        }
+
+
+def test_asset_state_without_exif_info_is_an_error_not_an_empty_description():
+    """An answer with no ``exifInfo`` raises: a write-back overwrites on "no description", so that must be
+    something Immich said, not a field that went missing."""
+    with (
+        patch("httpx.Client.get", return_value=_FakeResponse(json_data={"id": "a", "tags": []})),
+        pytest.raises(KeyError),
+    ):
+        ImmichSource("http://immich.local", "key").asset_state(AssetRef(id="a"))
+
+
+def test_list_library_assets_pages_names_images_and_passes_since():
+    """Every page of the metadata search, images only, with ``updatedAfter`` when *since* is given."""
+    pages = [
+        _album_search_page(
+            [{"id": "a", "originalFileName": "a.jpg", "type": "IMAGE"}, {"id": "v", "type": "VIDEO"}], "2"
+        ),
+        _album_search_page([{"id": "b", "type": "IMAGE"}]),
+    ]
+    with patch("httpx.Client.post", side_effect=pages) as mock_post:
+        assets = ImmichSource("http://immich.local", "key", page_size=2).list_library_assets(
+            since="2026-12-01T00:00:00Z"
+        )
+    assert assets == [{"id": "a", "name": "a.jpg"}, {"id": "b", "name": "b"}]
+    assert [call.kwargs["json"] for call in mock_post.call_args_list] == [
+        {"page": 1, "size": 2, "type": "IMAGE", "updatedAfter": "2026-12-01T00:00:00Z"},
+        {"page": 2, "size": 2, "type": "IMAGE", "updatedAfter": "2026-12-01T00:00:00Z"},
+    ]
+
+
 # --- ImmichSource.fetch_original ---
 
 
