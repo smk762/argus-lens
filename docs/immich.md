@@ -32,8 +32,8 @@ Keywords are upserted as Immich tags (existing tags are reused) and attached to 
 
 | Mode | Writes to | Use it for |
 |---|---|---|
-| `missing` (default) | Assets with no description | A first run, and every run after it: only new assets cost a caption |
-| `refresh` | Those, and assets whose description lens wrote | Re-captioning after a model or prompt change |
+| `missing` | Assets with no description | A scheduled run: only new assets cost a caption |
+| `refresh` (default) | Those, and assets whose description lens wrote | A first run, and re-captioning after a model or prompt change |
 | `overwrite` | Every asset | Replacing everything, a person's descriptions included |
 
 Lens tells its own descriptions apart by the Immich tag `argus-lens`, which it attaches with every description it writes (you can also filter on it in Immich). An asset that is left alone comes back as a `skipped` line with the reason, before any captioning, and the final line counts them. If lens can't read an asset's current description, it writes nothing to that asset.
@@ -43,13 +43,13 @@ Two things to know:
 - Descriptions written by lens 0.18 or earlier carry no `argus-lens` tag, so they count as a person's. Run once with `overwrite` over such an album to re-caption and mark them.
 - If you edit a caption lens wrote, remove the `argus-lens` tag from that asset, or a later `refresh` replaces your edit.
 
-**Captioning new uploads.** Set `library: true` in place of `album_id` to take every image in the library, and `since` to take only those updated after a time. With the default mode a repeat run captions only what has no description yet, so a scheduled call is enough:
+**Captioning new uploads.** Set `library: true` in place of `album_id` to take every image in the library, and `since` to take only those updated after a time. With `write_back_mode: missing` a repeat run captions only what has no description yet, so a scheduled call is enough:
 
 ```bash
 # e.g. nightly from cron or a systemd timer
 curl -sN -X POST "$LENS_URL/immich/caption/stream" \
   -H "Authorization: Bearer $ARGUS_LENS_API_TOKEN" -H "Content-Type: application/json" \
-  -d '{"library": true, "write_back": true}'
+  -d '{"library": true, "write_back": true, "write_back_mode": "missing"}'
 ```
 
 Lens has no watcher of its own: it is a GPU service that unloads when idle, and the schedule belongs outside it.

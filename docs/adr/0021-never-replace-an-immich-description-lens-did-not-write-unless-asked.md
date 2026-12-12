@@ -41,20 +41,23 @@ How lens tells its own description from a person's:
 
 What `write_back` does by default:
 
-1. **Write only where there is no description.** Chosen.
-2. **Keep overwriting, with an opt-in to skip.** Rejected: the destructive behaviour would stay the default.
+1. **Write where there is no description, and replace a description lens wrote** (`refresh`). Chosen: a repeat
+   run brings lens's own captions up to date and still never touches a person's.
+2. **Write only where there is no description** (`missing`). The first default, changed before release: a client
+   that re-captions an album would have had to ask for `refresh` to see any change.
+3. **Keep overwriting, with an opt-in to skip.** Rejected: the destructive behaviour would stay the default.
 
 How new uploads get captioned (#256 asked whether this belongs in the server or a scheduled job):
 
 1. **A library scope on the same endpoint, called by a scheduler.** Chosen: `library: true` with `since`, and
-   the default mode makes a repeat run cost only the new assets.
+   `write_back_mode: missing` makes a repeat run cost only the new assets.
 2. **A watcher inside the server.** Not built: lens is a GPU tenant that argus-iris unloads when idle, and a
    poller would hold state and a schedule the server has no place for. Revisit with Immich's plugin system.
 
 ## Decision
 
-- `write_back_mode` on `/immich/caption/stream`: `missing` (default) writes only to an asset with no description;
-  `refresh` also replaces a description lens wrote; `overwrite` writes to every asset, as before. An unknown
+- `write_back_mode` on `/immich/caption/stream`: `missing` writes only to an asset with no description;
+  `refresh` (default) also replaces a description lens wrote; `overwrite` writes to every asset, as before. An unknown
   mode is a `422`.
 - Every write-back that sets a description also attaches the Immich tag `argus-lens` (`connectors.immich.LENS_TAG`).
   A described asset carrying it is lens's; without it, a person's.
@@ -73,9 +76,12 @@ How new uploads get captioned (#256 asked whether this belongs in the server or 
 ## Consequences
 
 - Good: a person's description survives a write-back unless the request says `overwrite`.
-- Good: a nightly `{"library": true, "write_back": true}` captions only what has no description yet.
-- Bad: `write_back: true` no longer refreshes an album. A client that re-captions to refresh (argus-studio's
-  Immich tab) must send `write_back_mode`.
+- Good: a nightly `{"library": true, "write_back": true, "write_back_mode": "missing"}` captions only what has no
+  description yet.
+- Bad: with the default, a repeat run captions every asset lens described again. A scheduled run should send
+  `missing`, or `since`.
+- Bad: `write_back: true` no longer replaces a person's description. A client that relied on that (argus-studio's
+  Immich tab) must send `write_back_mode: overwrite`.
 - Bad: descriptions written by lens before this change carry no `argus-lens` tag, so they read as a person's.
   One `overwrite` run over such an album re-captions and marks them.
 - Bad: a person who edits a lens caption keeps the tag, so `refresh` replaces the edit. Removing the tag from

@@ -128,15 +128,15 @@ class ImmichCaptionRequest(BaseModel):
     Name an ``album_id``, or set ``library`` to caption every image in the
     library; ``since`` (ISO 8601) then keeps only assets updated after it.
     ``write_back_mode`` says which assets a write-back may touch: ``missing``
-    (only assets with no description), ``refresh`` (those, and assets whose
-    description lens wrote) or ``overwrite`` (every asset).
+    (only assets with no description), ``refresh`` (the default: those, and
+    assets whose description lens wrote) or ``overwrite`` (every asset).
     """
 
     album_id: str | None = None
     library: bool = False
     since: str | None = None
     asset_ids: list[str] | None = None
-    write_back_mode: Literal["missing", "refresh", "overwrite"] = "missing"
+    write_back_mode: Literal["missing", "refresh", "overwrite"] = "refresh"
     trigger_word: str = ""
     target_style: str = "photo"
     target_category: str = "identity"
@@ -733,10 +733,11 @@ def create_app(
     manifest, URL, Immich and ``/v1/chat/completions`` endpoints) requires
     ``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (``LENS_API_TOKEN`` is
     still read), checked by cortex's ``server.api_token``. With it unset those
-    routes answer 503, unless *open_without_token* is set: ``argus-lens serve``
-    sets it only when it binds a loopback address, so a server the network can
-    reach never captions or writes sidecars for a caller without the token (ADR
-    0020). With the variable set the token is required on loopback too.
+    routes answer 503 on every server, loopback-bound ones included, so no
+    unconfigured server captions or writes sidecars for anyone (ADR 0020).
+    *open_without_token* is for an embedder that does its own authentication
+    in front of the app, and for tests; ``argus-lens serve`` never sets it. With
+    the variable set the token is required whatever *open_without_token* says.
     ``/health`` reports which holds as ``api_token_required``.
 
     *read_only* (or ``LENS_READ_ONLY=1``) refuses every request that would
@@ -1678,8 +1679,8 @@ def create_app(
         the asset description, with the raw tags (when available) as keywords
         and the ``argus-lens`` tag that marks the description as lens's. A
         description a person wrote is never replaced unless asked (ADR 0021):
-        ``write_back_mode`` is ``missing`` (the default: only an asset with no
-        description is captioned and written), ``refresh`` (also one whose
+        ``write_back_mode`` is ``missing`` (only an asset with no description
+        is captioned and written), ``refresh`` (the default: also one whose
         description lens wrote) or ``overwrite`` (every asset). An asset left
         alone is a ``{..., skipped: <why>}`` progress line, decided before any
         captioning. If only the write-back step fails, the progress line keeps
