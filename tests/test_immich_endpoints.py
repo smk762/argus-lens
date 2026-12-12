@@ -82,6 +82,16 @@ def album_assets(monkeypatch) -> list[dict]:
     return assets
 
 
+@pytest.fixture(autouse=True)
+def asset_states(monkeypatch) -> dict[str, dict]:
+    """What Immich holds per asset id before a write-back; an asset not listed has no description and no tags."""
+    states: dict[str, dict] = {}
+    monkeypatch.setattr(
+        ImmichSource, "asset_state", lambda self, ref: states.get(ref.id, {"description": "", "tags": []})
+    )
+    return states
+
+
 # --- configuration guard ---
 
 
@@ -406,7 +416,7 @@ def test_immich_caption_stream_progress_then_complete(immich_env, album_assets, 
     assert [e["asset_id"] for e in progress] == ["a1", "a2"]
     assert [e["name"] for e in progress] == ["01.jpg", "02.jpg"]
     assert all(e["final_caption"] for e in progress)
-    assert events[-1] == {"type": "complete", "total": 2, "captioned": 2, "failed": 0}
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 2, "failed": 0, "skipped": 0}
 
 
 def test_immich_caption_stream_writes_back_when_asked(immich_env, album_assets, monkeypatch) -> None:
@@ -424,8 +434,8 @@ def test_immich_caption_stream_writes_back_when_asked(immich_env, album_assets, 
     events = _events(resp)
     assert events[-1]["captioned"] == 2
     assert [w[0] for w in written] == ["a1", "a2"]
-    # the stub backend emits prose only, so keywords fall back to []
-    assert all(w[1] == [] for w in written)
+    # the stub backend emits prose only, so the only keyword is the tag that marks the description as lens's
+    assert all(w[1] == ["argus-lens"] for w in written)
     progress = [e for e in events if e["type"] == "progress"]
     assert [w[2] for w in written] == [e["final_caption"] for e in progress]
 
@@ -458,7 +468,7 @@ def test_immich_caption_stream_reports_per_asset_errors(immich_env, album_assets
     progress = [e for e in events if e["type"] == "progress"]
     assert "error" in progress[0] and "final_caption" not in progress[0]
     assert progress[1]["final_caption"]
-    assert events[-1] == {"type": "complete", "total": 2, "captioned": 1, "failed": 1}
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 1, "failed": 1, "skipped": 0}
 
 
 def test_immich_caption_stream_rejects_write_xmp(immich_env, album_assets, monkeypatch) -> None:
@@ -489,7 +499,7 @@ def test_immich_caption_stream_empty_asset_ids_captions_nothing(immich_env, albu
 
     monkeypatch.setattr(ImmichSource, "fetch_original", _fail)
     resp = _client().post("/immich/caption/stream", json={"album_id": "al1", "asset_ids": [], "write_back": True})
-    assert _events(resp) == [{"type": "complete", "total": 0, "captioned": 0, "failed": 0}]
+    assert _events(resp) == [{"type": "complete", "total": 0, "captioned": 0, "failed": 0, "skipped": 0}]
 
 
 def test_immich_caption_stream_unknown_asset_ids_is_404(immich_env, album_assets) -> None:
@@ -533,7 +543,157 @@ def test_immich_caption_stream_write_back_failure_keeps_caption(immich_env, albu
     assert len(progress) == 2  # all() over an empty list would pass vacuously
     assert all("write_back failed" in e["error"] for e in progress)
     assert all(e["final_caption"] for e in progress)
-    assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 2}
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 2, "skipped": 0}
+
+
+# --- write-back modes: a person's description is never replaced unless asked (ADR 0021, #256) ---
+
+
+def _record_writes(monkeypatch) -> tuple[list[str], list[str]]:
+    """Stub the fetch and the sink; return the lists the written and the fetched asset ids are appended to."""
+    fetched: list[str] = []
+    written: list[str] = []
+
+    def _fetch(self, ref):
+        fetched.append(ref.id)
+        return _png_bytes()
+
+    monkeypatch.setattr(ImmichSource, "fetch_original", _fetch)
+    monkeypatch.setattr(ImmichSink, "write", lambda self, ref, *, keywords, description="": written.append(ref.id))
+    return written, fetched
+
+
+@pytest.mark.parametrize(
+    ("mode", "written", "skipped"),
+    [
+        (None, ["a1"], {"a2": "has a description lens did not write", "a3": "has a description lens wrote"}),
+        ("missing", ["a1"], {"a2": "has a description lens did not write", "a3": "has a description lens wrote"}),
+        ("refresh", ["a1", "a3"], {"a2": "has a description lens did not write"}),
+        ("overwrite", ["a1", "a2", "a3"], {}),
+    ],
+)
+def test_immich_write_back_keeps_a_description_unless_the_mode_allows_it(
+    immich_env, asset_states, monkeypatch, mode: str | None, written: list[str], skipped: dict[str, str]
+) -> None:
+    """By default a write-back touches only an asset with no description. ``refresh`` also replaces a description
+    lens wrote (the asset carries the ``argus-lens`` tag), and only ``overwrite`` replaces a person's. A kept
+    asset is a ``skipped`` line and is never fetched or captioned."""
+    assets = [{"id": "a1", "name": "1.jpg"}, {"id": "a2", "name": "2.jpg"}, {"id": "a3", "name": "3.jpg"}]
+    monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: list(assets))
+    asset_states["a2"] = {"description": "Grandma's 80th, taken by Sam", "tags": ["family"]}
+    asset_states["a3"] = {"description": "a robin on a branch", "tags": ["bird", "argus-lens"]}
+    wrote, fetched = _record_writes(monkeypatch)
+
+    body = {"album_id": "al1", "write_back": True} | ({"write_back_mode": mode} if mode else {})
+    events = _events(_client().post("/immich/caption/stream", json=body))
+
+    assert wrote == written
+    assert fetched == written  # a kept asset costs no download and no caption
+    progress = {e["asset_id"]: e for e in events if e["type"] == "progress"}
+    assert {aid: e["skipped"] for aid, e in progress.items() if "skipped" in e} == skipped
+    assert all("final_caption" not in progress[aid] for aid in skipped)
+    assert events[-1] == {
+        "type": "complete",
+        "total": 3,
+        "captioned": len(written),
+        "failed": 0,
+        "skipped": len(skipped),
+    }
+
+
+def test_immich_write_back_never_writes_when_the_description_cannot_be_read(
+    immich_env, album_assets, monkeypatch
+) -> None:
+    """An asset whose current description can't be read is an error line, and nothing is captioned or written:
+    "no description" has to be Immich's answer, not a failed read."""
+
+    def _unreadable(self, ref):
+        raise KeyError("exifInfo")
+
+    monkeypatch.setattr(ImmichSource, "asset_state", _unreadable)
+    wrote, fetched = _record_writes(monkeypatch)
+    events = _events(_client().post("/immich/caption/stream", json={"album_id": "al1", "write_back": True}))
+    assert wrote == [] and fetched == []
+    assert all("nothing was written" in e["error"] for e in events if e["type"] == "progress")
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 2, "skipped": 0}
+
+
+def test_immich_overwrite_asks_immich_nothing_first(immich_env, album_assets, monkeypatch) -> None:
+    """``overwrite`` writes without reading the asset, as write-back did before the modes."""
+
+    def _fail(self, ref):
+        raise AssertionError("overwrite must not read the asset's state")
+
+    monkeypatch.setattr(ImmichSource, "asset_state", _fail)
+    wrote, fetched = _record_writes(monkeypatch)
+    body = {"album_id": "al1", "write_back": True, "write_back_mode": "overwrite"}
+    assert _events(_client().post("/immich/caption/stream", json=body))[-1]["captioned"] == 2
+    assert wrote == ["a1", "a2"]
+
+
+def test_immich_caption_without_write_back_captions_described_assets_too(
+    immich_env, album_assets, asset_states, monkeypatch
+) -> None:
+    """The modes govern what is written. With write-back off nothing is, so every asset is captioned and Immich
+    is not asked about descriptions."""
+    asset_states["a1"] = {"description": "a person's words", "tags": []}
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+    events = _events(_client().post("/immich/caption/stream", json={"album_id": "al1"}))
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 2, "failed": 0, "skipped": 0}
+
+
+def test_immich_write_back_mode_must_be_a_known_one(immich_env, album_assets) -> None:
+    """An unknown mode is refused, not read as the most permissive one."""
+    body = {"album_id": "al1", "write_back": True, "write_back_mode": "clobber"}
+    assert _client().post("/immich/caption/stream", json=body).status_code == 422
+
+
+# --- a library run: every image, or those updated since a time (#256) ---
+
+
+def test_immich_library_run_captions_what_the_library_lists_since(immich_env, asset_states, monkeypatch) -> None:
+    """``library: true`` captions the library's images in place of an album's, passing ``since`` to the listing,
+    and the default write-back mode leaves the already-described ones alone: a scheduled run costs only the
+    new uploads."""
+    seen: list[str | None] = []
+
+    def _library(self, since=None):
+        seen.append(since)
+        return [{"id": "new", "name": "new.jpg"}, {"id": "old", "name": "old.jpg"}]
+
+    monkeypatch.setattr(ImmichSource, "list_library_assets", _library)
+    monkeypatch.setattr(
+        ImmichSource, "list_album_assets", lambda self, album_id: pytest.fail("a library run lists no album")
+    )
+    asset_states["old"] = {"description": "captioned last night", "tags": ["argus-lens"]}
+    wrote, fetched = _record_writes(monkeypatch)
+
+    body = {"library": True, "since": "2026-12-01T00:00:00Z", "write_back": True}
+    events = _events(_client().post("/immich/caption/stream", json=body))
+    assert seen == ["2026-12-01T00:00:00Z"]
+    assert wrote == ["new"]
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 1, "failed": 0, "skipped": 1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},  # neither an album nor the library
+        {"album_id": ""},
+        {"album_id": "al1", "library": True},  # both
+        {"album_id": "al1", "since": "2026-12-01T00:00:00Z"},  # since without library
+        {"library": True, "asset_ids": ["a1"]},  # asset_ids select from an album
+        {"library": True, "since": "yesterday"},  # not a timestamp: refused here, never sent to Immich
+        {"library": True, "since": ""},
+        {"library": True, "since": "2026-12-01"},  # a date alone names no instant
+    ],
+)
+def test_immich_caption_scope_must_be_one_album_or_the_library(immich_env, album_assets, monkeypatch, body) -> None:
+    """The scope is named outright: an empty or missing album is never read as "the whole library". A ``since``
+    that is not a timestamp is the caller's error (a 400), not an Immich failure a scheduler would retry."""
+    monkeypatch.setattr(ImmichSource, "list_library_assets", lambda self, since=None: pytest.fail("must not list"))
+    resp = _client().post("/immich/caption/stream", json=body)
+    assert resp.status_code == 400, resp.text
 
 
 # --- POST /immich/caption/stream under the replay backend (#47) ---

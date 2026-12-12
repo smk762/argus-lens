@@ -22,6 +22,40 @@ for ref in source.list_assets(since="2026-07-01T00:00:00Z"):
     sink.write(ref, keywords=keywords, description=result.caption_variants["zeroshot"])
 ```
 
-Keywords are upserted as Immich tags (existing tags are reused) and attached to the asset; the description lands in the asset's description field, both searchable in the Immich UI. Writes are idempotent, so re-running over the same assets is safe.
+Keywords are upserted as Immich tags (existing tags are reused) and attached to the asset; the description lands in the asset's description field, both searchable in the Immich UI. `ImmichSink.write` replaces the description it is given an asset for: check `ImmichSource.asset_state(ref)` first if a person's description must be kept, as the server does (below). Tag writes are idempotent.
+
+## Captioning from the server
+
+`POST /immich/caption/stream` does the same over HTTP: it captions an album's assets and, with `write_back: true`, writes each caption to the asset's description and its tags to Immich tags.
+
+**A person's description is kept.** `write_back_mode` says which assets a write-back may touch:
+
+| Mode | Writes to | Use it for |
+|---|---|---|
+| `missing` (default) | Assets with no description | A first run, and every run after it: only new assets cost a caption |
+| `refresh` | Those, and assets whose description lens wrote | Re-captioning after a model or prompt change |
+| `overwrite` | Every asset | Replacing everything, a person's descriptions included |
+
+Lens tells its own descriptions apart by the Immich tag `argus-lens`, which it attaches with every description it writes (you can also filter on it in Immich). An asset that is left alone comes back as a `skipped` line with the reason, before any captioning, and the final line counts them. If lens can't read an asset's current description, it writes nothing to that asset.
+
+Two things to know:
+
+- Descriptions written by lens 0.18 or earlier carry no `argus-lens` tag, so they count as a person's. Run once with `overwrite` over such an album to re-caption and mark them.
+- If you edit a caption lens wrote, remove the `argus-lens` tag from that asset, or a later `refresh` replaces your edit.
+
+**Captioning new uploads.** Set `library: true` in place of `album_id` to take every image in the library, and `since` to take only those updated after a time. With the default mode a repeat run captions only what has no description yet, so a scheduled call is enough:
+
+```bash
+# e.g. nightly from cron or a systemd timer
+curl -sN -X POST "$LENS_URL/immich/caption/stream" \
+  -H "Authorization: Bearer $ARGUS_LENS_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"library": true, "write_back": true}'
+```
+
+Lens has no watcher of its own: it is a GPU service that unloads when idle, and the schedule belongs outside it.
+
+Checked against Immich v3.4.2. Immich 3 no longer lists an album's assets in the album answer; lens reads them through the search, limited to the album.
+
+## Without the Immich API
 
 If you'd rather keep Argus Lens decoupled from the Immich API entirely, use `XmpSink` instead: it writes standard `.xmp` sidecars next to your originals, which Immich (as well as Lightroom and digiKam) ingests on library scan. The captioning endpoints expose this directly: pass `write_xmp: true` to `/caption/folder`, `/caption/manifest`, or `/caption/manifest/stream` and each image gets an `<image>.xmp` sidecar with the raw tags as `dc:subject` keywords and the final caption as `dc:description` -- no Immich/Lightroom/digiKam API integration required, just point their library scan at the folder. Existing `.xmp` files are **merged**: lens replaces only those two properties and keeps everything else (ratings, GPS, develop settings, curator face regions); pass `xmp_overwrite: true` to discard the existing sidecar instead. A sidecar that isn't valid XMP is reported as a per-image error and left untouched. The XMP implementation is shared across the suite via [`argus_cortex.xmp`](https://github.com/smk762/argus-cortex).
