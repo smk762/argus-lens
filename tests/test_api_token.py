@@ -1,6 +1,6 @@
 """The API token on write-capable endpoints (ADR 0020, #238): every route that is not a read needs
-``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (or the older ``LENS_API_TOKEN``) unless the server is bound to
-loopback and no token is set. The check is cortex's ``server.api_token`` (cortex ADR-0012)."""
+``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (or the older ``LENS_API_TOKEN``) on every
+bind address. The check is cortex's ``server.api_token`` (cortex ADR-0012)."""
 
 from __future__ import annotations
 
@@ -68,8 +68,8 @@ def _png() -> bytes:
     return buf.getvalue()
 
 
-def test_every_write_route_is_closed_without_a_token_off_loopback() -> None:
-    """With ARGUS_LENS_API_TOKEN unset, an app not told it is loopback-only answers every write-capable route with a
+def test_every_write_route_is_closed_without_a_token() -> None:
+    """With ARGUS_LENS_API_TOKEN unset, an app its embedder has not opened answers every write-capable route with a
     503 that names the variable, before the request body is looked at. The routes are read from the app, so one
     added later is held to this too."""
     app = _app()
@@ -85,8 +85,8 @@ def test_every_write_route_is_closed_without_a_token_off_loopback() -> None:
 
 @pytest.mark.parametrize("open_without_token", [False, True])
 def test_every_write_route_needs_the_token_once_it_is_set(monkeypatch, open_without_token: bool) -> None:
-    """With ARGUS_LENS_API_TOKEN set, a missing or wrong token is a 401 on every write-capable route, on a
-    loopback-only server too; the admin token is not an API token."""
+    """With ARGUS_LENS_API_TOKEN set, a missing or wrong token is a 401 on every write-capable route, on an
+    app its embedder opened too; the admin token is not an API token."""
     monkeypatch.setenv(TOKEN_VAR, TOKEN)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "admin-token")
     app = _app(open_without_token=open_without_token)
@@ -113,7 +113,7 @@ def test_a_caption_with_the_token_works(monkeypatch) -> None:
 
 def test_reads_need_no_token_and_health_says_whether_writes_do(monkeypatch) -> None:
     """GET routes answer without a token (argus-iris reads /health), and /health reports ``api_token_required``:
-    true off loopback, false on an open loopback server, true again once a token is set."""
+    true by default, false only where an embedder opened the app, true again once a token is set."""
     closed = TestClient(_app())
     for path in ("/health", "/profiles", "/backends", "/v1/models"):
         assert closed.get(path).status_code == 200, path
@@ -158,20 +158,21 @@ def test_the_old_name_lens_api_token_still_works(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("host", "token", "status", "warns"),
     [
-        ("127.0.0.1", None, 200, False),
-        ("::1", None, 200, False),
-        ("localhost", None, 200, False),
+        ("127.0.0.1", None, 503, True),
+        ("::1", None, 503, True),
+        ("localhost", None, 503, True),
         ("0.0.0.0", None, 503, True),
         ("192.168.1.5", None, 503, True),
         ("0.0.0.0", TOKEN, 401, False),
         ("127.0.0.1", TOKEN, 401, False),
     ],
 )
-def test_serve_opens_the_caption_endpoints_without_a_token_only_on_loopback(
+def test_serve_closes_the_caption_endpoints_without_a_token_on_every_bind_address(
     monkeypatch, host: str, token: str | None, status: int, warns: bool
 ) -> None:
-    """The app ``serve`` builds captions without a token only when it binds loopback and no token is set. Off
-    loopback without one it still starts (so /health answers) and says on stderr why its POSTs are closed."""
+    """The app ``serve`` builds never captions without a token, whatever it binds: loopback earns no exemption,
+    since a same-host proxy makes every caller arrive from loopback (ADR 0020). Without a token it still starts
+    (so /health answers) and says on stderr why its POSTs are closed."""
     from typer.testing import CliRunner
 
     from argus_lens.cli import app as cli
@@ -187,6 +188,5 @@ def test_serve_opens_the_caption_endpoints_without_a_token_only_on_loopback(
     assert (f"{TOKEN_VAR} is not set" in res.output) is warns
     client = TestClient(built["app"], client=("127.0.0.1", 50000))
     assert client.get("/health").status_code == 200
-    # No folder is configured, so an open server answers this listing request without touching a model.
     answer = client.post("/caption/folder", json={"folder": "x"})
-    assert answer.status_code == (400 if status == 200 else status), answer.text
+    assert answer.status_code == status, answer.text

@@ -15,11 +15,12 @@ This builds a CUDA 12.4 base image, installs all extras into it, and runs `argus
 A self-contained image built from `Dockerfile.standalone` is published to GHCR on each release — no local build needed:
 
 ```bash
-docker run -p 127.0.0.1:8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
+docker run -p 127.0.0.1:8100:8100 -e ARGUS_LENS_API_TOKEN="$ARGUS_LENS_API_TOKEN" \
+  -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
 ```
 
-This example is local-only: the server binds `0.0.0.0` inside the container, and the caption endpoints have no
-auth, so anyone who reaches the published port can write `.txt` sidecars into `/data`. `-p 127.0.0.1:8100:8100`
+This example is local-only: the server binds `0.0.0.0` inside the container, and the bearer token is all that
+guards the caption endpoints, which write `.txt` sidecars into `/data`. `-p 127.0.0.1:8100:8100`
 publishes it on this host's loopback alone. A bare `-p 8100:8100` publishes it on every interface (Docker's default,
 and Docker's published ports bypass `ufw`). To serve the LAN, put a TLS reverse proxy in front, as in
 [Reaching lens from other machines](#configuration), and set `ARGUS_ADMIN_TOKEN`.
@@ -56,7 +57,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `ARGUS_MODEL_IDLE_SECONDS` | `300` | Idle seconds before the shared WD14/RAM++/BLIP-2 model cache evicts an unused model |
 | `LENS_CORS_ORIGINS` | -- | Comma-separated origins allowed CORS and cross-site writes (the image runs `--cors`, which trusts only `localhost:3000`) |
 | `LENS_TRUSTED_HOSTS` | -- | Comma-separated host names (no port) this server is reached by; a page served from this host may write only when it is an IP, `localhost`, or listed here |
-| `ARGUS_LENS_API_TOKEN` | -- | Bearer token every `POST` endpoint needs. The suite-wide name (cortex ADR-0012): in the suite file it reaches lens and its callers; the older `LENS_API_TOKEN` is still read (`Authorization: Bearer <token>`; Frigate: `api_key`). **Required in Docker**: the images bind `0.0.0.0`, so with it unset the caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints answer `503` ([ADR 0020](adr/0020-require-an-api-token-for-write-capable-endpoints-off-loopback.md)). Secret |
+| `ARGUS_LENS_API_TOKEN` | -- | Bearer token every `POST` endpoint needs. The suite-wide name (cortex ADR-0012): in the suite file it reaches lens and its callers; the older `LENS_API_TOKEN` is still read (`Authorization: Bearer <token>`; Frigate: `api_key`). **Required**, in Docker and out of it: with it unset the caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints answer `503` ([ADR 0020](adr/0020-require-an-api-token-for-write-capable-endpoints-off-loopback.md)). Secret |
 | `LENS_READ_ONLY` | -- | `1` refuses sidecar/XMP writes, Immich pulls and write-back with a 403 (advertised as `read_only` on `/health`) |
 | `LENS_URL_ALLOWED_HOSTS` | -- | Comma-separated `host` or `host:port` entries `POST /caption/url` may fetch even when they resolve to a private/LAN address, e.g. `immich.lan:2283`. List `host:port`: a bare `host` entry allows every port on that host, admin and metadata ports included, so use one only for a host whose every port may be fetched (unset: only public addresses) |
 | `LENS_MAX_UPLOAD_MB` | `50` | Largest file a caption request may upload, per file (images on `/caption`, `/caption/batch`, `/caption/stream`; the manifest on `/caption/manifest[/stream]`); over it is a `413` |

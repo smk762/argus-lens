@@ -566,7 +566,7 @@ def _record_writes(monkeypatch) -> tuple[list[str], list[str]]:
 @pytest.mark.parametrize(
     ("mode", "written", "skipped"),
     [
-        (None, ["a1"], {"a2": "has a description lens did not write", "a3": "has a description lens wrote"}),
+        (None, ["a1", "a3"], {"a2": "has a description lens did not write"}),
         ("missing", ["a1"], {"a2": "has a description lens did not write", "a3": "has a description lens wrote"}),
         ("refresh", ["a1", "a3"], {"a2": "has a description lens did not write"}),
         ("overwrite", ["a1", "a2", "a3"], {}),
@@ -575,8 +575,9 @@ def _record_writes(monkeypatch) -> tuple[list[str], list[str]]:
 def test_immich_write_back_keeps_a_description_unless_the_mode_allows_it(
     immich_env, asset_states, monkeypatch, mode: str | None, written: list[str], skipped: dict[str, str]
 ) -> None:
-    """By default a write-back touches only an asset with no description. ``refresh`` also replaces a description
-    lens wrote (the asset carries the ``argus-lens`` tag), and only ``overwrite`` replaces a person's. A kept
+    """By default (``refresh``) a write-back touches an asset with no description and replaces a description lens
+    wrote (the asset carries the ``argus-lens`` tag). ``missing`` leaves lens's alone too, and only ``overwrite``
+    replaces a person's. A kept
     asset is a ``skipped`` line and is never fetched or captioned."""
     assets = [{"id": "a1", "name": "1.jpg"}, {"id": "a2", "name": "2.jpg"}, {"id": "a3", "name": "3.jpg"}]
     monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: list(assets))
@@ -653,7 +654,7 @@ def test_immich_write_back_mode_must_be_a_known_one(immich_env, album_assets) ->
 
 def test_immich_library_run_captions_what_the_library_lists_since(immich_env, asset_states, monkeypatch) -> None:
     """``library: true`` captions the library's images in place of an album's, passing ``since`` to the listing,
-    and the default write-back mode leaves the already-described ones alone: a scheduled run costs only the
+    and ``write_back_mode: missing`` leaves the already-described ones alone: a scheduled run costs only the
     new uploads."""
     seen: list[str | None] = []
 
@@ -668,7 +669,7 @@ def test_immich_library_run_captions_what_the_library_lists_since(immich_env, as
     asset_states["old"] = {"description": "captioned last night", "tags": ["argus-lens"]}
     wrote, fetched = _record_writes(monkeypatch)
 
-    body = {"library": True, "since": "2026-12-01T00:00:00Z", "write_back": True}
+    body = {"library": True, "since": "2026-12-01T00:00:00Z", "write_back": True, "write_back_mode": "missing"}
     events = _events(_client().post("/immich/caption/stream", json=body))
     assert seen == ["2026-12-01T00:00:00Z"]
     assert wrote == ["new"]

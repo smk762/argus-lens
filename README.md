@@ -138,13 +138,11 @@ so a caption can be audited. The [caption result reference](https://github.com/s
 - The server binds to `127.0.0.1` by default, and `docker-compose.yaml` publishes the container's port on
   `127.0.0.1` too.
 - Every `POST` endpoint (caption, folder, manifest, URL fetch, Immich, `/v1/chat/completions`) needs
-  `ARGUS_LENS_API_TOKEN` (`Authorization: Bearer <token>`) on a server that isn't bound to loopback, which includes
-  the Docker images: without the variable those endpoints answer `503`
+  `ARGUS_LENS_API_TOKEN` (`Authorization: Bearer <token>`) on every server, loopback-bound ones included: without
+  the variable those endpoints answer `503`
   ([ADR 0020](docs/adr/0020-require-an-api-token-for-write-capable-endpoints-off-loopback.md)). It is the
   suite-wide name, so one line in the suite file reaches lens and its callers; the older `LENS_API_TOKEN` is still
-  read. A loopback-bound
-  server with no token set stays open, so set the token when a reverse proxy or tunnel on the same host forwards
-  to it. `GET` endpoints need no token. The token travels in clear over HTTP: put a TLS reverse proxy in front
+  read. `GET` endpoints need no token. The token travels in clear over HTTP: put a TLS reverse proxy in front
   ([Docker](https://github.com/smk762/argus-lens/blob/dev/docs/docker.md)). Cross-site writes are refused whatever
   the CORS setting.
 - `POST /admin/unload` needs `ARGUS_ADMIN_TOKEN` (`Authorization: Bearer <token>`). Without it the route is closed

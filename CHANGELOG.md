@@ -40,19 +40,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Breaking: every `POST` endpoint needs `ARGUS_LENS_API_TOKEN` on a server that isn't bound to loopback** (#238,
+- **Breaking: every `POST` endpoint needs `ARGUS_LENS_API_TOKEN`, on every bind address** (#238,
   ADR 0020, cortex ADR-0012). The caption, folder, manifest, URL, Immich and `/v1/chat/completions` endpoints take
   `Authorization: Bearer <token>`; a missing or wrong token is a `401`, and with the variable unset they answer
   `503`. `ARGUS_LENS_API_TOKEN` is the suite-wide name (`peers.peer_token_env("lens")`), so one line in the suite
   file reaches lens and every caller that reads it with cortex's `peers.peer_token`; `LENS_API_TOKEN` still works,
   with a deprecation warning, and the suite-wide name wins when both are set. The check is argus-cortex's
-  `server.api_token` (one app-wide dependency, `/admin/unload` exempt by route template), not a copy in lens. The
-  Docker images bind `0.0.0.0`, so every Docker deployment must set it. A `serve` bound to loopback with no token
-  set stays open. `GET` endpoints and `/admin/unload` (its own `ARGUS_ADMIN_TOKEN`) are unchanged, and
+  `server.api_token` (one app-wide dependency, `/admin/unload` exempt by route template), not a copy in lens. Every
+  deployment must set it, and so must local use: a `serve` bound to `127.0.0.1` earns no exemption, because a
+  same-host proxy or tunnel makes every caller arrive from loopback. `GET` endpoints and `/admin/unload` (its own `ARGUS_ADMIN_TOKEN`) are unchanged, and
   `/health` gains `api_token_required`. Callers must send the token: argus-curator, argus-lightbox, the studios and
   Frigate (`api_key` in its `genai` block).
 - `create_app` gains `open_without_token` (default `False`): an embedder that serves the app itself is closed
-  without the token unless it passes `True`.
+  without the token unless it passes `True`. `argus-lens serve` never does.
 - Requires `argus-cortex>=0.20.0,<0.21` (was `>=0.18.1,<0.19`) for `server.api_token`. Cortex 0.19 and 0.20 change
   how the suite file is read (quoting; a root-owned file must be `root:argus` mode `640`) and move the GPU lock to
   `/run/argus-gpu`, which lens's compose already mounts; see argus-cortex's changelog. Cortex 0.20 also stops
@@ -67,19 +67,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Immich: caption the whole library, or what changed since a time.** `/immich/caption/stream` takes
-  `library: true` in place of `album_id`, and `since` (ISO 8601). With the default write-back mode a scheduled
+  `library: true` in place of `album_id`, and `since` (ISO 8601). With `write_back_mode: missing` a scheduled
   run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
   `list_library_assets`.
 
 ### Changed
 
-- **Breaking: an Immich write-back no longer replaces a description a person wrote** (#256, ADR 0021).
-  `POST /immich/caption/stream` takes `write_back_mode`: `missing` (the default) writes only to assets with no
-  description, `refresh` also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
+- **Breaking: an Immich write-back no longer replaces a description lens did not write** (#256, ADR 0021).
+  `POST /immich/caption/stream` takes `write_back_mode`: `missing` writes only to assets with no
+  description, `refresh` (the default) also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
   each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
   is not captioned, and is counted in the final line's new `skipped` field. **Upgrading:** descriptions written by
-  0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them;
-  a client that re-captions an album to refresh it must now send `write_back_mode`.
+  0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them.
+  A scheduled run should send `missing` so that it captions only new assets. A lens caption you edited by hand
+  keeps its tag, so the default replaces the edit: remove the `argus-lens` tag from that asset to keep it.
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 
 ### Fixed
