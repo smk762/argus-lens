@@ -172,7 +172,9 @@ def test_list_album_assets_searches_the_album_when_immich_3_lists_none():
     the album came back empty)."""
     album = _FakeResponse(json_data={"id": "al1", "albumName": "Trip", "assetCount": 3})
     pages = [
-        _album_search_page([{"id": "a", "originalFileName": "a.jpg", "type": "IMAGE"}, {"id": "v", "type": "VIDEO"}], "2"),
+        _album_search_page(
+            [{"id": "a", "originalFileName": "a.jpg", "type": "IMAGE"}, {"id": "v", "type": "VIDEO"}], "2"
+        ),
         _album_search_page([{"id": "b", "type": "IMAGE"}]),
     ]
     with (
