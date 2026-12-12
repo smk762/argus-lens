@@ -683,10 +683,14 @@ def test_immich_library_run_captions_what_the_library_lists_since(immich_env, as
         {"album_id": "al1", "library": True},  # both
         {"album_id": "al1", "since": "2026-12-01T00:00:00Z"},  # since without library
         {"library": True, "asset_ids": ["a1"]},  # asset_ids select from an album
+        {"library": True, "since": "yesterday"},  # not a timestamp: refused here, never sent to Immich
+        {"library": True, "since": ""},
+        {"library": True, "since": "2026-12-01"},  # a date alone names no instant
     ],
 )
 def test_immich_caption_scope_must_be_one_album_or_the_library(immich_env, album_assets, monkeypatch, body) -> None:
-    """The scope is named outright: an empty or missing album is never read as "the whole library"."""
+    """The scope is named outright: an empty or missing album is never read as "the whole library". A ``since``
+    that is not a timestamp is the caller's error (a 400), not an Immich failure a scheduler would retry."""
     monkeypatch.setattr(ImmichSource, "list_library_assets", lambda self, since=None: pytest.fail("must not list"))
     resp = _client().post("/immich/caption/stream", json=body)
     assert resp.status_code == 400, resp.text

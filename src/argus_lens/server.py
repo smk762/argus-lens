@@ -12,6 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -147,6 +148,15 @@ class ImmichCaptionRequest(BaseModel):
     prose_enrichment: bool = True
     write_back: bool = False
     write_xmp: bool = False
+
+
+def _is_iso_timestamp(value: str) -> bool:
+    """Whether *value* is an ISO 8601 date-time with a date and a time (``2026-12-01T00:00:00Z``)."""
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return "T" in value.upper()
 
 
 def _immich_config() -> tuple[str, str]:
@@ -1699,6 +1709,11 @@ def create_app(
             raise HTTPException(status_code=400, detail="since applies to a library run: set library to true")
         if req.library and req.asset_ids is not None:
             raise HTTPException(status_code=400, detail="asset_ids select from an album: name an album_id")
+        if req.since is not None and not _is_iso_timestamp(req.since):
+            # Checked here: Immich's refusal of it would come back as a 502, which a scheduler retries.
+            raise HTTPException(
+                status_code=400, detail="since must be an ISO 8601 timestamp, e.g. 2026-12-01T00:00:00Z"
+            )
         _refuse_if_read_only(req.write_back, "Immich write-back")
         eng = await _engine_for(req.backend)
         url, api_key = _immich_config()
