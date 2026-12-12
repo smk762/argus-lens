@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_ADR = Path(__file__).resolve().parents[1] / "docs/adr/0022-keep-the-iris-services-snapshot-when-a-lease-or-grant-fails.md"
+_ADR = (
+    Path(__file__).resolve().parents[1] / "docs/adr/0022-keep-the-iris-services-snapshot-when-a-lease-or-grant-fails.md"
+)
 
 
 def test_adr_0022_documents_services_cache_staleness_and_unreachable_grant() -> None:
