@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -410,10 +411,16 @@ class _Proxy:
         self.writers.add(up_writer)
 
         async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter, count: bool) -> None:
+            # Header names are case-insensitive, and read() can split the upgrade line across chunks.
+            needle = b"upgrade: websocket"
+            pending = b""
             try:
                 while data := await source.read(65536):
-                    if count and b"Upgrade: websocket" in data:
-                        self.websockets += 1
+                    if count:
+                        pending += data
+                        if needle in pending.lower():
+                            self.websockets += 1
+                        pending = pending[-(len(needle) - 1) :]
                     sink.write(data)
                     await sink.drain()
             except (OSError, asyncio.CancelledError):
@@ -506,6 +513,70 @@ async def test_proxy_cut_dial_test_releases_gate_on_failure(monkeypatch: pytest.
         pytest.fail("pending dial task remained blocked on `go` after teardown")
 
 
+async def test_proxy_counts_a_websocket_upgrade_despite_case_and_split_reads() -> None:
+    """An upgrade is counted when its header is any case or split across reads.
+
+    Detection used to require the exact bytes ``Upgrade: websocket`` inside one ``read(65536)`` chunk, so a
+    lowercase header (what many clients send) or one straddling a read never incremented ``websockets``.
+    """
+    forwarded: asyncio.Queue[tuple[bytearray, asyncio.Condition]] = asyncio.Queue()
+
+    async def capture(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        buf, cond = bytearray(), asyncio.Condition()
+        await forwarded.put((buf, cond))
+        try:
+            while data := await reader.read(65536):
+                async with cond:
+                    buf.extend(data)
+                    cond.notify_all()
+        finally:
+            writer.close()
+
+    upstream = await asyncio.start_server(capture, "127.0.0.1", 0)
+    proxy = _Proxy(f"http://127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
+    port = int((await proxy.start()).rsplit(":", 1)[1])
+
+    async def send(*parts: bytes) -> bytes:
+        """Send *parts* only after the previous part was forwarded, so each part is its own read."""
+        _reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            buf, cond = await asyncio.wait_for(forwarded.get(), 5)
+            sent = 0
+            for part in parts:
+                writer.write(part)
+                await writer.drain()
+                sent += len(part)
+                async with cond:
+                    await asyncio.wait_for(cond.wait_for(lambda n=sent: len(buf) >= n), 5)
+            return bytes(buf)
+        finally:
+            writer.transport.abort()
+
+    try:
+        await send(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert proxy.websockets == 0
+
+        header = b"upgrade: websocket"
+        assert await send(b"GET / HTTP/1.1\r\n" + header + b"\r\n\r\n") == b"GET / HTTP/1.1\r\n" + header + b"\r\n\r\n"
+        assert proxy.websockets == 1  # lowercase, in a single read
+
+        mixed = b"UpGrAdE: WebSocket"
+        split = await send(b"GET / HTTP/1.1\r\n" + mixed[:8], mixed[8:] + b"\r\n\r\n")
+        assert split == b"GET / HTTP/1.1\r\n" + mixed + b"\r\n\r\n"
+        assert proxy.websockets == 2  # mixed case, split across two reads
+
+        split_at = 7
+        prefix = b"GET / HTTP/1.1\r\n" + b"x" * (65536 - split_at - len(b"GET / HTTP/1.1\r\n"))
+        first, second = prefix + mixed[:split_at], mixed[split_at:] + b"\r\n\r\n"
+        assert len(first) == 65536  # the header straddles the proxy's read size
+        assert await send(first, second) == first + second
+        assert proxy.websockets == 3
+    finally:
+        await proxy.close()
+        upstream.close()
+        await upstream.wait_closed()
+
+
 def _dataset_shas() -> list[str]:
     """The assets the test dataset writes: a stack test deletes these alone, never the rest of the stack's data."""
     return [asset.sha256 for asset, _ in _dataset()]
@@ -516,6 +587,60 @@ async def _write(exporter: AsyncSupabaseDatasetExporter, indexes: list[int], ver
     dataset = _dataset()
     for index in indexes:
         await exporter.write(result_to_rows(*dataset[index], version=version))
+
+
+async def _cleanup(*steps: Callable[[], Awaitable[Any]]) -> None:
+    """Run every cleanup step, then re-raise what they raised.
+
+    A failure in ``collector.stop`` or ``realtime.close`` must not skip the asset delete or
+    ``proxy.close()``: those leave the proxy listening and dataset rows in the shared lens schema.
+    """
+    errors: list[BaseException] = []
+    for step in steps:
+        try:
+            await step()
+        except Exception as error:  # noqa: BLE001 - one cleanup failure must not skip the steps after it
+            errors.append(error)
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise ExceptionGroup("cleanup failed", errors)
+
+
+def test_a_failing_cleanup_step_does_not_skip_the_rest() -> None:
+    """Later cleanup steps still run when an earlier one raises, and that error is not swallowed."""
+
+    async def scenario() -> None:
+        ran: list[str] = []
+
+        async def record(name: str, *, fail: bool = False) -> None:
+            """Note that *name* ran, then fail if asked."""
+            ran.append(name)
+            if fail:
+                raise RuntimeError(name)
+
+        with pytest.raises(RuntimeError, match="^stop$"):
+            await _cleanup(
+                lambda: record("stop", fail=True),
+                lambda: record("close"),
+                lambda: record("delete"),
+                lambda: record("proxy"),
+            )
+        assert ran == ["stop", "close", "delete", "proxy"]
+
+        # A later failure must not hide that every step, including the last, still ran.
+        ran.clear()
+        with pytest.raises(ExceptionGroup) as raised:
+            await _cleanup(
+                lambda: record("stop", fail=True),
+                lambda: record("close", fail=True),
+                lambda: record("delete"),
+                lambda: record("proxy", fail=True),
+            )
+        assert ran == ["stop", "close", "delete", "proxy"]
+        assert [error.args[0] for error in raised.value.exceptions] == ["stop", "close", "proxy"]
+
+    asyncio.run(scenario())
 
 
 @needs_stack
@@ -570,16 +695,18 @@ def test_stack_every_change_arrives_once_across_a_dropped_connection() -> None:
             assert [c.op for c in collector.seen].count("delete") == 1
             assert subscriber.cursor == feed[-1]["seq"]
         finally:
-            await collector.stop()
-            await through.realtime.close()
-            await (
-                direct.schema("lens")
-                .table("asset")
-                .delete(returning="minimal")
-                .in_("sha256", _dataset_shas())
-                .execute()
+            await _cleanup(
+                collector.stop,
+                through.realtime.close,
+                lambda: (
+                    direct.schema("lens")
+                    .table("asset")
+                    .delete(returning="minimal")
+                    .in_("sha256", _dataset_shas())
+                    .execute()
+                ),
+                proxy.close,
             )
-            await proxy.close()
 
     asyncio.run(scenario())
 

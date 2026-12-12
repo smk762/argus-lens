@@ -32,6 +32,8 @@ class _Broker:
         self.grant = grant
         self.held = 0
         self.leases: list[dict[str, Any]] = []
+        self.grants_issued = 0
+        self.releases = 0
 
     @contextlib.contextmanager
     def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
@@ -40,9 +42,11 @@ class _Broker:
         self.held += 1
         try:
             remote = str(kwargs.get("target") or "").startswith("ollama:")
+            self.grants_issued += 1
             yield types.SimpleNamespace(base_url=self.grant if remote else None)
         finally:
             self.held -= 1
+            self.releases += 1
 
 
 class _Remote:
@@ -294,7 +298,9 @@ def test_a_grant_on_a_routable_host_is_handed_back_and_the_configured_url_called
     with capture_logs() as logs:
         ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
     assert fake.calls == [None]  # the configured (self-hosted) URL, not the granted one
+    assert broker.grants_issued == 1  # a grant was actually acquired, not skipped
     assert held_at_call == [0]  # the grant was released before the call: it ran unleased
+    assert broker.releases == 1 and broker.held == 0  # handed back, and still released after caption()
     (warning,) = [e for e in logs if e["event"] == "remote_lease_grant_not_self_hosted"]
     assert warning["endpoint"] == "http://8.8.8.8:11434" and warning["role"] == "prose"
 
