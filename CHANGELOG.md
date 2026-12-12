@@ -182,6 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The docs list only `host:port` in the `LENS_URL_ALLOWED_HOSTS` example, and document `ARGUS_GPU_LOCK_DIR`
   (compose only: the host directory mounted for the GPU lock; its mode is advised, not checked).
 - The Supabase stack tests delete only the assets they wrote, never the rest of the stack's `lens.asset`.
+- `uv.lock` is relocked to current releases. `filelock` 4.3.3 (pulled in by the `torch`/`local` extras) clears the
+  open Dependabot advisories against 4.2.x. No requirement in `pyproject.toml` changed: argus-cortex 0.20.0 and
+  argus-ci v1.0.0 were already the latest.
 
 ## [0.18.0] - 2026-12-05
 
