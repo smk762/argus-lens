@@ -67,19 +67,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Immich: caption the whole library, or what changed since a time.** `/immich/caption/stream` takes
-  `library: true` in place of `album_id`, and `since` (ISO 8601). With the default write-back mode a scheduled
+  `library: true` in place of `album_id`, and `since` (ISO 8601). With `write_back_mode: missing` a scheduled
   run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
   `list_library_assets`.
 
 ### Changed
 
-- **Breaking: an Immich write-back no longer replaces a description a person wrote** (#256, ADR 0021).
+- **Breaking: an Immich write-back no longer replaces a description lens did not write** (#256, ADR 0021).
   `POST /immich/caption/stream` takes `write_back_mode`: `missing` writes only to assets with no
   description, `refresh` (the default) also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
   each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
   is not captioned, and is counted in the final line's new `skipped` field. **Upgrading:** descriptions written by
   0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them.
-  A scheduled run should send `missing` so that it captions only new assets.
+  A scheduled run should send `missing` so that it captions only new assets. A lens caption you edited by hand
+  keeps its tag, so the default replaces the edit: remove the `argus-lens` tag from that asset to keep it.
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 
 ### Fixed

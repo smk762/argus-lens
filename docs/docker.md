@@ -15,11 +15,12 @@ This builds a CUDA 12.4 base image, installs all extras into it, and runs `argus
 A self-contained image built from `Dockerfile.standalone` is published to GHCR on each release — no local build needed:
 
 ```bash
-docker run -p 127.0.0.1:8100:8100 -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
+docker run -p 127.0.0.1:8100:8100 -e ARGUS_LENS_API_TOKEN="$ARGUS_LENS_API_TOKEN" \
+  -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
 ```
 
-This example is local-only: the server binds `0.0.0.0` inside the container, and the caption endpoints have no
-auth, so anyone who reaches the published port can write `.txt` sidecars into `/data`. `-p 127.0.0.1:8100:8100`
+This example is local-only: the server binds `0.0.0.0` inside the container, and the bearer token is all that
+guards the caption endpoints, which write `.txt` sidecars into `/data`. `-p 127.0.0.1:8100:8100`
 publishes it on this host's loopback alone. A bare `-p 8100:8100` publishes it on every interface (Docker's default,
 and Docker's published ports bypass `ufw`). To serve the LAN, put a TLS reverse proxy in front, as in
 [Reaching lens from other machines](#configuration), and set `ARGUS_ADMIN_TOKEN`.

@@ -70,8 +70,8 @@ DEFAULT_MAX_UPLOAD_MB = 50.0
 _ADMIN_TOKEN_VAR = "ARGUS_ADMIN_TOKEN"
 _ADMIN_UNLOAD_PATH = "/admin/unload"
 # Every other route that isn't a read takes Authorization: Bearer $ARGUS_LENS_API_TOKEN, cortex's server.api_token
-# (cortex ADR-0012, lens ADR 0020). With it unset those routes are closed (503), unless create_app is told the server
-# listens on loopback only. LENS_API_TOKEN, the name lens used first, is still read.
+# (cortex ADR-0012, lens ADR 0020). With it unset those routes are closed (503) on every bind address;
+# create_app(open_without_token=True) is for tests and an embedder with its own auth. LENS_API_TOKEN, the name lens used first, is still read.
 API_TOKEN = Setting(
     peer_token_env("lens"),  # ARGUS_LENS_API_TOKEN: one suite-file line configures lens and its callers
     "Bearer token every route that is not a read needs (each POST but /admin/unload).",

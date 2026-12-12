@@ -85,8 +85,8 @@ def test_every_write_route_is_closed_without_a_token() -> None:
 
 @pytest.mark.parametrize("open_without_token", [False, True])
 def test_every_write_route_needs_the_token_once_it_is_set(monkeypatch, open_without_token: bool) -> None:
-    """With ARGUS_LENS_API_TOKEN set, a missing or wrong token is a 401 on every write-capable route, on a
-    loopback-only server too; the admin token is not an API token."""
+    """With ARGUS_LENS_API_TOKEN set, a missing or wrong token is a 401 on every write-capable route, on an
+    app its embedder opened too; the admin token is not an API token."""
     monkeypatch.setenv(TOKEN_VAR, TOKEN)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "admin-token")
     app = _app(open_without_token=open_without_token)
