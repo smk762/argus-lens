@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Immich 3: an album's assets are found again.** Immich 3 no longer lists `assets` in `GET /api/albums/{id}`, so
+  `/immich/caption/stream` and `/immich/pull` saw every album as empty and did nothing, without an error. The
+  assets are now read through the metadata search limited to the album; Immich 2 is read as before. A search that
+  returns more assets than the album holds is refused (a `502`), because Immich ignores a filter it doesn't know
+  and would answer with the whole library.
 - **Refine: a monochrome rewrite that copies a run of colours from its inputs is no longer rejected.** A tag or
   prose phrase such as "red black beard" or "grey white hair" now grounds each colour with the noun after the run,
   the way the rewrite is read.
