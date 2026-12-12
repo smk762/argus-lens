@@ -119,9 +119,16 @@ def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> 
 
 
 def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
-    """The unauthenticated port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
+    """The port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
     ports = _service("docker-compose.yaml")["ports"]
     assert ports == ["${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"]
+
+
+def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:
+    """A WD14_MODEL_REPO outside the pinned set is refused without WD14_MODEL_SHA256 and WD14_TAGS_SHA256, which
+    .env.example and docs/docker.md say to set: compose must hand them to the container, as it does the repo."""
+    keys = _compose_env_keys({"services": {"argus-lens": _service("docker-compose.yaml")}})
+    assert {"WD14_MODEL_REPO", "WD14_MODEL_SHA256", "WD14_TAGS_SHA256"} <= keys
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example", "docs/gpu-sharing.md"])

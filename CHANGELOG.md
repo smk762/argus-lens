@@ -7,22 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+## [0.19.0] - 2026-12-12
 
-- **Breaking: an Immich write-back no longer replaces a description a person wrote** (#256, ADR 0021).
-  `POST /immich/caption/stream` takes `write_back_mode`: `missing` (the default) writes only to assets with no
-  description, `refresh` also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
-  each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
-  is not captioned, and is counted in the final line's new `skipped` field. **Upgrading:** descriptions written by
-  0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them;
-  a client that re-captions an album to refresh it must now send `write_back_mode`.
+### Upgrading
 
-### Added
-
-- **Immich: caption the whole library, or what changed since a time.** `/immich/caption/stream` takes
-  `library: true` in place of `album_id`, and `since` (ISO 8601). With the default write-back mode a scheduled
-  run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
-  `list_library_assets`.
+- **`POST /admin/unload` now needs `ARGUS_ADMIN_TOKEN` on every server, loopback-bound ones included.** Unset, it
+  answers `503`. A loopback lens used to leave it open to any request without a proxy forwarding header, but nginx's
+  default `proxy_pass` adds none, so every caller behind such a proxy could unload the models
+  ([ADR 0019](docs/adr/0019-always-require-the-admin-token-for-admin-unload.md)). Set the token wherever iris or
+  anything else evicts lens, local development included. `create_app` no longer takes `admin_open_without_token`.
+- **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
+  host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
+  If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls
+  lens, set `LENS_BIND_ADDRESS` to the host's LAN address, or `0.0.0.0`.
+- **The GPU lock directory is `/run/argus-gpu`, `root:argus` mode `2770`, not `/tmp/argus-gpu` `1777`**
+  (argus-cortex [#294](https://github.com/smk762/argus-cortex/issues/294),
+  [#316](https://github.com/smk762/argus-cortex/pull/316), ADR-0014). The compose default and `.env.example` for
+  `ARGUS_GPU_LOCK_DIR` change to `/run/argus-gpu`. In a world-writable directory any local account could plant the
+  lock file or hold it and stall every argus GPU job; cortex still accepts one, with a warning. Create it with the
+  tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in `/etc/tmpfiles.d/argus-gpu.conf`, then
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`. If `.env` sets
+  `ARGUS_GPU_LOCK_DIR=/tmp/argus-gpu`, change it to `/run/argus-gpu`. Every GPU service on the host (curator, lens,
+  forge, retina) must switch together, or they lock different files and stop excluding each other.
+- **A `WD14_MODEL_REPO` that isn't one of the five pinned SmilingWolf v3 repos is refused** unless
+  `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
+  then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
+  the model. It used to be fetched from `main` unverified, with a warning. `docker-compose.yaml` passes both
+  variables to the container.
+- **`SUPABASE_PUBLISH_ALL=1` alone no longer starts the local Supabase stack on every interface**: set
+  `SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan` as well. The target then warns that the secret key and the
+  stock postgres login are reachable from every network the host is on.
 
 ### Security
 
@@ -45,6 +59,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sending a credential over plain `http://` to a host that is neither loopback nor in `ARGUS_PLAIN_HTTP_KEY_HOSTS`:
   the broker and admin tokens to an `http://<ip>:8120` iris, and a remote model's API key. List such a host there
   (the suite file) or use https.
+- A remote-model lease (ADR 0017) whose grant names a globally routable Ollama host is handed back and the call goes,
+  unleased, to the configured self-hosted URL, with a `remote_lease_grant_not_self_hosted` warning. The self-hosted
+  rule was checked on the configured URL only, so a public address registered with argus-iris would have received
+  the prompt and image.
+
+### Added
+
+- **Immich: caption the whole library, or what changed since a time.** `/immich/caption/stream` takes
+  `library: true` in place of `album_id`, and `since` (ISO 8601). With the default write-back mode a scheduled
+  run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
+  `list_library_assets`.
+
+### Changed
+
+- **Breaking: an Immich write-back no longer replaces a description a person wrote** (#256, ADR 0021).
+  `POST /immich/caption/stream` takes `write_back_mode`: `missing` (the default) writes only to assets with no
+  description, `refresh` also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
+  each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
+  is not captioned, and is counted in the final line's new `skipped` field. **Upgrading:** descriptions written by
+  0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them;
+  a client that re-captions an album to refresh it must now send `write_back_mode`.
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 
 ### Fixed
 
@@ -74,47 +110,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by name**, not only from `PUBLIC`, so a default privilege cannot leave them callable with the publishable key.
 - The plain-Postgres upsert names the schema's columns, not a row's keys; a key outside the schema is not written,
   as on the Supabase path.
-### Security
-
-- A remote-model lease (ADR 0017) whose grant names a globally routable Ollama host is handed back and the call goes,
-  unleased, to the configured self-hosted URL, with a `remote_lease_grant_not_self_hosted` warning. The self-hosted
-  rule was checked on the configured URL only, so a public address registered with argus-iris would have received
-  the prompt and image.
-
-### Changed
-
-- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
-
-### Upgrading
-
-- **`POST /admin/unload` now needs `ARGUS_ADMIN_TOKEN` on every server, loopback-bound ones included.** Unset, it
-  answers `503`. A loopback lens used to leave it open to any request without a proxy forwarding header, but nginx's
-  default `proxy_pass` adds none, so every caller behind such a proxy could unload the models
-  ([ADR 0019](docs/adr/0019-always-require-the-admin-token-for-admin-unload.md)). Set the token wherever iris or
-  anything else evicts lens, local development included. `create_app` no longer takes `admin_open_without_token`.
-- **`docker-compose.yaml` publishes the port on `127.0.0.1` only.** It was published on every interface, so any
-  host on the LAN could call the unauthenticated caption endpoints, which write sidecars into `LENS_SOURCE_PATH`.
-  If argus-iris (which evicts through `/admin/unload` on this port), Frigate or a studio on another machine calls
-  lens, set `LENS_BIND_ADDRESS` to the host's LAN address, or `0.0.0.0`.
-- **The GPU lock directory is `/run/argus-gpu`, `root:argus` mode `2770`, not `/tmp/argus-gpu` `1777`**
-  (argus-cortex [#294](https://github.com/smk762/argus-cortex/issues/294),
-  [#316](https://github.com/smk762/argus-cortex/pull/316), ADR-0014). The compose default and `.env.example` for
-  `ARGUS_GPU_LOCK_DIR` change to `/run/argus-gpu`. In a world-writable directory any local account could plant the
-  lock file or hold it and stall every argus GPU job; cortex still accepts one, with a warning. Create it with the
-  tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in `/etc/tmpfiles.d/argus-gpu.conf`, then
-  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`. If `.env` sets
-  `ARGUS_GPU_LOCK_DIR=/tmp/argus-gpu`, change it to `/run/argus-gpu`. Every GPU service on the host (curator, lens,
-  forge, retina) must switch together, or they lock different files and stop excluding each other.
-- **A `WD14_MODEL_REPO` that isn't one of the five pinned SmilingWolf v3 repos is refused** unless
-  `WD14_MODEL_SHA256` and `WD14_TAGS_SHA256` give the SHA-256 of its `model.onnx` and `selected_tags.csv`. It is
-  then fetched from `main` and checked against them, so a push upstream fails the download instead of changing
-  the model. It used to be fetched from `main` unverified, with a warning.
-- **`SUPABASE_PUBLISH_ALL=1` alone no longer starts the local Supabase stack on every interface**: set
-  `SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan` as well. The target then warns that the secret key and the
-  stock postgres login are reachable from every network the host is on.
-
-### Fixed
-
 - A remote-model call that runs unleased because argus-iris can't be reached logs `remote_call_unleased` each time,
   so those calls can be counted; they used to run silently.
 - The DNS cache behind the self-hosted check is read and changed under a lock: two threads leasing at once could
@@ -122,15 +117,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/v1/chat/completions` gives each completion a random id (`argus-cmpl-<uuid4 hex>`); it was the Unix second, so
   two completions in the same second shared one.
 - A text claim is no longer confirmed by a word inside a longer, unrelated OCR token ("Paul" in "PAULSON"): a word
-  read across tokens must start and end on token boundaries, as OCR's split pieces ("BECQ UEREL") do.
+  read across tokens must start and end on token boundaries, as OCR's split pieces ("BECQ UEREL") do. Such a
+  word is no near miss either, so a name OCR ran into its neighbour ("Kodak" in "KODAKFILM") is left
+  unverified and its sentence is kept, not dropped as contradicted.
 - `workflows/curate_index.py` reads the whole word after a number when checking for a magnitude ("3 dozen"), so a
   wide gap before it, or a longer word starting with one ("hundredweight"), no longer changes the count.
 - `make test-supabase`, `make eval-agent-load` and `make eval-agent-check` stop with a clear error when
   `supabase status` fails or reports a connection variable empty, instead of running against empty values.
-
 - A model the registry's idle sweep (`ARGUS_MODEL_IDLE_SECONDS`) freed is no longer reported resident: `/health`
-  says `unloaded` and `gpu.resident` drops it, and the next caption reloads it as a cold start, leasing its full
-  footprint instead of asking the coordinator for no room.
+  says `unloaded`, `gpu.loaded` is false and `gpu.resident` drops it, and the next caption reloads it as a cold
+  start, leasing its full footprint instead of asking the coordinator for no room. A caption that arrives
+  while that reload runs waits for it and then leases as resident.
 - The `/v1` (Frigate) router's engines count like the rest: `/health` lists them in `gpu.resident` (as
   `v1:<model>`) and reports them busy, `/admin/unload` frees them and answers 409 while a `/v1` caption runs.
 - Stopping the server drains running captions, unloads every engine (`/v1` ones included) and closes the lineage
@@ -1283,7 +1280,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/smk762/argus-lens/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/smk762/argus-lens/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/smk762/argus-lens/compare/v0.15.0...v0.16.0

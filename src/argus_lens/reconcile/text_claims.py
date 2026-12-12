@@ -253,7 +253,10 @@ def is_contradicted(claim: str, transcript: str) -> bool:
     claim "Professor Henrik Bohr": "Henrik" matches, "Bohr" is missing), or a
     long word read close but not close enough to confirm ("72801-H" for
     "72804 H"). A claim nothing of which was read is not contradicted: the
-    reader may simply have missed that text, which OCR often does.
+    reader may simply have missed that text, which OCR often does. A word that
+    sits whole inside a longer token ("Kodak" in "KODAKFILM", "Paul" in
+    "PAULSON") is no near miss either: OCR ran it into its neighbour, or read
+    another word, and :func:`is_confirmed` counts neither as reading it.
     """
     if is_confirmed(claim, transcript):
         return False
@@ -264,7 +267,8 @@ def is_contradicted(claim: str, transcript: str) -> bool:
         return True  # some words read, the claim as a whole not: the reader saw it and read it differently
     read = _tokens(_fold(transcript))
     return any(
-        len(w) >= _NEAR_MISS_MIN_LEN and any(SequenceMatcher(None, w, r).ratio() >= _NEAR_MISS_RATIO for r in read)
+        len(w) >= _NEAR_MISS_MIN_LEN
+        and any(w not in r and SequenceMatcher(None, w, r).ratio() >= _NEAR_MISS_RATIO for r in read)
         for w in words
     )
 
