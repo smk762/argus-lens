@@ -70,11 +70,17 @@ def _rows_of(table: str) -> str:
 def _upsert(table: str) -> str:
     """``INSERT ... ON CONFLICT (pk) DO UPDATE`` of the argument's rows for *table*, every non-key column replaced.
 
-    A column of ``KEPT_WHEN_NULL`` keeps its stored value when the new row leaves it NULL.
+    A column of ``KEPT_WHEN_NULL`` keeps its stored value when the new row leaves it NULL. A table whose columns
+    are all part of the primary key (a join or link table) has nothing to assign, so the conflict action is
+    ``DO NOTHING`` rather than an empty ``DO UPDATE SET``.
     """
     key = PRIMARY_KEYS[table]
     updates = ", ".join(upsert_assignment(table, c) for c in COLUMNS[table] if c not in key)
-    return f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}\n    ON CONFLICT ({', '.join(key)}) DO UPDATE SET {updates}"
+    action = f"DO UPDATE SET {updates}" if updates else "DO NOTHING"
+    return (
+        f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}\n"
+        f"    ON CONFLICT ({', '.join(key)}) {action}"
+    )
 
 
 def _replace_children(table: str) -> tuple[str, str]:
