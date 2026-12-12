@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
+from argus_cortex.fs import is_within
 from PIL import Image
 
 from argus_lens.connectors.base import AssetRef
@@ -25,8 +26,8 @@ class FilesystemSource:
         self._root = Path(root)
 
     def _within_root(self, path: Path) -> bool:
-        """True when *path*, with symlinks resolved, lies under the root."""
-        return path.resolve().is_relative_to(self._root.resolve())
+        """True when *path*, with symlinks resolved until it stops changing, lies under the root."""
+        return is_within(self._root, path)
 
     def list_assets(self, since: str | None = None) -> Iterator[AssetRef]:
         """Yield a ref for every image file under the root, in sorted path order.
