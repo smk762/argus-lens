@@ -59,12 +59,23 @@ def _item_from_row(manifest_dir: Path, row: dict, line_no: int) -> EvalItem:
     raw_image = row.get("image")
     if not isinstance(raw_image, str) or not raw_image.strip():
         raise ValueError(f"manifest line {line_no}: missing/invalid 'image'")
-    tags = row.get("expected_tags") or []
-    if not isinstance(tags, list):
+    raw_tags = row.get("expected_tags")
+    if raw_tags is None:
+        raw_tags = []
+    elif not isinstance(raw_tags, list):
         raise ValueError(f"manifest line {line_no}: 'expected_tags' must be a list")
+    expected_tags: list[str] = []
+    for tag in raw_tags:
+        if tag is None:
+            continue
+        if not isinstance(tag, str):
+            raise ValueError(f"manifest line {line_no}: 'expected_tags' entries must be strings")
+        cleaned = tag.strip()
+        if cleaned:
+            expected_tags.append(cleaned)
     return EvalItem(
         image=_resolve_image(manifest_dir, raw_image),
-        expected_tags=tuple(str(t).strip() for t in tags if str(t).strip()),
+        expected_tags=tuple(expected_tags),
         target_caption=(str(row["target_caption"]) if row.get("target_caption") else None),
         target_style=str(row.get("target_style") or "photo"),
         target_category=str(row.get("target_category") or "identity"),
