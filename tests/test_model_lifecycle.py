@@ -406,3 +406,36 @@ def test_a_closed_engine_refuses_to_caption_and_never_reloads():
     with pytest.raises(EngineClosed):
         engine._ensure_loaded()
     assert backend.loads == 1 and not engine.loaded
+
+
+def test_unload_after_the_idle_sweep_reports_nothing_freed():
+    """#261: a model the registry's idle sweep already freed is not reported as unloaded a second time."""
+    registry = ModelRegistry(idle_seconds=0)
+    engine = ArgusLens(backend=_RegistryTagger(registry), device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    registry._evict_idle()  # the sweep ARGUS_MODEL_IDLE_SECONDS runs every 30s
+    assert registry.status() == {} and engine.loaded is False
+    assert engine.unload() is False
+    engine.caption(_img())  # reloads lazily, and a resident model is still reported as freed
+    assert engine.unload() is True
+
+
+def test_admin_unload_says_false_for_an_idle_swept_model(monkeypatch):
+    """#261: /admin/unload answers unloaded: false when the sweep had already freed the model."""
+    import io
+
+    from fastapi.testclient import TestClient
+
+    from argus_lens.server import create_app
+
+    monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
+    registry = ModelRegistry(idle_seconds=0)
+    app = create_app(open_without_token=True, default_backend=_RegistryTagger(registry), coordinator=_NoLease())
+    client = TestClient(app, headers={"Authorization": "Bearer secret"})
+    buf = io.BytesIO()
+    _img().save(buf, format="PNG")
+    assert client.post("/caption", files={"file": ("x.png", buf.getvalue(), "image/png")}).status_code == 200
+    assert registry.status()
+    registry._evict_idle()
+    assert client.post("/admin/unload").json()["unloaded"] is False

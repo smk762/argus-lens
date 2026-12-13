@@ -485,8 +485,9 @@ class ArgusLens:
     def unload(self) -> bool:
         """Release the backend's model/resources and free the CUDA cache (#37).
 
-        Returns ``True`` if it unloaded. Refuses (returns ``False``) while an
-        inference is in flight — freeing the model mid-caption would crash the
+        Returns ``True`` if it freed a resident model. A model the registry's idle sweep already freed is still
+        unloaded (the backend drops its handles) but answers ``False``: the call released no VRAM (#261). Refuses
+        (returns ``False``) while an inference is in flight — freeing the model mid-caption would crash the
         running request. Idempotent and thread-safe; reloads lazily next caption.
         """
         with self._load_lock:
@@ -495,12 +496,13 @@ class ArgusLens:
                 return False
             if not self._loaded:
                 return False
+            resident = self._resident()
             try:
                 self._backend.unload()
             finally:
                 self._loaded = False
         clear_gpu_cache()
-        return True
+        return resident
 
     def unload_if_idle(self, idle_ttl_s: float) -> bool:
         """Unload the model when it has been idle at least *idle_ttl_s* seconds.

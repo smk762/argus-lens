@@ -90,15 +90,32 @@ def _addresses(host: str) -> set[str]:
     return set(_resolve(host))
 
 
-def is_self_hosted(url: str) -> bool:
-    """Whether *url* points at a machine on the suite's own network rather than a third-party cloud API."""
+class GrantHostUnresolvable(ConnectionError):
+    """argus-iris granted an Ollama whose host name lens cannot resolve (#260).
+
+    A :class:`ConnectionError`, so the refiner treats it as an outage and starts its cooldown.
+    """
+
+
+def _host_class(url: str) -> str:
+    """``'self_hosted'``, ``'routable'`` or ``'unresolvable'`` for *url*'s host (a URL without one is routable)."""
     host = (urlsplit(url).hostname or "").lower()
     if not host:
-        return False
+        return "routable"
     if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
-        return True
+        return "self_hosted"
+    addresses = _addresses(host)
+    if not addresses:
+        return "unresolvable"
     # Not globally routable: loopback, private, link-local, CGNAT (Tailscale) and reserved ranges alike.
-    return any(not ipaddress.ip_address(raw.split("%", 1)[0]).is_global for raw in _addresses(host))
+    if any(not ipaddress.ip_address(raw.split("%", 1)[0]).is_global for raw in addresses):
+        return "self_hosted"
+    return "routable"
+
+
+def is_self_hosted(url: str) -> bool:
+    """Whether *url* points at a machine on the suite's own network rather than a third-party cloud API."""
+    return _host_class(url) == "self_hosted"
 
 
 def _endpoint(url: str) -> tuple[set[str], str, int | None] | None:
@@ -395,7 +412,26 @@ def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority:
                     "iris doesn't see it and may grant the same GPU to another tenant (ADR 0017)",
                 )
             url = granted_url(getattr(grant, "base_url", None), base_url)
-            if url is not None and not is_self_hosted(url):
+            where = _host_class(url) if url is not None else "self_hosted"
+            if url is not None and where == "unresolvable":
+                # Not the same as a public address: the grant may well be a LAN GPU whose name lens's resolver
+                # (a container's DNS, say) doesn't know. Hand the grant back and fail the call, so nothing runs
+                # unleased on a GPU iris is placing other tenants on (#260).
+                host = urlsplit(url).hostname
+                logger.error(
+                    "remote_lease_grant_unresolvable",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(url),
+                    detail="argus-iris granted an Ollama whose host name lens cannot resolve; the call fails. Register "
+                    "the ollama service with iris by IP, or by a name lens's resolver knows",
+                )
+                held.close()
+                raise GrantHostUnresolvable(
+                    f"argus-iris granted {_redacted(url)} for {target}, but its host {host!r} does not resolve from "
+                    "lens: register the ollama service with iris by IP, or by a name lens can resolve"
+                )
+            if url is not None and where == "routable":
                 # The configured URL passed the self-hosted rule; a grant naming a routable host would send the
                 # prompt and image off the suite's network. Hand the grant back and call the configured URL unleased.
                 logger.warning(
