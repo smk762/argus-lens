@@ -141,8 +141,13 @@ def test_checked_in_migration_is_the_generated_one() -> None:
     assert "ALTER PUBLICATION supabase_realtime ADD TABLE lens.caption_change;" in sql
     assert "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;" in sql
     assert "ALTER TABLE lens.caption_embedding ENABLE ROW LEVEL SECURITY;" in sql
-    for function in ("lens.match_captions(text, text, integer)", "lens.write_captions(jsonb)"):
-        assert f"REVOKE EXECUTE ON FUNCTION {function} FROM PUBLIC, anon, authenticated;" in sql, function
+    # Every function the migration creates, found in the SQL itself, is revoked from the API roles.
+    created = re.findall(r"CREATE OR REPLACE FUNCTION (lens\.\w+)\(([^)]*)\)", sql)
+    assert len(created) >= 4, created
+    for name, args in created:
+        types = ", ".join(arg.split()[1] for arg in args.split(",") if arg.strip())
+        revoke = f"REVOKE EXECUTE ON FUNCTION {name}({types}) FROM PUBLIC, anon, authenticated;"
+        assert revoke in sql, name
     # A rewrite that does not carry the asset's thumbnail keeps the stored one (pack 86602a2199).
     assert "thumbnail_key = COALESCE(EXCLUDED.thumbnail_key, lens.asset.thumbnail_key)" in sql
     assert "SECURITY DEFINER" not in sql and "SET search_path = ''" in sql

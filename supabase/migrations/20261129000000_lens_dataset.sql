@@ -222,6 +222,8 @@ BEGIN
 END
 $$;
 REVOKE EXECUTE ON FUNCTION lens.write_captions(jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION lens.record_caption_change() FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION lens.drop_stale_embeddings() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION lens.write_captions(jsonb) TO service_role;
 DO $$
 BEGIN
