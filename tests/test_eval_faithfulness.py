@@ -182,6 +182,34 @@ def test_vision_chat_tolerates_empty_choices() -> None:
     assert chat.ask("m", "data:x", "q") == ""
 
 
+def test_vision_chat_joins_list_content_parts() -> None:
+    """List-form content parts have their string text fields joined; non-text parts are skipped."""
+    parts = [
+        {"type": "text", "text": "9"},
+        {"type": "image", "text": None},
+        {"type": "refusal"},
+        {"type": "text", "text": "0"},
+    ]
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, lambda request: httpx.Response(200, json={"choices": [{"message": {"content": parts}}]}))
+    assert chat.ask("m", "data:x", "q") == "90"
+
+    _served(
+        chat, lambda request: httpx.Response(200, json={"choices": [{"message": {"content": [{"type": "refusal"}]}}]})
+    )
+    assert chat.ask("m", "data:x", "q") == ""
+
+
+@pytest.mark.parametrize("content", [{"score": 90}, 90, True])
+def test_vision_chat_coerces_non_string_content_to_empty_string(content: object) -> None:
+    """Non-string, non-list message content yields ``""`` instead of leaking a non-str value."""
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, lambda request: httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+    result = chat.ask("m", "data:x", "q")
+    assert result == ""
+    assert isinstance(result, str)
+
+
 def test_the_judge_and_the_verifier_call_through_cortex_remote_backend() -> None:
     """Both chat callers use one cortex ``RemoteBackend`` transport (#172)."""
     from argus_cortex.backends import RemoteBackend
