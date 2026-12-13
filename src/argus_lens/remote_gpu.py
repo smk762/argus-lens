@@ -44,25 +44,40 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _TIMEOUT_S = 3.0
 
 
-_RESOLVED: dict[str, frozenset[str]] = {}
+_RESOLVED: dict[str, tuple[float, frozenset[str]]] = {}
+_RESOLVED_LOCK = threading.Lock()  # guards _RESOLVED; never held across a lookup
 _RESOLVED_MAX = 256
+_RESOLVED_TTL_S = 300.0
 
 
 def _resolve(host: str) -> frozenset[str]:
-    """The addresses a name resolves to, cached: a lease asks per call, and DNS answers rarely change.
+    """The addresses a name resolves to, cached for :data:`_RESOLVED_TTL_S`: a lease asks per call.
 
-    Only an answer is cached. A lookup that fails (DNS not up yet at startup, a resolver blip) is asked again next
-    time: caching the empty set would leave the URL unleased, as not self-hosted, until lens restarts.
+    An answer is kept for a bounded time, so a host that is re-addressed (a GPU box moved, a record re-pointed) is
+    classified by its new addresses within minutes, not when lens restarts. Only an answer is cached. A lookup that
+    fails (DNS not up yet at startup, a resolver blip) is asked again next time: caching the empty set would leave
+    the URL unleased, as not self-hosted, until it expired. A full cache drops its expired answers, then its oldest.
+    Leases ask from many threads at once, so the cache is read and changed under :data:`_RESOLVED_LOCK`; the lookup
+    itself runs outside it, so a slow resolver holds up only its own caller.
     """
-    cached = _RESOLVED.get(host)
-    if cached is not None:
-        return cached
+    now = time.monotonic()
+    with _RESOLVED_LOCK:
+        cached = _RESOLVED.get(host)
+        if cached is not None and now - cached[0] < _RESOLVED_TTL_S:
+            return cached[1]
     try:
         addresses = frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
     except (OSError, UnicodeError):
         return frozenset()
-    if addresses and len(_RESOLVED) < _RESOLVED_MAX:
-        _RESOLVED[host] = addresses
+    if addresses:
+        with _RESOLVED_LOCK:
+            _RESOLVED.pop(host, None)
+            if len(_RESOLVED) >= _RESOLVED_MAX:
+                for name in [name for name, (at, _) in _RESOLVED.items() if now - at >= _RESOLVED_TTL_S]:
+                    del _RESOLVED[name]
+            if len(_RESOLVED) >= _RESOLVED_MAX:
+                del _RESOLVED[next(iter(_RESOLVED))]  # insertion order: the oldest answer
+            _RESOLVED[host] = (now, addresses)
     return addresses
 
 
@@ -75,15 +90,32 @@ def _addresses(host: str) -> set[str]:
     return set(_resolve(host))
 
 
-def is_self_hosted(url: str) -> bool:
-    """Whether *url* points at a machine on the suite's own network rather than a third-party cloud API."""
+class GrantHostUnresolvable(ConnectionError):
+    """argus-iris granted an Ollama whose host name lens cannot resolve (#260).
+
+    A :class:`ConnectionError`, so the refiner treats it as an outage and starts its cooldown.
+    """
+
+
+def _host_class(url: str) -> str:
+    """``'self_hosted'``, ``'routable'`` or ``'unresolvable'`` for *url*'s host (a URL without one is routable)."""
     host = (urlsplit(url).hostname or "").lower()
     if not host:
-        return False
+        return "routable"
     if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
-        return True
+        return "self_hosted"
+    addresses = _addresses(host)
+    if not addresses:
+        return "unresolvable"
     # Not globally routable: loopback, private, link-local, CGNAT (Tailscale) and reserved ranges alike.
-    return any(not ipaddress.ip_address(raw.split("%", 1)[0]).is_global for raw in _addresses(host))
+    if any(not ipaddress.ip_address(raw.split("%", 1)[0]).is_global for raw in addresses):
+        return "self_hosted"
+    return "routable"
+
+
+def is_self_hosted(url: str) -> bool:
+    """Whether *url* points at a machine on the suite's own network rather than a third-party cloud API."""
+    return _host_class(url) == "self_hosted"
 
 
 def _endpoint(url: str) -> tuple[set[str], str, int | None] | None:
@@ -147,6 +179,12 @@ def remote_model_urls(engine: Any) -> dict[str, str]:
     return urls
 
 
+def _redacted(url: str) -> str:
+    """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+
+
 def _iris_services(broker_url: str, token: str | None) -> list[dict[str, Any]]:
     """iris's ``GET /services``."""
     import httpx
@@ -181,11 +219,10 @@ def check_remote_models(engine: Any) -> dict[str, str]:
             return {}
         found = unmanaged(urls, services)
         for role, url in found.items():
-            parts = urlsplit(url)
             logger.warning(
                 "remote_model_not_iris_managed",
                 role=role,
-                endpoint=f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}",  # never userinfo
+                endpoint=_redacted(url),
                 detail="no argus-iris ollama service serves this URL, so its GPU (or lack of one) is unseen and its "
                 "calls are not queued; register the Ollama with iris, or point lens at one iris serves (#200)",
             )
@@ -257,27 +294,53 @@ def remote_call(role: str, model: str, base_url: str) -> Iterator[str | None]:
 
 
 class IrisServices:
-    """iris's live ``ollama`` services, read from ``GET /services`` and kept for *ttl_s*."""
+    """iris's live ``ollama`` services, read from ``GET /services`` and kept for *ttl_s*.
 
-    def __init__(self, broker_url: str, token: str | None, *, ttl_s: float = 300.0) -> None:
+    A failed read keeps the last good snapshot (a transient error must not hide services iris is managing, so
+    their calls would run unleased) and tries again after *retry_s* instead of a whole *ttl_s*. Only when no read
+    has ever succeeded is the list empty, and then nothing is leased.
+    """
+
+    def __init__(self, broker_url: str, token: str | None, *, ttl_s: float = 300.0, retry_s: float = 15.0) -> None:
         self.broker_url = broker_url
         self.token = token
         self.ttl_s = ttl_s
-        self._lock = threading.Lock()
+        self.retry_s = retry_s
+        self._lock = threading.Lock()  # guards the snapshot and its deadline, never held across a read
+        self._refresh = threading.Lock()  # held by the one thread reading GET /services
         self._services: list[dict[str, Any]] = []
-        self._read_at: float | None = None
+        self._next_read: float | None = None
 
     def _current(self) -> list[dict[str, Any]]:
-        """The cached services, read again once stale; a failed read keeps none (so nothing is leased) for a while."""
+        """The cached services, read again once due; a failed read keeps the last good ones and retries sooner.
+
+        The read happens outside the cache lock, so a slow broker never holds up a caller that has a snapshot to
+        use: one thread refreshes while the others keep using the last snapshot. Only before the first read has
+        finished do callers wait for it, as there is nothing to use yet.
+        """
         with self._lock:
-            if self._read_at is None or time.monotonic() - self._read_at >= self.ttl_s:
-                try:
-                    self._services = _iris_services(self.broker_url, self.token)
-                except Exception as exc:  # noqa: BLE001 - a remote call then runs unleased; never fail a caption
-                    logger.warning("remote_lease_services_unreadable", reason=str(exc))
-                    self._services = []
-                self._read_at = time.monotonic()
-            return self._services
+            if self._next_read is not None and time.monotonic() < self._next_read:
+                return self._services
+            first = self._next_read is None
+        if not self._refresh.acquire(blocking=first):
+            with self._lock:  # another thread is refreshing: use the snapshot meanwhile
+                return self._services
+        try:
+            with self._lock:  # a refresh that finished while this thread waited makes this one unnecessary
+                if self._next_read is not None and time.monotonic() < self._next_read:
+                    return self._services
+            try:
+                services, delay = _iris_services(self.broker_url, self.token), self.ttl_s
+            except Exception as exc:  # noqa: BLE001 - a remote call then runs unleased; never fail a caption
+                logger.warning("remote_lease_services_unreadable", reason=str(exc), kept=len(self._services))
+                services, delay = None, min(self.retry_s, self.ttl_s)
+            with self._lock:
+                if services is not None:
+                    self._services = services
+                self._next_read = time.monotonic() + delay
+                return self._services
+        finally:
+            self._refresh.release()
 
     def serves(self, url: str) -> bool:
         """Whether *url* is self-hosted and one of iris's live ollama services has its host and port."""
@@ -325,14 +388,62 @@ def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority:
             yield None
             return
         footprint = REMOTE_FOOTPRINTS[role]
-        with coordinator.lease(
-            caller=f"lens-{role}",
-            min_vram_mb=footprint.vram_mb,
-            model_mb=footprint.model_mb,
-            kind=footprint.kind,
-            target=ollama_target(model),
-            priority=priority,
-        ) as grant:
-            yield granted_url(getattr(grant, "base_url", None), base_url)
+        target = ollama_target(model)
+        with contextlib.ExitStack() as held:
+            grant = held.enter_context(
+                coordinator.lease(
+                    caller=f"lens-{role}",
+                    min_vram_mb=footprint.vram_mb,
+                    model_mb=footprint.model_mb,
+                    kind=footprint.kind,
+                    target=target,
+                    priority=priority,
+                )
+            )
+            if getattr(grant, "via", None) == "fallback":
+                # ADR 0017's one exception: iris can't be reached (refused, timed out or 5xx), so nothing queues or
+                # accounts for this call. Log each one, so an operator can count them and see a collision coming.
+                logger.warning(
+                    "remote_call_unleased",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(base_url),
+                    detail="argus-iris could not be reached, so this call runs unleased at its configured URL: "
+                    "iris doesn't see it and may grant the same GPU to another tenant (ADR 0017)",
+                )
+            url = granted_url(getattr(grant, "base_url", None), base_url)
+            where = _host_class(url) if url is not None else "self_hosted"
+            if url is not None and where == "unresolvable":
+                # Not the same as a public address: the grant may well be a LAN GPU whose name lens's resolver
+                # (a container's DNS, say) doesn't know. Hand the grant back and fail the call, so nothing runs
+                # unleased on a GPU iris is placing other tenants on (#260).
+                host = urlsplit(url).hostname
+                logger.error(
+                    "remote_lease_grant_unresolvable",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(url),
+                    detail="argus-iris granted an Ollama whose host name lens cannot resolve; the call fails. Register "
+                    "the ollama service with iris by IP, or by a name lens's resolver knows",
+                )
+                held.close()
+                raise GrantHostUnresolvable(
+                    f"argus-iris granted {_redacted(url)} for {target}, but its host {host!r} does not resolve from "
+                    "lens: register the ollama service with iris by IP, or by a name lens can resolve"
+                )
+            if url is not None and where == "routable":
+                # The configured URL passed the self-hosted rule; a grant naming a routable host would send the
+                # prompt and image off the suite's network. Hand the grant back and call the configured URL unleased.
+                logger.warning(
+                    "remote_lease_grant_not_self_hosted",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(url),
+                    detail="argus-iris granted an Ollama whose host is globally routable; the call runs unleased at "
+                    "its configured URL instead. Check the ollama service iris has registered for this model",
+                )
+                held.close()
+                url = None
+            yield url
 
     return lease

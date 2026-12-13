@@ -9,5 +9,7 @@ build/
 .env
 .ruff_cache/
 .pytest_cache/
+.hypothesis/
 .mypy_cache/
+.import_linter_cache/
 src/argus_lens/_version.py

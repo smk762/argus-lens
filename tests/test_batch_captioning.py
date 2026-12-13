@@ -72,7 +72,7 @@ def test_batch_endpoint_keeps_same_named_uploads_apart() -> None:
 
     from argus_lens.server import create_app
 
-    client = TestClient(create_app(default_backend=_StubBackend()))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     resp = client.post(
         "/caption/batch",
         files=[

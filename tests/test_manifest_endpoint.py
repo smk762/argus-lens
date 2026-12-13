@@ -45,7 +45,7 @@ def _png(path: Path, size: int = 64) -> None:
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
     """FastAPI test client wired to the stub caption backend, rooted at the test's tmp_path."""
-    return TestClient(create_app(default_backend=_StubBackend(), source_root=str(tmp_path)))
+    return TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
 
 
 def _manifest_bytes(rows: list[dict]) -> bytes:
@@ -579,7 +579,7 @@ def test_manifest_requires_a_source_root(tmp_path: Path, monkeypatch: pytest.Mon
     img = tmp_path / "01.jpg"
     _png(img)
     rows = [{"rel_path": "01.jpg", "abs_path": str(img), "target_profile": {}}]
-    bare = TestClient(create_app(default_backend=_StubBackend()))
+    bare = TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
     for path in ("/caption/manifest", "/caption/manifest/stream"):
         resp = _post_manifest(bare, rows, path)
         assert resp.status_code == 400
@@ -596,7 +596,7 @@ def test_manifest_row_outside_source_root_is_neither_read_nor_written(tmp_path: 
     _png(inside)
     _png(outside)
     (outside.with_suffix(".txt")).write_text("existing caption")
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
     rows = [
         {"rel_path": "01.jpg", "abs_path": str(inside), "target_profile": {}},
         {"rel_path": "02.jpg", "abs_path": str(outside), "target_profile": {}},
@@ -624,7 +624,7 @@ def test_manifest_symlink_out_of_the_root_is_refused(tmp_path: Path) -> None:
     target = tmp_path / "secret.jpg"
     _png(target)
     (root / "link.jpg").symlink_to(target)
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
     rows = [{"rel_path": "link.jpg", "abs_path": str(root / "link.jpg"), "target_profile": {}}]
     body = _post_manifest(client, rows).json()
     assert body["failed"] == 1
@@ -643,7 +643,7 @@ def test_manifest_export_root_outside_source_root_is_a_400(tmp_path: Path) -> No
     root.mkdir()
     export = tmp_path / "export"
     _png(export / "01.jpg")
-    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
     resp = _post_manifest(client, [_v2_row("01.jpg", "")], export_root=str(export))
     assert resp.status_code == 400
     assert not (export / "01.txt").exists()

@@ -56,12 +56,49 @@ def test_compose_suite_overlay_repeats_only_the_mount() -> None:
     assert "group_add" not in service
 
 
-@pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example"])
+def _compose_env_keys(compose: dict) -> set[str]:
+    """Every variable any service's ``environment`` sets, in the list (``- VAR=v``) or the mapping (``VAR: v``) form."""
+    keys: set[str] = set()
+    for service in (compose.get("services") or {}).values():
+        env = (service or {}).get("environment") or {}
+        if isinstance(env, dict):
+            keys.update(str(k) for k in env)
+        else:
+            keys.update(str(item).split("=", 1)[0].strip() for item in env)
+    return keys
+
+
+def _dotenv_keys(text: str) -> set[str]:
+    """The variables a .env-style file assigns (``VAR=``, ``export VAR=``), ignoring comment lines."""
+    return set(re.findall(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=", text, re.MULTILINE))
+
+
+@pytest.mark.parametrize(
+    ("compose", "found"),
+    [
+        ({"services": {"a": {"environment": ["ARGUS_GPU_COORDINATOR=lease"]}}}, {"ARGUS_GPU_COORDINATOR"}),
+        ({"services": {"a": {"environment": {"ARGUS_GPU_COORDINATOR": "1"}}}}, {"ARGUS_GPU_COORDINATOR"}),
+        ({"services": {"a": {"environment": ["ARGUS_GPU_COORDINATOR"]}}}, {"ARGUS_GPU_COORDINATOR"}),  # passthrough
+        ({"services": {"a": {}}}, set()),
+    ],
+)
+def test_compose_env_keys_reads_every_form(compose: dict, found: set[str]) -> None:
+    """The check below must see a variable set in the mapping form, not only ``VAR=`` in a list."""
+    assert _compose_env_keys(compose) == found
+
+
+def test_dotenv_keys_reads_assignments_not_comments() -> None:
+    """``export VAR=`` counts; a documented ``# VAR=`` does not."""
+    text = "export ARGUS_GPU_COORDINATOR=lease\n  ARGUS_GPU_BROKER_FALLBACK = none\n# ARGUS_GPU_TENANT_MANIFEST=x\n"
+    assert _dotenv_keys(text) == {"ARGUS_GPU_COORDINATOR", "ARGUS_GPU_BROKER_FALLBACK"}
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yaml", "compose.suite.yaml", ".env.example"])
 def test_legacy_gpu_variables_are_not_set(name: str) -> None:
     """The broker URL selects the coordinator (cortex 0.15+); lens's files don't carry the old knobs."""
     text = (ROOT / name).read_text()
-    for var in LEGACY_GPU_VARS:
-        assert f"{var}=" not in text, f"{name} still sets {var}"
+    keys = _dotenv_keys(text) if name.startswith(".env") else _compose_env_keys(yaml.safe_load(text))
+    assert not keys & set(LEGACY_GPU_VARS), f"{name} still sets {sorted(keys & set(LEGACY_GPU_VARS))}"
 
 
 def _extras(text: str, pattern: str) -> set[str]:
@@ -79,3 +116,31 @@ def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> 
     assert "lineage" in standalone
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert "EXTRAS=" not in release  # the release takes the default; overriding it would bypass this check
+
+
+def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
+    """The port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
+    ports = _service("docker-compose.yaml")["ports"]
+    assert ports == ["${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"]
+
+
+def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:
+    """A WD14_MODEL_REPO outside the pinned set is refused without WD14_MODEL_SHA256 and WD14_TAGS_SHA256, which
+    .env.example and docs/docker.md say to set: compose must hand them to the container, as it does the repo."""
+    keys = _compose_env_keys({"services": {"argus-lens": _service("docker-compose.yaml")}})
+    assert {"WD14_MODEL_REPO", "WD14_MODEL_SHA256", "WD14_TAGS_SHA256"} <= keys
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example", "docs/gpu-sharing.md"])
+def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> None:
+    """The setup steps create /run/argus-gpu for the argus group (2770) by tmpfiles.d, never 1777 (cortex ADR-0014)."""
+    text = (ROOT / name).read_text()
+    assert not re.search(r"install\s+-d\s+-m\s+1777", text), f"{name} still says to create it 1777"
+    assert "d /run/argus-gpu 2770 root argus -" in text
+
+
+def test_the_gpu_lock_directory_defaults_to_run() -> None:
+    """Compose and .env.example name /run/argus-gpu, the directory argus-cortex keeps the lock in (ADR-0014)."""
+    volumes = _service("docker-compose.yaml")["volumes"]
+    assert "${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu" in volumes
+    assert re.search(r"^ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)

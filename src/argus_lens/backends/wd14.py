@@ -33,7 +33,8 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "wd14_tagger"
 # Each known repo is downloaded from a fixed commit, not ``main``, and each file is checked against its SHA-256
 # (from the Hub's LFS pointer for model.onnx; hashed from the pinned file for the CSV, which all five share). An
 # upstream push or a tampered repo then fails the download instead of silently changing the model or its tags.
-# A repo not listed here (a WD14_MODEL_REPO override) is fetched from main, unverified, with a warning.
+# A repo not listed here (a WD14_MODEL_REPO override) is refused unless WD14_MODEL_SHA256 and WD14_TAGS_SHA256
+# give its digests: it is then fetched from main and checked against them, so a push upstream fails the download.
 _PINNED: dict[str, tuple[str, str]] = {  # repo -> (commit, model.onnx sha256)
     "SmilingWolf/wd-vit-tagger-v3": (
         "7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f",
@@ -70,20 +71,76 @@ def _model_filename(repo: str) -> str:
     return f"{repo.rstrip('/').rsplit('/', 1)[-1]}.onnx"
 
 
+class UnpinnedRepo(RuntimeError):
+    """A WD14 repo with no bundled pin and no digests in the environment; nothing is downloaded."""
+
+
+def _digests(repo: str) -> tuple[str, str, str]:
+    """``(revision, model sha256, tags sha256)`` for *repo*: its pin, or the digests the environment gives.
+
+    A repo with no pin needs both ``WD14_MODEL_SHA256`` and ``WD14_TAGS_SHA256``; without them it raises
+    :class:`UnpinnedRepo` rather than run whatever ``main`` holds today.
+    """
+    pin = _PINNED.get(repo)
+    if pin is not None:
+        return pin[0], pin[1], _PINNED_TAGS_SHA256
+    model_sha256 = os.environ.get("WD14_MODEL_SHA256", "").strip().lower()
+    tags_sha256 = os.environ.get("WD14_TAGS_SHA256", "").strip().lower()
+    if not (model_sha256 and tags_sha256):
+        raise UnpinnedRepo(
+            f"WD14 repo {repo!r} has no bundled pin: set WD14_MODEL_SHA256 and WD14_TAGS_SHA256 to the SHA-256 of "
+            "its model.onnx and selected_tags.csv to use it"
+        )
+    return "main", model_sha256, tags_sha256
+
+
+# Files whose digest has been checked in this process, so a model is hashed once per process, not on every load.
+# The key is the file's identity and change stamps: device, inode, size, mtime and ctime. os.utime can put an mtime
+# back, but any write or utime moves the ctime, so a file replaced with same-size bytes is hashed again. The pin
+# it was checked against is part of the key: a file verified against one digest vouches for that digest alone.
+_VERIFIED: set[tuple[str, int, int, int, int, int, str]] = set()
+
+
+def _stat_key(path: Path, st: os.stat_result, sha256: str) -> tuple[str, int, int, int, int, int, str]:
+    """The :data:`_VERIFIED` key for *path* with stat *st*, checked against pin *sha256*."""
+    return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, sha256.lower())
+
+
+def _check_digest(path: Path, sha256: str) -> None:
+    """Raise :class:`DigestMismatch` unless the file at *path* has SHA-256 *sha256*."""
+    import hashlib
+
+    from argus_lens.backends._download import DigestMismatch
+
+    with path.open("rb") as fh:
+        # The stat comes from the handle that is hashed, so the key names the bytes read, and it is taken again
+        # after reading: a file changed mid-hash is checked but never cached.
+        key = _stat_key(path, os.fstat(fh.fileno()), sha256)
+        if key in _VERIFIED:
+            return
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+        unchanged = _stat_key(path, os.fstat(fh.fileno()), sha256) == key
+    if digest.hexdigest() != sha256.lower():
+        raise DigestMismatch(
+            f"{path}: sha256 {digest.hexdigest()} is not the pinned {sha256}; delete it to download it again"
+        )
+    if unchanged:
+        _VERIFIED.add(key)
+
+
 def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:
     """Download WD14 model files for *repo* from HuggingFace if not present.
 
     The tag CSV has a fixed name, so *dest_dir* must hold *repo* alone: callers pass
     the shared cache root only for the default repo, and a per-repo subdir otherwise.
+    Every file is checked against its digest (see :func:`_digests`), downloaded or not.
     """
     from argus_lens.backends._download import stream_download
 
+    revision, model_sha256, tags_sha256 = _digests(repo)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    pin = _PINNED.get(repo)
-    if pin is None:
-        logger.warning("wd14.unpinned_repo", repo=repo, detail="downloading from main without a digest check")
-    revision, model_sha256 = pin if pin else ("main", None)
-    tags_sha256 = _PINNED_TAGS_SHA256 if pin else None
     base_url = f"https://huggingface.co/{repo}/resolve/{revision}"
     remote_files = {
         _model_filename(repo): (f"{base_url}/model.onnx", model_sha256),
@@ -92,7 +149,9 @@ def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:
 
     for filename, (url, sha256) in remote_files.items():
         dest = dest_dir / filename
-        if not dest.exists():
+        if dest.exists():
+            _check_digest(dest, sha256)
+        else:
             stream_download(url, dest, event="wd14.download", sha256=sha256)
 
 
@@ -175,6 +234,23 @@ class WD14Backend(LocalBackend):
         """Find model on disk, downloading to the default cache dir if missing."""
         model_path = self._find_model()
         if model_path is not None:
+            # A cached file is held to the same digest as a fresh download: a truncated, corrupted or
+            # replaced model or CSV fails loudly instead of being served from the cache indefinitely.
+            _, model_sha256, tags_sha256 = _digests(self._repo)
+            _check_digest(model_path, model_sha256)
+            tags_path = model_path.parent / _TAGS_FILENAME
+            if tags_path.exists():
+                _check_digest(tags_path, tags_sha256)
+            elif model_path.parent == self._default_cache_dir() or model_path.parent.name == self._repo_dirname():
+                # A download cut short after the model, or a deleted CSV: the dir holds this repo alone (the
+                # default cache, or a per-repo subdir), so fetch the missing CSV there. The model is kept.
+                _download_model(model_path.parent, self._repo)
+            else:
+                # A caller's flat dir is never written to: say what is missing here, not later in the loader.
+                raise RuntimeError(
+                    f"WD14 tags CSV not found at {tags_path}: put the model's {_TAGS_FILENAME} there, "
+                    f"or remove {model_path.name} so that both are downloaded"
+                )
             return model_path
 
         if self._model_dir is not None:

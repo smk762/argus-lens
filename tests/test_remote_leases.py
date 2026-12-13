@@ -32,6 +32,8 @@ class _Broker:
         self.grant = grant
         self.held = 0
         self.leases: list[dict[str, Any]] = []
+        self.grants_issued = 0
+        self.releases = 0
 
     @contextlib.contextmanager
     def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
@@ -40,9 +42,11 @@ class _Broker:
         self.held += 1
         try:
             remote = str(kwargs.get("target") or "").startswith("ollama:")
+            self.grants_issued += 1
             yield types.SimpleNamespace(base_url=self.grant if remote else None)
         finally:
             self.held -= 1
+            self.releases += 1
 
 
 class _Remote:
@@ -87,7 +91,7 @@ def _ollama_leases(broker: _Broker) -> list[dict[str, Any]]:
 
 
 def test_granted_url_keeps_the_configured_path() -> None:
-    """iris grants an Ollama root; lens calls /v1 under it. No grant means the configured URL."""
+    """iris grants an Ollama root; lens calls /v1 under it. No grant is None: the caller keeps the configured URL."""
     assert remote_gpu.granted_url("http://10.0.0.9:11434", _PROSE_URL) == "http://10.0.0.9:11434/v1"
     assert remote_gpu.granted_url("http://10.0.0.9:11434/", _PROSE_URL) == "http://10.0.0.9:11434/v1"
     assert remote_gpu.granted_url("http://10.0.0.9:8080/v1/", _PROSE_URL) == "http://10.0.0.9:8080/v1"
@@ -152,7 +156,9 @@ def test_the_refiner_leases_its_model_as_refine(monkeypatch, iris_serves) -> Non
     refines = [lease for lease in broker.leases if lease["kind"] == "refine"]
     assert refines and all(lease["target"] == "ollama:qwen3:8b" for lease in refines)
     assert all(lease["priority"] == "batch" for lease in refines)
-    assert fake.calls and set(fake.calls) == {"http://10.0.0.9:11434/v1"}
+    # Sent to the Ollama the broker granted, under the rewriter's own /v1 path: not its configured host.
+    assert fake.calls and set(fake.calls) == {remote_gpu.granted_url(_GRANT, rewriter.base_url)}
+    assert remote_gpu.granted_url(_GRANT, rewriter.base_url) == "http://10.0.0.9:11434/v1" != rewriter.base_url
 
 
 def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves) -> None:
@@ -190,8 +196,70 @@ def test_iris_unreadable_means_unleased_not_failed(monkeypatch) -> None:
     assert broker.leases == [] and fake.calls == [None]
 
 
-def test_remote_leases_mirror_the_broker_without_its_flock_fallback() -> None:
+def test_a_failed_refresh_keeps_the_last_good_services_and_retries_sooner(monkeypatch) -> None:
+    """A transient /services error doesn't hide live services for a whole TTL; the next read comes after retry_s."""
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    replies: list[Any] = [[{"adapter": "ollama", "base_url": "http://192.168.1.20:11434"}], OSError("blip")]
+    reads: list[float] = []
+
+    def _read(*_args):
+        reads.append(clock[0])
+        reply = replies.pop(0) if replies else [{"adapter": "ollama", "base_url": "http://192.168.1.20:11434"}]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _read)
+    services = remote_gpu.IrisServices("http://iris:8700", None, ttl_s=300.0)  # retries after 15 s by default
+    assert services.serves(_PROSE_URL)
+    clock[0] += 300.0  # stale: this read fails
+    assert services.serves(_PROSE_URL)  # ...but the last good snapshot still serves it
+    clock[0] += 10.0
+    assert services.serves(_PROSE_URL) and len(reads) == 2  # not retried before retry_s
+    clock[0] += 5.0
+    assert services.serves(_PROSE_URL) and len(reads) == 3  # retried after retry_s, not a whole TTL
+
+
+def test_a_slow_refresh_does_not_hold_up_callers_with_a_snapshot(monkeypatch) -> None:
+    """While one thread waits on a stalled GET /services, another caller answers from the last snapshot."""
+    import threading
+
+    clock = [1000.0]
+    monkeypatch.setattr(remote_gpu.time, "monotonic", lambda: clock[0])
+    live = [{"adapter": "ollama", "base_url": "http://192.168.1.20:11434"}]
+    stalled, release = threading.Event(), threading.Event()
+    reads: list[int] = []
+
+    def _read(*_args):
+        reads.append(1)
+        if len(reads) > 1:  # the refresh: the broker stalls until the test lets it go
+            stalled.set()
+            release.wait(5)
+        return live
+
+    monkeypatch.setattr(remote_gpu, "_iris_services", _read)
+    services = remote_gpu.IrisServices("http://iris:8700", None, ttl_s=300.0)
+    assert services.serves(_PROSE_URL)
+    clock[0] += 300.0  # stale: the next caller refreshes, and the broker stalls
+    refresher = threading.Thread(target=services.serves, args=(_PROSE_URL,))
+    refresher.start()
+    try:
+        assert stalled.wait(5)
+        answers: list[bool] = []
+        other = threading.Thread(target=lambda: answers.append(services.serves(_PROSE_URL)))
+        other.start()
+        other.join(1)
+        assert answers == [True], "a caller with a snapshot waited on another thread's refresh"
+        assert len(reads) == 2  # one refresh in flight, not one per caller
+    finally:
+        release.set()
+        refresher.join(5)
+
+
+def test_remote_leases_mirror_the_broker_without_its_flock_fallback(monkeypatch) -> None:
     """While iris is unreachable a remote call runs unleased: the local flock can't speak for another host's GPU."""
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "iris:8700")  # cortex 0.20: else no admin token over http
     from argus_cortex.gpu import LeaseCoordinator, NullCoordinator
     from argus_cortex.gpu_broker import BrokerCoordinator
 
@@ -216,3 +284,94 @@ def test_outside_an_engine_caption_nothing_is_leased() -> None:
     """A client used on its own (no engine scope) calls its configured URL."""
     with remote_gpu.remote_call("prose", "m", _PROSE_URL) as url:
         assert url is None
+
+
+def test_a_grant_on_a_routable_host_is_handed_back_and_the_configured_url_called(monkeypatch, iris_serves) -> None:
+    """iris naming a public Ollama never sends the prompt and image off the LAN: lens calls its own URL, unleased."""
+    from structlog.testing import capture_logs
+
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker(grant="http://8.8.8.8:11434")
+    held_at_call: list[int] = []
+    post_json = fake.post_json
+    monkeypatch.setattr(fake, "post_json", lambda *a, **k: held_at_call.append(broker.held) or post_json(*a, **k))
+    with capture_logs() as logs:
+        ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == [None]  # the configured (self-hosted) URL, not the granted one
+    assert broker.grants_issued == 1  # a grant was actually acquired, not skipped
+    assert held_at_call == [0]  # the grant was released before the call: it ran unleased
+    assert broker.releases == 1 and broker.held == 0  # handed back, and still released after caption()
+    (warning,) = [e for e in logs if e["event"] == "remote_lease_grant_not_self_hosted"]
+    assert warning["endpoint"] == "http://8.8.8.8:11434" and warning["role"] == "prose"
+
+
+def test_a_call_unleased_because_iris_is_unreachable_is_logged(monkeypatch, iris_serves) -> None:
+    """ADR 0017's exception runs the call, but never silently: each unleased call is a countable warning."""
+    from structlog.testing import capture_logs
+
+    class _Unreachable(_Broker):
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
+            self.leases.append({"caller": caller, **kwargs})
+            yield types.SimpleNamespace(base_url=None, via="fallback")  # cortex's handle when iris can't be reached
+
+    prose, fake = _remote_prose(monkeypatch)
+    with capture_logs() as logs:
+        ArgusLens(backend=prose, coordinator=_Unreachable()).caption(_IMG)
+    assert fake.calls == [None]  # the call still runs, at its configured URL
+    (warning,) = [e for e in logs if e["event"] == "remote_call_unleased"]
+    assert warning["role"] == "prose" and warning["target"] == "ollama:qwen3-vl:8b-instruct"
+    assert warning["endpoint"] == "http://192.168.1.20:11434"
+
+
+def _unresolvable(monkeypatch, *names: str) -> None:
+    """*names* resolve to no address, as a LAN name does inside a container that lacks the LAN's DNS."""
+    resolve = remote_gpu._resolve
+    monkeypatch.setattr(remote_gpu, "_resolve", lambda host: frozenset() if host in names else resolve(host))
+
+
+def test_a_grant_whose_host_does_not_resolve_fails_the_call(monkeypatch, iris_serves) -> None:
+    """#260: an unresolvable grant is not taken for a public address. The grant is handed back and the call fails."""
+    from structlog.testing import capture_logs
+
+    _unresolvable(monkeypatch, "node-a")
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker(grant="http://node-a:11434")
+    with capture_logs() as logs, pytest.raises(remote_gpu.GrantHostUnresolvable, match="'node-a' does not resolve"):
+        ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == []  # nothing ran, at the granted URL or unleased at the configured one
+    assert broker.grants_issued == 1 and broker.releases == 1 and broker.held == 0  # handed back
+    events = [e["event"] for e in logs]
+    assert "remote_lease_grant_not_self_hosted" not in events
+    (error,) = [e for e in logs if e["event"] == "remote_lease_grant_unresolvable"]
+    assert error["endpoint"] == "http://node-a:11434" and error["role"] == "prose"
+
+
+def test_an_unresolvable_refine_grant_keeps_the_caption_and_starts_the_cooldown(monkeypatch, iris_serves) -> None:
+    """Refine catches the error like any outage: deterministic captions stay, and later images skip the endpoint."""
+
+    class _RefineToNodeA(_Broker):
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
+            self.grant = "http://node-a:11434" if kwargs.get("kind") == "refine" else _GRANT
+            with super().lease(caller=caller, min_vram_mb=min_vram_mb, **kwargs) as grant:
+                yield grant
+
+    _unresolvable(monkeypatch, "node-a")
+    prose, _ = _remote_prose(monkeypatch)
+    rewriter = OpenAICompatRewriter(base_url="http://192.168.1.21:11434/v1", model_id="qwen3:8b")
+    rewriter._remote = fake = _Remote('{"training_prose": "A woman in a blue dress."}')
+    refiner = Refiner(rewriter)
+    result = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner).caption(_IMG)
+    assert result.final_caption and fake.calls == []
+    assert refiner._unavailable_until > 0  # the cooldown started: a ConnectionError, not a parse error
+
+
+def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
+    """A name with no addresses is neither self-hosted nor a public address; a local suffix needs no lookup."""
+    _unresolvable(monkeypatch, "node-a", "node-a.lan")
+    assert remote_gpu._host_class("http://node-a:11434") == "unresolvable"
+    assert remote_gpu._host_class("http://node-a.lan:11434") == "self_hosted"
+    assert remote_gpu._host_class("http://8.8.8.8:11434") == "routable"
+    assert remote_gpu._host_class("http://10.0.0.9:11434") == "self_hosted"
+    assert not remote_gpu.is_self_hosted("http://node-a:11434")

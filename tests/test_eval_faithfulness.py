@@ -152,8 +152,9 @@ def _served(chat: openai_compat.VisionChat, handler) -> None:  # noqa: ANN001
     chat._http = httpx.Client(base_url=chat.base_url, headers=chat.headers, transport=httpx.MockTransport(handler))
 
 
-def test_openai_compat_judge_sends_one_request_per_claim_with_one_encoding() -> None:
+def test_openai_compat_judge_sends_one_request_per_claim_with_one_encoding(monkeypatch) -> None:
     """Each claim is one chat completion carrying the same image, the claim and the key."""
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "judge:8000")  # cortex 0.20: else the key isn't sent over http
     requests: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -179,6 +180,34 @@ def test_vision_chat_tolerates_empty_choices() -> None:
     chat = openai_compat.VisionChat("http://j/v1")
     _served(chat, lambda request: httpx.Response(200, json={"choices": []}))
     assert chat.ask("m", "data:x", "q") == ""
+
+
+def test_vision_chat_joins_list_content_parts() -> None:
+    """List-form content parts have their string text fields joined; non-text parts are skipped."""
+    parts = [
+        {"type": "text", "text": "9"},
+        {"type": "image", "text": None},
+        {"type": "refusal"},
+        {"type": "text", "text": "0"},
+    ]
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, lambda request: httpx.Response(200, json={"choices": [{"message": {"content": parts}}]}))
+    assert chat.ask("m", "data:x", "q") == "90"
+
+    _served(
+        chat, lambda request: httpx.Response(200, json={"choices": [{"message": {"content": [{"type": "refusal"}]}}]})
+    )
+    assert chat.ask("m", "data:x", "q") == ""
+
+
+@pytest.mark.parametrize("content", [{"score": 90}, 90, True])
+def test_vision_chat_coerces_non_string_content_to_empty_string(content: object) -> None:
+    """Non-string, non-list message content yields ``""`` instead of leaking a non-str value."""
+    chat = openai_compat.VisionChat("http://j/v1")
+    _served(chat, lambda request: httpx.Response(200, json={"choices": [{"message": {"content": content}}]}))
+    result = chat.ask("m", "data:x", "q")
+    assert result == ""
+    assert isinstance(result, str)
 
 
 def test_the_judge_and_the_verifier_call_through_cortex_remote_backend() -> None:

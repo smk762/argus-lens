@@ -56,6 +56,11 @@ class HybridPipeline(CaptionBackend):
                 self._tag.unload()
             raise
 
+    @property
+    def models_evicted(self) -> bool:
+        """Whether either stage's model was freed behind its back."""
+        return self._tag.models_evicted or self._prose.models_evicted
+
     def caption_image(self, image: Image.Image) -> str:
         """Run both stages and merge tags with redundancy-filtered prose."""
         tags = self._tag.caption_image(image)

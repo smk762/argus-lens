@@ -42,6 +42,10 @@ class DigestMismatch(ValueError):
     """A downloaded file's SHA-256 is not the one it was pinned to; nothing was written under its name."""
 
 
+class IncompleteDownload(OSError):
+    """A download ended short of its ``Content-Length``, or empty; nothing was written under its name."""
+
+
 def stream_download(
     url: str, dest: Path, *, event: str, chunk_size: int = 1024 * 1024, sha256: str | None = None
 ) -> None:
@@ -53,7 +57,10 @@ def stream_download(
     leaves a truncated file under the real name. The temp file is removed on any
     failure. *event* prefixes the structlog events (``<event>``, ``<event>.progress``,
     ``<event>.done``). A body whose digest differs from *sha256* raises
-    :class:`DigestMismatch` and is discarded like any other failure.
+    :class:`DigestMismatch` and is discarded like any other failure. So is an empty
+    body, or one shorter or longer than the ``Content-Length`` the server sent
+    (:class:`IncompleteDownload`): callers treat existence as done, so a short file
+    must never land under the real name, pinned or not.
     """
     import hashlib
 
@@ -67,6 +74,8 @@ def stream_download(
         with os.fdopen(fd, "wb") as fh, httpx.stream("GET", url, follow_redirects=True, timeout=300.0) as resp:
             resp.raise_for_status()
             total = int(resp.headers.get("content-length", 0))
+            # iter_bytes() decodes a compressed body, so its length is only comparable to an uncompressed one.
+            length_checkable = resp.headers.get("content-encoding", "identity").lower() == "identity"
             downloaded = 0
             digest = hashlib.sha256()
             for chunk in resp.iter_bytes(chunk_size=chunk_size):
@@ -79,6 +88,10 @@ def stream_download(
             # an empty/partial file under the real name (callers treat existence as done).
             fh.flush()
             os.fsync(fh.fileno())
+        if downloaded == 0:
+            raise IncompleteDownload(f"{dest.name}: the server sent an empty body")
+        if total and length_checkable and downloaded != total:
+            raise IncompleteDownload(f"{dest.name}: got {downloaded} of the {total} bytes the server announced")
         if sha256 is not None and digest.hexdigest() != sha256.lower():
             raise DigestMismatch(f"{dest.name}: sha256 {digest.hexdigest()} is not the pinned {sha256}")
         # mkstemp creates 0600; give the file the mode a plain open() would (shared caches).

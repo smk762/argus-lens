@@ -42,7 +42,7 @@ def client(monkeypatch):
     """A TestClient over a stub backend, with URL policy env cleared."""
     monkeypatch.delenv("LENS_URL_ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("LENS_URL_FETCH", raising=False)
-    return TestClient(create_app(default_backend=_StubBackend()))
+    return TestClient(create_app(open_without_token=True, default_backend=_StubBackend()))
 
 
 @pytest.mark.parametrize(

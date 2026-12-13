@@ -124,6 +124,7 @@ def test_no_auth_header_without_key(monkeypatch):
 def test_auth_header_with_key(monkeypatch):
     """Sends a Bearer Authorization header built by the backend from its configured API key."""
     monkeypatch.delenv("ARGUS_OPENAI_COMPAT_API_KEY", raising=False)
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "x")  # cortex 0.20: else the key isn't sent over plain http
     captured = _intercept_transport(monkeypatch, _ok_handler)
     b = OpenAICompatBackend(base_url="http://x/v1", api_key="secret123")
     assert b.caption_image(_image()) == "a red square"
@@ -133,6 +134,7 @@ def test_auth_header_with_key(monkeypatch):
 def test_auth_header_from_env_key(monkeypatch):
     """The key also resolves from ARGUS_OPENAI_COMPAT_API_KEY."""
     monkeypatch.setenv("ARGUS_OPENAI_COMPAT_API_KEY", "envkey")
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "x")
     captured = _intercept_transport(monkeypatch, _ok_handler)
     OpenAICompatBackend(base_url="http://x/v1").caption_image(_image())
     assert captured["auth"] == "Bearer envkey"

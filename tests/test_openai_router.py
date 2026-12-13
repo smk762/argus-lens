@@ -77,12 +77,15 @@ def test_outbound_guard_catches_sync_and_async_fetches(monkeypatch: pytest.Monke
         "data:text/html;base64,PGh0bWw+",
         "data:application/octet-stream;base64,AAAA",
         "data:image/png,rawbytes",
+        "data:image/png;base64",
+        "data:image/png;base64,",
+        "data:image/png;base64,  \n ",
         "ftp://intranet.local/x.jpg",
         "file:///etc/passwd",
     ],
 )
 def test_anything_but_an_inline_base64_image_is_400(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    """A non-image data: URI, a data: URI without base64, or another scheme is refused, never decoded."""
+    """A non-image data: URI, one without base64 or a payload, or another scheme is refused, never decoded."""
     attempts = block_outbound(monkeypatch)
     app = FastAPI()
     app.include_router(compat.create_openai_router(), prefix="/v1")
@@ -131,11 +134,15 @@ def test_oversized_data_uri_is_413_without_decoding(monkeypatch: pytest.MonkeyPa
     assert resp.json()["detail"]["error"]["code"] == "image_too_large"
 
 
-def test_invalid_base64_data_uri_is_400() -> None:
-    """Malformed base64 is a 400 invalid_image, not a server error."""
+@pytest.mark.parametrize("payload", ["@@not*base64@@", "QUJD\u00e9RA=="], ids=["malformed", "non-ascii"])
+def test_invalid_base64_data_uri_is_400(payload: str) -> None:
+    """Malformed base64, or a payload with a non-ASCII character (pack 0cbb576459), is a 400 invalid_image, not a
+    server error."""
     app = FastAPI()
     app.include_router(compat.create_openai_router(), prefix="/v1")
-    resp = TestClient(app).post("/v1/chat/completions", json=_body("data:image/png;base64,@@not*base64@@"))
+    resp = TestClient(app, raise_server_exceptions=False).post(
+        "/v1/chat/completions", json=_body("data:image/png;base64," + payload)
+    )
     assert resp.status_code == 400
     assert resp.json()["detail"]["error"]["code"] == "invalid_image"
 
@@ -315,3 +322,13 @@ def test_undecodable_image_is_a_generic_400() -> None:
     err = resp.json()["detail"]["error"]
     assert err["code"] == "invalid_image"
     assert err["message"] == "Invalid image data"
+
+
+def test_completion_ids_are_unique_within_a_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two completions in the same second get different ids, so clients keying on id never collide."""
+    _recording_engine(monkeypatch)
+    monkeypatch.setattr(compat.time, "time", lambda: 1_700_000_000.0)
+    client = _client()
+    ids = [client.post("/v1/chat/completions", json=_body(_png_data_uri())).json()["id"] for _ in range(2)]
+    assert ids[0] != ids[1]
+    assert all(i.startswith("argus-cmpl-") for i in ids)

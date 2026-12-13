@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from argus_cortex.fs import is_within
+
 from argus_lens.types import CaptionResult
 
 
@@ -19,7 +21,7 @@ def _sidecar_path(output_dir: Path, name: str) -> Path:
     if not name or PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute() or ".." in parts:
         raise ValueError(f"unsafe result name for a sidecar: {name!r}")
     txt_path = output_dir / Path(name).with_suffix(".txt")
-    if not txt_path.resolve().is_relative_to(output_dir.resolve()):
+    if not is_within(output_dir, txt_path):
         raise ValueError(f"sidecar for {name!r} would land outside {output_dir}")
     return txt_path
 

@@ -35,7 +35,7 @@ goes here as a row marked **UNENFORCED** until one exists.
 - Per-request backends (#107): `create_app` keeps one `ArgusLens` per name, the default first. A new engine shares the recorder and refiner kwargs.
 - `backends/_ram/` is a vendored, inference-only RAM++ port: Apache-2.0 (`LICENSE-RAM`), with Microsoft's MIT Swin in `swin.py`. Keep both licences with the code.
 - `types.py` uses plain `@dataclass`es, not Pydantic. Token budgets (SDXL 60, Flux/SD3 200) and the category hint words live there.
-- The caption endpoints have no auth. Anyone who reaches the port can write sidecars into the source root. CORS is off by default.
+- Every route that is not a read takes `ARGUS_LENS_API_TOKEN` (alias `LENS_API_TOKEN`) as a bearer token, through cortex's `server.api_token` as one app-wide dependency in `create_app`; don't add a per-route check or a local copy of it. Without the token those routes answer `503` on every bind address, loopback included (ADR 0020); `create_app(open_without_token=True)` is for tests and an embedder with its own auth, and `serve` never passes it. `/admin/unload` has its own token. CORS is off by default.
 - Versions come from git tags (`hatch-vcs`). Never hand-edit one; tag `vX.Y.Z` to release (`release.yml` publishes to PyPI and GHCR).
 - Use `structlog`.
 - `make dev` / `make check`. One test: `uv run --no-sync pytest tests/test_assembly.py::test_name -q`.

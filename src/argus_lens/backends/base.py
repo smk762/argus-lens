@@ -96,6 +96,11 @@ class CaptionBackend(cortex_backends.Backend, ABC):
     def unload(self) -> None:
         """Release resources (GPU memory, HTTP connections, etc.)."""
 
+    @property
+    def models_evicted(self) -> bool:
+        """Whether a model this backend loaded was freed without :meth:`unload` (see ``LocalBackend``); never here."""
+        return False
+
     def prefetch(self) -> None:
         """Fetch model weights to local disk without touching the device (#64).
 
@@ -175,6 +180,19 @@ class LocalBackend(CaptionBackend, cortex_backends.LocalBackend):
         for key in list(self.__dict__.get("_registry_keys", ())):
             if registry.evict(key):
                 self._registry_keys.discard(key)
+
+    @property
+    def models_evicted(self) -> bool:
+        """Whether a model this instance loaded has since been freed from the registry behind its back.
+
+        The registry's idle sweep (``ARGUS_MODEL_IDLE_SECONDS``) and another engine's :meth:`unload` free models
+        without telling the engine that loaded them; the next caption then loads them again. Before the first
+        caption nothing was loaded, so nothing was evicted.
+        """
+        registry = getattr(self, "_registry", None)
+        if registry is None:
+            return False
+        return any(not registry.is_cached(key) for key in list(self.__dict__.get("_registry_keys", ())))
 
     def resolve_device(self, device: str | None = None) -> str:
         """Resolve ``"auto"`` to ``"cuda"`` or ``"cpu"``.

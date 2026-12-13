@@ -78,7 +78,9 @@ def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _client(**kwargs) -> TestClient:
     """A test client over a stub-default server with the refiner off."""
-    return TestClient(create_app(default_backend=_StubBackend(), refiner=None, recorder=None, **kwargs))
+    return TestClient(
+        create_app(open_without_token=True, default_backend=_StubBackend(), refiner=None, recorder=None, **kwargs)
+    )
 
 
 def _png() -> io.BytesIO:
@@ -200,7 +202,13 @@ def test_folder_endpoint_honours_backend(tmp_path: Path) -> None:
     """JSON-bodied endpoints take ``backend`` too (here /caption/folder)."""
     Image.new("RGB", (8, 8)).save(tmp_path / "a.png")
     client = TestClient(
-        create_app(default_backend=_StubBackend(), refiner=None, recorder=None, source_root=str(tmp_path))
+        create_app(
+            open_without_token=True,
+            default_backend=_StubBackend(),
+            refiner=None,
+            recorder=None,
+            source_root=str(tmp_path),
+        )
     )
     resp = client.post("/caption/folder", json={"folder": ".", "write_sidecar": True, "backend": "alt"})
     assert resp.status_code == 200, resp.text
@@ -209,12 +217,13 @@ def test_folder_endpoint_honours_backend(tmp_path: Path) -> None:
     assert bad.status_code == 400
 
 
-def test_admin_unload_frees_switched_engines_too() -> None:
+def test_admin_unload_frees_switched_engines_too(monkeypatch) -> None:
     """/admin/unload frees every pooled engine, and /health lists what's resident."""
-    client = _client(admin_open_without_token=True)  # a loopback serve, no token
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
+    client = _client()
     assert _caption(client, backend="alt").status_code == 200
     assert client.get("/health").json()["gpu"]["resident"] == ["alt"]
-    assert client.post("/admin/unload").json()["unloaded"] is True
+    assert client.post("/admin/unload", headers={"Authorization": "Bearer secret"}).json()["unloaded"] is True
     assert client.get("/health").json()["gpu"]["resident"] == []
 
 

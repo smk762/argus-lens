@@ -62,7 +62,8 @@ class VisionChat(RemoteBackend):
 
         *image_url* is a ``data:`` URL from :func:`encode_data_url`, so a caller asking
         several questions about one image encodes it once. Greedy (``temperature=0``).
-        A server that returns no, empty or null content yields ``""``. *attempts* caps
+        A server that returns no, empty, null, or non-text content yields ``""``; list-form
+        content parts have their text fields joined. *attempts* caps
         how often a request that never reached the server is sent: each try can wait
         the full connect timeout, so a caller that is captioning live passes 1 (#184). *base_url* sends it
         to another server (a GPU lease's grant); None uses the configured one.
@@ -81,9 +82,17 @@ class VisionChat(RemoteBackend):
                 }
             ],
         }
-        choices = self.post_json("/chat/completions", payload, attempts=attempts, base_url=base_url).get("choices")
-        choices = choices or [{}]
-        return (choices[0].get("message") or {}).get("content") or ""
+        data = self.post_json("/chat/completions", payload, attempts=attempts, base_url=base_url)
+        choices = data.get("choices") if isinstance(data, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            # Some OpenAI-compatible servers return content as typed parts; skip non-text parts.
+            content = "".join(
+                text for part in content if isinstance(part, dict) and isinstance(text := part.get("text"), str)
+            )
+        return content if isinstance(content, str) else ""
 
 
 class OpenAICompatVQAVerifier:

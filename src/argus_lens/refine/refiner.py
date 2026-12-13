@@ -274,6 +274,13 @@ _HUE_STOP_WORDS: frozenset[str] = frozenset(
 )
 
 
+def _after_hue_run(words: list[str], start: int) -> list[str]:
+    """*words* from *start*, without the hue words that open it: what a run of hues ending there colours."""
+    while start < len(words) and words[start] in tag_reconcile.HUE_WORDS:
+        start += 1
+    return words[start:]
+
+
 def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     """``"black beard"``-style colour+noun pairs in *text* that the inputs don't state (#83).
 
@@ -288,25 +295,31 @@ def _ungrounded_hue_pairs(text: str, tags: str, prose: str) -> list[str]:
     pairs: list[tuple[str, str]] = []
     # Pair per sentence/clause, so "His beard is white. The man ..." never yields "white the". A comma is no break:
     # "a black, curly beard" still pairs "black" with what follows rather than passing as a bare hue. A hue before a
-    # function word ("white with age", "is white, the man") is bare.
+    # function word ("white with age", "is white, the man") is bare. Every hue in a run of them pairs with the word
+    # after the run, so "red black beard" checks red beard as well as black beard.
     for chunk in re.split(r"[.;:!?]", text.lower().replace("_", " ")):
         words = _WORD.findall(chunk)
-        for w, nxt in zip(words, words[1:], strict=False):
-            if w in tag_reconcile.HUE_WORDS and nxt not in tag_reconcile.HUE_WORDS and nxt not in _MEDIUM_WORDS:
+        for i, w in enumerate(words):
+            if w not in tag_reconcile.HUE_WORDS:
+                continue
+            nxt = next(iter(_after_hue_run(words, i + 1)), "")
+            if nxt not in _MEDIUM_WORDS:
                 pairs.append((w, "" if nxt in _HUE_STOP_WORDS else nxt))
-        if words and words[-1] in tag_reconcile.HUE_WORDS:
-            pairs.append((words[-1], ""))
 
     def grounded(hue: str, noun: str) -> bool:
         if not noun:  # a bare trailing hue word: any mention of it will do
             return hue in tag_words or any(hue in toks for toks in sentences)
-        if any(f" {hue} {noun} " in f" {t} " for t in tag_pairs):  # whole words: not "bored hair"
-            return True
+        # The inputs are read the way the rewrite was paired: a run of hues colours the word after the run, so the
+        # tag or prose "red black beard" states red beard as well as black beard.
+        for toks in (t.split() for t in tag_pairs):  # whole words: not "bored hair"
+            for i, tok in enumerate(toks):
+                if tok == hue and _after_hue_run(toks, i + 1)[:1] == [noun]:
+                    return True
         for toks in sentences:
             for i, tok in enumerate(toks):
                 if tok != hue:
                     continue
-                for nxt in toks[i + 1 : i + 1 + _HUE_NOUN_WINDOW]:
+                for nxt in _after_hue_run(toks, i + 1)[:_HUE_NOUN_WINDOW]:
                     if nxt == noun:
                         return True
                     if nxt in tag_reconcile.HUE_WORDS:

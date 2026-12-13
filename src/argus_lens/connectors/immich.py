@@ -21,6 +21,13 @@ from argus_lens.connectors.base import AssetRef
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
 MAX_REDIRECTS = 5
+# The Immich tag lens attaches to every asset it writes a description to. It is how a later run tells its own
+# caption from one a person wrote, and how a person filters lens's captions in Immich.
+LENS_TAG = "argus-lens"
+
+
+class AlbumListingMismatch(ValueError):
+    """Immich answered an album's asset listing with more assets than the album holds."""
 
 
 class _ImmichClient:
@@ -126,21 +133,98 @@ class ImmichSource(_ImmichClient):
         ]
 
     def list_album_assets(self, album_id: str) -> list[dict[str, Any]]:
-        """List an album's image assets via ``GET /api/albums/{id}``.
+        """List an album's image assets.
 
         Returns one ``{"id", "name"}`` dict per image asset (``name`` is
         Immich's ``originalFileName``); non-image assets (videos) are skipped.
+
+        Immich 2 lists them in ``GET /api/albums/{id}``. Immich 3 dropped
+        ``assets`` from that answer, so there they are read by searching for
+        the album (:meth:`_search_album_assets`).
         """
         resp = self._http.get(
             self._url(f"/api/albums/{quote(album_id, safe='')}"),
             headers=self._headers(),
         )
         resp.raise_for_status()
+        album = resp.json()
+        assets = album.get("assets")
+        if assets is None:
+            assets = self._search_album_assets(album_id, int(album.get("assetCount") or 0))
         return [
             {"id": asset["id"], "name": asset.get("originalFileName") or asset["id"]}
-            for asset in resp.json().get("assets", [])
+            for asset in assets
             if asset.get("type", "IMAGE") == "IMAGE"
         ]
+
+    def _search_album_assets(self, album_id: str, asset_count: int) -> list[dict[str, Any]]:
+        """Every asset of *album_id* through ``POST /api/search/metadata`` with ``albumIds``, all pages.
+
+        Immich ignores a search field it doesn't know, so a server that
+        dropped or renamed ``albumIds`` would answer with the whole library,
+        and a caption run would then write to every asset in it. More assets
+        than the album's own *asset_count* is therefore refused
+        (:class:`AlbumListingMismatch`), never returned.
+        """
+        assets: list[dict[str, Any]] = []
+        page: int | None = 1
+        while page is not None and asset_count:
+            resp = self._http.post(
+                self._url("/api/search/metadata"),
+                headers=self._headers(),
+                json={"albumIds": [album_id], "page": page, "size": self._page_size},
+            )
+            resp.raise_for_status()
+            found = resp.json()["assets"]
+            assets.extend(found["items"])
+            if len(assets) > asset_count:
+                raise AlbumListingMismatch(
+                    f"Immich returned more than the {asset_count} assets album {album_id!r} holds: "
+                    "the search is not limited to the album"
+                )
+            next_page = found.get("nextPage")
+            page = int(next_page) if next_page else None
+        return assets
+
+    def list_library_assets(self, since: str | None = None) -> list[dict[str, Any]]:
+        """Every image asset of the library as ``{"id", "name"}``, through ``POST /api/search/metadata``.
+
+        *since* (ISO 8601) keeps only assets updated after it (Immich's
+        ``updatedAfter``), so a scheduled run lists what arrived since the last
+        one.
+        """
+        assets: list[dict[str, Any]] = []
+        page: int | None = 1
+        while page is not None:
+            payload: dict[str, Any] = {"page": page, "size": self._page_size, "type": "IMAGE"}
+            if since is not None:
+                payload["updatedAfter"] = since
+            resp = self._http.post(self._url("/api/search/metadata"), headers=self._headers(), json=payload)
+            resp.raise_for_status()
+            found = resp.json()["assets"]
+            assets.extend(
+                {"id": item["id"], "name": item.get("originalFileName") or item["id"]}
+                for item in found["items"]
+                if item.get("type", "IMAGE") == "IMAGE"
+            )
+            next_page = found.get("nextPage")
+            page = int(next_page) if next_page else None
+        return assets
+
+    def asset_state(self, ref: AssetRef) -> dict[str, Any]:
+        """What Immich holds for *ref* now: ``{"description": str, "tags": [str, ...]}``, via ``GET /api/assets/{id}``.
+
+        ``tags`` are the tags' full values (``parent/child`` for a nested
+        one). An answer without ``exifInfo`` raises ``KeyError``: "no
+        description" must be something Immich said, never a field that went
+        missing, because a write-back overwrites on that answer.
+        """
+        resp = self._http.get(self._url(self._asset_path(ref.id)), headers=self._headers())
+        resp.raise_for_status()
+        asset = resp.json()
+        description = asset["exifInfo"].get("description") or ""
+        tags = [tag.get("value") or tag.get("name") or "" for tag in asset.get("tags") or []]
+        return {"description": description.strip(), "tags": tags}
 
     def fetch_original(self, ref: AssetRef) -> bytes:
         """Download the asset's original file bytes from Immich (no decoding).

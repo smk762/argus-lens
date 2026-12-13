@@ -22,6 +22,7 @@ import binascii
 import io
 import threading
 import time
+import uuid
 from typing import Any, NoReturn
 
 import structlog
@@ -87,8 +88,8 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
     can reach /v1 make this server GET internal-only hosts (cloud metadata,
     LAN services) and read the reply back through the caption (SSRF). Schemes
     and the media type are matched case-insensitively, and any other form (a
-    ``data:`` URI that isn't a base64 image, another scheme) is a 400 too, so
-    nothing but an inline image can reach the decoder.
+    ``data:`` URI that isn't a base64 image, one with no payload, another scheme)
+    is a 400 too, so nothing but an inline image can reach the decoder.
     """
     for item in content:
         if item.get("type") != "image_url":
@@ -105,10 +106,15 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
                 "remote_url_not_supported",
                 param="messages",
             )
-        header, _, b64 = url.partition(",")
+        header, comma, b64 = url.partition(",")
         media_type, *params = header[len("data:") :].split(";")
+        # Some clients line-wrap base64 (MIME style); strict validation below
+        # would reject that whitespace, so drop it first.
+        b64 = "".join(b64.split())
         if (
             scheme != "data"
+            or not comma
+            or not b64
             or not media_type.strip().lower().startswith("image/")
             or "base64" not in {p.strip().lower() for p in params}
         ):
@@ -119,9 +125,6 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
                 "invalid_image",
                 param="messages",
             )
-        # Some clients line-wrap base64 (MIME style); strict validation below
-        # would reject that whitespace, so drop it first.
-        b64 = "".join(b64.split())
         if len(b64) > _MAX_B64_CHARS:
             _openai_error(
                 413,
@@ -132,7 +135,7 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
             )
         try:
             return base64.b64decode(b64, validate=True)
-        except binascii.Error:
+        except (binascii.Error, ValueError):  # ValueError: a non-ASCII character in the payload
             _openai_error(
                 400,
                 "Image data URI is not valid base64",
@@ -181,6 +184,10 @@ class _EnginePool:
                 self._engines[model_id] = ArgusLens(backend=backend, **self._kwargs)
         return self._engines[model_id]
 
+    def engines(self) -> dict[str, ArgusLens]:
+        """The engines built so far, by model ID: a snapshot, taken without the lock a first-use build holds."""
+        return dict(self._engines)
+
 
 # ── Pydantic request model ─────────────────────────────────────────────────────
 
@@ -220,7 +227,9 @@ class _ChatCompletionRequest(BaseModel):
 # ── Router factory ─────────────────────────────────────────────────────────────
 
 
-def create_openai_router(*, allowed_backends: set[str] | None = None, **engine_kwargs: Any) -> APIRouter:
+def create_openai_router(
+    *, allowed_backends: set[str] | None = None, pool: _EnginePool | None = None, **engine_kwargs: Any
+) -> APIRouter:
     """Return an APIRouter with the OpenAI-compatible /v1 endpoints.
 
     Mount at ``/v1`` in the parent FastAPI app:
@@ -234,7 +243,8 @@ def create_openai_router(*, allowed_backends: set[str] | None = None, **engine_k
     allowed, so /v1 cannot load a model the native endpoints refuse.
     """
     router = APIRouter(tags=["openai-compat"])
-    pool = _EnginePool(**engine_kwargs)
+    # The server passes its own pool, so /admin/unload, the busy check, /health and shutdown see these engines.
+    pool = pool if pool is not None else _EnginePool(**engine_kwargs)
     models = {
         mid: backend for mid, backend in _MODEL_MAP.items() if allowed_backends is None or backend in allowed_backends
     }
@@ -300,7 +310,8 @@ def create_openai_router(*, allowed_backends: set[str] | None = None, **engine_k
         content = _assemble_content(result)
         ts = int(time.time())
         return {
-            "id": f"argus-cmpl-{ts}",
+            # Random, not the timestamp: two completions in the same second must not share an id.
+            "id": f"argus-cmpl-{uuid.uuid4().hex}",
             "object": "chat.completion",
             "created": ts,
             "model": req.model,
