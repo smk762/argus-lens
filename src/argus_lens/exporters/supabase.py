@@ -77,10 +77,7 @@ def _upsert(table: str) -> str:
     key = PRIMARY_KEYS[table]
     updates = ", ".join(upsert_assignment(table, c) for c in COLUMNS[table] if c not in key)
     action = f"DO UPDATE SET {updates}" if updates else "DO NOTHING"
-    return (
-        f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}\n"
-        f"    ON CONFLICT ({', '.join(key)}) {action}"
-    )
+    return f"INSERT INTO {SCHEMA}.{table} SELECT * FROM {_rows_of(table)}\n    ON CONFLICT ({', '.join(key)}) {action}"
 
 
 def _replace_children(table: str) -> tuple[str, str]:
