@@ -31,6 +31,7 @@ except ImportError as exc:
 
 import httpx
 import structlog
+from argus_cortex.fs import is_within
 from argus_cortex.gpu import aregistered
 from argus_cortex.net import FetchFailed, UrlRefused
 from argus_cortex.xmp import XmpError
@@ -324,11 +325,21 @@ def _unique_names(names: list[str]) -> list[str]:
     return out
 
 
+def _resolved_inside(root: Path, path: Path) -> Path | None:
+    """*path* with every symlink followed when that is *root* or under it, else ``None``.
+
+    The check is cortex's ``is_within``: the path is resolved until it stops changing, and one that never
+    settles is outside.
+    """
+    if not is_within(root, path):
+        return None
+    return path.resolve()
+
+
 def _resolve_within(root: Path, rel: str) -> Path:
     """Resolve ``rel`` under ``root`` and refuse path traversal escapes."""
-    candidate = (root / rel).resolve()
-    root_resolved = root.resolve()
-    if root_resolved not in candidate.parents and candidate != root_resolved:
+    candidate = _resolved_inside(root, root / rel)
+    if candidate is None:
         raise HTTPException(status_code=400, detail="path escapes the source root")
     return candidate
 
@@ -348,9 +359,8 @@ def _confine_folder(source_root: str | None, folder: str) -> Path:
     root = Path(source_root)
     requested = Path(folder)
     if requested.is_absolute():
-        candidate = requested.resolve()
-        root_resolved = root.resolve()
-        if root_resolved not in candidate.parents and candidate != root_resolved:
+        candidate = _resolved_inside(root, requested)
+        if candidate is None:
             raise HTTPException(status_code=400, detail="folder is outside the configured source root")
         return candidate
     return _resolve_within(root, folder)
@@ -572,8 +582,8 @@ def _caption_manifest_row(
         return {"rel_path": rel_path, "error": "row missing abs_path"}
     if not isinstance(image_path, str):
         return {"rel_path": rel_path, "error": "abs_path must be a string"}
-    resolved = Path(image_path).resolve()
-    if not resolved.is_relative_to(source_root.resolve()):
+    resolved = _resolved_inside(source_root, Path(image_path))
+    if resolved is None:
         return {"rel_path": rel_path, "error": "image path is outside the configured source root"}
     # Caption (and place sidecars next to) the resolved path, the one checked.
     image_path = str(resolved)

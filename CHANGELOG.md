@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A path is resolved until it stops changing before it is checked against its root.** The source-root check of
+  `/caption/folder`, `/folders` and `/caption/manifest`, the filesystem source and the `.txt` exporter now use
+  `argus_cortex.fs.is_within` in place of one `Path.resolve()`. A path that never settles is refused: a `400`
+  from the server (it could be a `500`), a `ValueError` from the source and the exporter.
+
+### Added
+
+- **Property-based tests** ([#265](https://github.com/smk762/argus-lens/issues/265)): Hypothesis generates inline
+  `/v1` images, chat replies, text claims, paths, and the fragments assembly keeps and removes
+  (`tests/test_*_properties.py`). CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` hunts with thousands.
 ### Changed
 
 - CI calls argus-ci at its `v1.2.0` release (python-ci, suite-rules, suite-check, import-contracts). The suite-rules
