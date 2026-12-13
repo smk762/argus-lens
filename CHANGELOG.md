@@ -91,7 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description, `refresh` (the default) also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
   each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
   is not captioned, and is counted in the final line's new `skipped` field. **Upgrading:** descriptions written by
-  0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them.
+  0.18 or earlier carry no tag and count as a person's. `overwrite` replaces a person's descriptions too, so run
+  once with it only over an album where lens wrote every description; in a mixed album, add the `argus-lens` tag
+  in Immich to the assets lens captioned and run the default `refresh` (see `docs/immich.md`).
   A scheduled run should send `missing` so that it captions only new assets. A lens caption you edited by hand
   keeps its tag, so the default replaces the edit: remove the `argus-lens` tag from that asset to keep it.
 - CI calls argus-ci at its `v1.2.0` release (python-ci, suite-rules, suite-check, import-contracts), pinned by commit
