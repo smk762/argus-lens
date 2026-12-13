@@ -436,6 +436,11 @@ def resume_conflicts(path: Path, config: dict[str, Any]) -> list[str]:
 
 def main() -> None:
     """Parse the arguments, check the tasks, print the price, run what is not yet done."""
+    from argus_cortex import settings
+
+    # Keys kept in the Argus suite file (LENS_GEMINI_API_KEY) reach os.environ, as for the server; only unset
+    # variables are filled, so the caller's own environment still wins.
+    settings.apply()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--provider", required=True, choices=["anthropic", "gemini", "ollama"])
     parser.add_argument("--model", required=True)
