@@ -322,3 +322,56 @@ def test_a_call_unleased_because_iris_is_unreachable_is_logged(monkeypatch, iris
     (warning,) = [e for e in logs if e["event"] == "remote_call_unleased"]
     assert warning["role"] == "prose" and warning["target"] == "ollama:qwen3-vl:8b-instruct"
     assert warning["endpoint"] == "http://192.168.1.20:11434"
+
+
+def _unresolvable(monkeypatch, *names: str) -> None:
+    """*names* resolve to no address, as a LAN name does inside a container that lacks the LAN's DNS."""
+    resolve = remote_gpu._resolve
+    monkeypatch.setattr(remote_gpu, "_resolve", lambda host: frozenset() if host in names else resolve(host))
+
+
+def test_a_grant_whose_host_does_not_resolve_fails_the_call(monkeypatch, iris_serves) -> None:
+    """#260: an unresolvable grant is not taken for a public address. The grant is handed back and the call fails."""
+    from structlog.testing import capture_logs
+
+    _unresolvable(monkeypatch, "node-a")
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker(grant="http://node-a:11434")
+    with capture_logs() as logs, pytest.raises(remote_gpu.GrantHostUnresolvable, match="'node-a' does not resolve"):
+        ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == []  # nothing ran, at the granted URL or unleased at the configured one
+    assert broker.grants_issued == 1 and broker.releases == 1 and broker.held == 0  # handed back
+    events = [e["event"] for e in logs]
+    assert "remote_lease_grant_not_self_hosted" not in events
+    (error,) = [e for e in logs if e["event"] == "remote_lease_grant_unresolvable"]
+    assert error["endpoint"] == "http://node-a:11434" and error["role"] == "prose"
+
+
+def test_an_unresolvable_refine_grant_keeps_the_caption_and_starts_the_cooldown(monkeypatch, iris_serves) -> None:
+    """Refine catches the error like any outage: deterministic captions stay, and later images skip the endpoint."""
+
+    class _RefineToNodeA(_Broker):
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
+            self.grant = "http://node-a:11434" if kwargs.get("kind") == "refine" else _GRANT
+            with super().lease(caller=caller, min_vram_mb=min_vram_mb, **kwargs) as grant:
+                yield grant
+
+    _unresolvable(monkeypatch, "node-a")
+    prose, _ = _remote_prose(monkeypatch)
+    rewriter = OpenAICompatRewriter(base_url="http://192.168.1.21:11434/v1", model_id="qwen3:8b")
+    rewriter._remote = fake = _Remote('{"training_prose": "A woman in a blue dress."}')
+    refiner = Refiner(rewriter)
+    result = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner).caption(_IMG)
+    assert result.final_caption and fake.calls == []
+    assert refiner._unavailable_until > 0  # the cooldown started: a ConnectionError, not a parse error
+
+
+def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
+    """A name with no addresses is neither self-hosted nor a public address; a local suffix needs no lookup."""
+    _unresolvable(monkeypatch, "node-a", "node-a.lan")
+    assert remote_gpu._host_class("http://node-a:11434") == "unresolvable"
+    assert remote_gpu._host_class("http://node-a.lan:11434") == "self_hosted"
+    assert remote_gpu._host_class("http://8.8.8.8:11434") == "routable"
+    assert remote_gpu._host_class("http://10.0.0.9:11434") == "self_hosted"
+    assert not remote_gpu.is_self_hosted("http://node-a:11434")
