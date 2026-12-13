@@ -50,6 +50,22 @@ _RESOLVED_MAX = 256
 _RESOLVED_TTL_S = 300.0
 
 
+def _lookup(host: str) -> frozenset[str]:
+    """``getaddrinfo`` for *host*, asked once more when the resolver answers "try again" (``EAI_AGAIN``).
+
+    A grant host that does not resolve fails its call (ADR 0023), so a resolver blip should not read as a name that
+    doesn't exist. A second ``EAI_AGAIN`` raises like any other lookup failure.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        if exc.errno != socket.EAI_AGAIN:
+            raise
+        logger.info("resolve_retry", host=host, error=str(exc))
+        infos = socket.getaddrinfo(host, None)
+    return frozenset(str(info[4][0]) for info in infos)
+
+
 def _resolve(host: str) -> frozenset[str]:
     """The addresses a name resolves to, cached for :data:`_RESOLVED_TTL_S`: a lease asks per call.
 
@@ -66,7 +82,7 @@ def _resolve(host: str) -> frozenset[str]:
         if cached is not None and now - cached[0] < _RESOLVED_TTL_S:
             return cached[1]
     try:
-        addresses = frozenset(str(info[4][0]) for info in socket.getaddrinfo(host, None))
+        addresses = _lookup(host)
     except (OSError, UnicodeError):
         return frozenset()
     if addresses:

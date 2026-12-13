@@ -101,6 +101,11 @@ class CaptionBackend(cortex_backends.Backend, ABC):
         """Whether a model this backend loaded was freed without :meth:`unload` (see ``LocalBackend``); never here."""
         return False
 
+    @property
+    def holds_models(self) -> bool:
+        """Whether, once loaded, this backend still holds a model that :meth:`unload` would free (#261)."""
+        return True
+
     def prefetch(self) -> None:
         """Fetch model weights to local disk without touching the device (#64).
 
@@ -194,6 +199,19 @@ class LocalBackend(CaptionBackend, cortex_backends.LocalBackend):
             return False
         return any(not registry.is_cached(key) for key in list(self.__dict__.get("_registry_keys", ())))
 
+    @property
+    def holds_models(self) -> bool:
+        """Whether any model this instance loaded is still in the registry, so :meth:`unload` would free it.
+
+        Not ``not models_evicted``: with two models, the sweep can free one and leave the other resident (#261).
+        A backend that keeps its model outside the registry holds it until :meth:`unload`.
+        """
+        registry = getattr(self, "_registry", None)
+        keys = list(self.__dict__.get("_registry_keys", ()))
+        if registry is None or not keys:
+            return True
+        return any(registry.is_cached(key) for key in keys)
+
     def resolve_device(self, device: str | None = None) -> str:
         """Resolve ``"auto"`` to ``"cuda"`` or ``"cpu"``.
 
@@ -216,6 +234,7 @@ class CloudBackend(CaptionBackend):
 
     kind = BackendKind.CLOUD
     requires_gpu = False
+    holds_models = False  # a hosted API: unloading frees no VRAM here
 
     env_var: str = ""
     estimated_cost_per_image: float | None = None

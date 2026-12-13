@@ -485,8 +485,9 @@ class ArgusLens:
     def unload(self) -> bool:
         """Release the backend's model/resources and free the CUDA cache (#37).
 
-        Returns ``True`` if it freed a resident model. A model the registry's idle sweep already freed is still
-        unloaded (the backend drops its handles) but answers ``False``: the call released no VRAM (#261). Refuses
+        Returns ``True`` if it freed a resident model. A model the registry's idle sweep already freed, or a hosted
+        API, is still unloaded (the backend drops its handles) but answers ``False``: the call released no VRAM
+        (#261). A hybrid whose sweep freed one stage answers ``True`` while the other stage is resident. Refuses
         (returns ``False``) while an inference is in flight — freeing the model mid-caption would crash the
         running request. Idempotent and thread-safe; reloads lazily next caption.
         """
@@ -496,7 +497,7 @@ class ArgusLens:
                 return False
             if not self._loaded:
                 return False
-            resident = self._resident()
+            resident = getattr(self._backend, "holds_models", True)
             try:
                 self._backend.unload()
             finally:
@@ -507,9 +508,9 @@ class ArgusLens:
     def unload_if_idle(self, idle_ttl_s: float) -> bool:
         """Unload the model when it has been idle at least *idle_ttl_s* seconds.
 
-        Returns ``True`` if it unloaded. Skips while a caption is in flight, and
-        measures idleness from the last inference *boundary* (start or end), so a
-        long-running caption is never mistaken for idle.
+        Returns what :meth:`unload` returns: ``True`` if it freed a resident model. Skips while a caption is in
+        flight, and measures idleness from the last inference *boundary* (start or end), so a long-running caption
+        is never mistaken for idle.
         """
         if not self._loaded or self._last_used is None or self._active > 0:
             return False

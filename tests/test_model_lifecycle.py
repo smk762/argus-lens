@@ -439,3 +439,53 @@ def test_admin_unload_says_false_for_an_idle_swept_model(monkeypatch):
     assert registry.status()
     registry._evict_idle()
     assert client.post("/admin/unload").json()["unloaded"] is False
+
+
+class _RegistryProse(_RegistryTagger):
+    """The prose half of a two-model hybrid, cached in the same registry under its own key."""
+
+    name = "blip2"
+    emits_tags = False
+
+    def caption_image(self, image: Image.Image) -> str:
+        """Acquire its own cached model, then 'infer'."""
+        with self._acquire(f"prose:{self.resolve_device()}", lambda: object()):
+            return "A beach at sunset."
+
+
+def test_unload_of_a_hybrid_whose_sweep_freed_one_stage_reports_the_other_freed():
+    """#261 review: with one of two models swept, unload still frees the resident one and says so."""
+    registry = ModelRegistry(idle_seconds=3600)
+    hybrid = HybridPipeline(tag_backend=_RegistryTagger(registry), prose_backend=_RegistryProse(registry))
+    engine = ArgusLens(backend=hybrid, device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    assert set(registry.status()) == {"stub:cpu", "prose:cpu"}
+    registry.evict("stub:cpu")  # what the idle sweep does to one model
+    assert engine.unload() is True
+    assert registry.status() == {}
+    engine.caption(_img())
+    registry.evict("stub:cpu")
+    registry.evict("prose:cpu")
+    assert engine.unload() is False  # both swept: nothing freed
+
+
+def test_unload_of_a_hosted_api_backend_frees_no_vram():
+    """A cloud backend holds nothing on this GPU, so /admin/unload never reports it freed."""
+    from argus_lens.backends.base import CloudBackend
+
+    class _Cloud(CloudBackend):
+        name = "cloud-stub"
+
+        def load(self, device: str = "auto") -> None:
+            """No-op."""
+
+        def caption_image(self, image: Image.Image) -> str:
+            """A fixed caption."""
+            return "A beach."
+
+        def unload(self) -> None:
+            """No-op."""
+
+    engine = ArgusLens(backend=_Cloud(api_key="k"), device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    assert engine.unload() is False

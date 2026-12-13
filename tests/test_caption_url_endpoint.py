@@ -162,3 +162,18 @@ def test_undecodable_body_is_a_generic_400(client, monkeypatch):
     resp = client.post("/caption/url", json={"image_url": "https://example.com/a.png"})
     assert resp.status_code == 400
     assert resp.json()["detail"] == "image_url did not return a decodable image"
+
+
+def test_an_unresolvable_iris_grant_is_a_503_not_a_bad_image_url(client, monkeypatch):
+    """#260's error is a ConnectionError, but it is the server's misconfiguration, not the client's image URL."""
+    from argus_lens.engine import ArgusLens
+    from argus_lens.remote_gpu import GrantHostUnresolvable
+
+    def caption(self, *args, **kwargs):
+        """Fail as a prose lease whose grant host does not resolve."""
+        raise GrantHostUnresolvable("argus-iris granted http://node-a:11434 ... 'node-a' does not resolve")
+
+    monkeypatch.setattr(ArgusLens, "caption", caption)
+    resp = client.post("/caption/url", json={"image_url": "https://example.com/a.png"})
+    assert resp.status_code == 503
+    assert "image_url" not in resp.json()["detail"] and "node-a" not in resp.json()["detail"]
