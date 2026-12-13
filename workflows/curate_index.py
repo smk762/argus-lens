@@ -777,12 +777,15 @@ def cmd_export(args: argparse.Namespace) -> None:
         rows = [r for r in rows if r["image_id"] in wanted]
     if args.single_person:
         rows = [r for r in rows if not r["subjects"].get("multiple")]
+    # Checked for every row before any is written: a row without the variant must not leave a half-written dataset
+    # (and skip the prune) behind.
+    for row in rows:
+        if row["variants"].get(args.variant) is None:
+            raise SystemExit(f"unknown variant {args.variant!r}; have {sorted(row['variants'])}")
     written = missing = outside = 0
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
-        caption = row["variants"].get(args.variant)
-        if caption is None:
-            raise SystemExit(f"unknown variant {args.variant!r}; have {sorted(row['variants'])}")
+        caption = row["variants"][args.variant]
         rel = Path(row["rel_path"])
         if rel.is_absolute() or ".." in rel.parts:
             # An absolute path would replace root, and ".." climb out of it: the link would expose a file the

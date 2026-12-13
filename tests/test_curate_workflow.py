@@ -593,3 +593,23 @@ def test_export_refuses_a_name_argument_that_is_a_path(tmp_path, name: str) -> N
     with pytest.raises(SystemExit, match="not a folder name"):
         curate.main(["export", str(run), str(dest), "--name", str(outside) if name == "ABSOLUTE" else name])
     assert bystander.read_text() == "not this run's"
+
+
+def test_unknown_variant_fails_before_any_file_is_written(tmp_path) -> None:
+    """A row without the requested variant, after one that has it, aborts the export before the first row is
+    written: no half-written dataset and no skipped prune (pack-argus-lens-606a3374a9)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    row = {
+        "image_id": "1111222233334444",
+        "name": "bob",
+        "shoot_id": "s2",
+        "rel_path": "bob/pics/s2/IMG_2.jpg",
+        "subjects": {},
+        "variants": {"identity": "bob"},
+    }
+    with (run / "captions.sdxl.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    dest = tmp_path / "dataset"
+    with pytest.raises(SystemExit, match="unknown variant"):
+        curate.main(["export", str(run), str(dest)])
+    assert not dest.exists() or not any(dest.rglob("*"))
