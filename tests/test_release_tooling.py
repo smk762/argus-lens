@@ -66,6 +66,7 @@ _NETWORK_VARS = {
     "SUPABASE_NETWORK",
     "SUPABASE_PUBLISH_ALL",
     "SUPABASE_PUBLISH_ALL_ACK",
+    "GNUMAKEFLAGS",  # make reads it like MAKEFLAGS, and a variable override in it would answer the publish guard
     "MAKEFLAGS",
     "MAKELEVEL",
     "MFLAGS",
@@ -83,6 +84,17 @@ def _make(
         env.update(extra_env)
     cmd = ["make", *(["-n"] if dry_run else []), *args]
     return subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize("name", ["GNUMAKEFLAGS", "MAKEFLAGS", "MFLAGS"])
+def test_make_helper_drops_an_outer_makes_flags(monkeypatch, name: str) -> None:
+    """Flags the caller's environment carries for make never reach the make under test (pack 054be1dafe)."""
+    monkeypatch.setenv(name, "-w")
+    monkeypatch.setenv("MAKELEVEL", "1")
+    ran = _make("help")
+    assert ran.returncode == 0, ran.stderr
+    assert "Entering directory" not in ran.stdout + ran.stderr
 
 
 # A publish command, not the bare word "supabase": the target name contains it, and make echoes recipe
