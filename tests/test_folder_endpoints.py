@@ -162,7 +162,12 @@ def test_caption_folder_skips_an_image_symlinked_out_of_the_root(tmp_path: Path)
     resp = client.post("/caption/folder", json={"folder": "."})
     assert resp.status_code == 200, resp.text
     assert {r["rel_path"] for r in resp.json()["results"]} == {"01.jpg", "alias.jpg"}
+    # Positive control: sidecars are written for in-root images, so the absence checks below are meaningful.
+    assert (root / "01.txt").read_text().strip()
+    assert (root / "alias.txt").read_text().strip()
+    # The skipped symlink's sidecar (stem + .txt) and nothing written beside the outside target.
     assert not (root / "leak.txt").exists()
+    assert sorted(p.name for p in outside.iterdir()) == ["secret.jpg"]
 
 
 def test_caption_folder_reports_sidecar_stem_collision(tmp_path: Path) -> None:
