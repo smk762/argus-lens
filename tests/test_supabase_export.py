@@ -525,16 +525,19 @@ def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
 
 
 def _assert_publishable_roles_cannot_reach_lens(conn: Any) -> None:
-    """anon and authenticated cannot enter lens, read or write a relation, or call a function.
+    """anon and authenticated cannot enter lens or create in it, read or write a relation (a foreign table
+    included), use a sequence, or call a function.
 
     ``has_table_privilege`` does not see ``GRANT SELECT (col)`` (or INSERT, UPDATE, REFERENCES on a column), so
     a role that can read or write one column would otherwise pass (pack 1bcb46e0f2).
     """
     for role in ("anon", "authenticated"):
         assert conn.execute("SELECT has_schema_privilege(%s, 'lens', 'USAGE')", (role,)).fetchone() == (False,)
+        # CREATE is its own grant: a role without USAGE could still plant an object in lens (pack e99a7375c1).
+        assert conn.execute("SELECT has_schema_privilege(%s, 'lens', 'CREATE')", (role,)).fetchone() == (False,)
         tables = conn.execute(
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-            " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p')"
+            " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p', 'f')"
             " AND has_table_privilege(%s, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')",
             (role,),
         ).fetchall()
@@ -542,11 +545,20 @@ def _assert_publishable_roles_cannot_reach_lens(conn: Any) -> None:
         # Column grants are not table privileges. False for every lens relation, not merely an empty table grant.
         columns = conn.execute(
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-            " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p')"
+            " WHERE n.nspname = 'lens' AND c.relkind IN ('r', 'v', 'm', 'p', 'f')"
             " AND has_any_column_privilege(%s, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')",
             (role,),
         ).fetchall()
         assert columns == [], (role, columns)
+        # A sequence has its own privileges (nextval, currval, setval), which the probes above skip (pack 6df999a643).
+        # CASE, because has_sequence_privilege raises on a table and a WHERE clause's order is the planner's.
+        sequences = conn.execute(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = 'lens' AND c.relkind = 'S'"
+            " AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(%s, c.oid, 'USAGE, SELECT, UPDATE') END",
+            (role,),
+        ).fetchall()
+        assert sequences == [], (role, sequences)
         # A trigger function can't be called directly, whatever its grant, so only callable ones count.
         functions = conn.execute(
             "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
@@ -558,37 +570,39 @@ def _assert_publishable_roles_cannot_reach_lens(conn: Any) -> None:
 
 
 class _ColumnGrantResult:
-    """One scripted probe: no table or function grant; an optional column grant on one role."""
+    """One scripted probe: nothing granted, except to one role on the probe whose SQL contains *probe*."""
 
-    def __init__(self, sql: str, params: object, column_role: str | None) -> None:
-        self.sql, self.params, self.column_role = sql, params, column_role
+    def __init__(self, sql: str, params: object, column_role: str | None, probe: str) -> None:
+        self.sql, self.params, self.column_role, self.probe = sql, params, column_role, probe
 
-    def fetchone(self) -> tuple[bool]:
-        """Schema usage is not granted."""
-        return (False,)
-
-    def fetchall(self) -> list[tuple[str, ...]]:
-        """Return the scripted column grant, which has_table_privilege would not report."""
-        granted = (
+    def _granted(self) -> bool:
+        return (
             self.column_role is not None
-            and "has_any_column_privilege" in self.sql
+            and self.probe in self.sql
             and isinstance(self.params, tuple)
             and self.params[:1] == (self.column_role,)
         )
-        return [("asset",)] if granted else []
+
+    def fetchone(self) -> tuple[bool]:
+        """A schema privilege: granted only when this is the scripted probe."""
+        return (self._granted(),)
+
+    def fetchall(self) -> list[tuple[str, ...]]:
+        """Return the scripted grant (by default a column grant, which has_table_privilege would not report)."""
+        return [("asset",)] if self._granted() else []
 
 
 class _ColumnGrantConn:
     """Records privilege probes and answers them without a database."""
 
-    def __init__(self, column_role: str | None = None) -> None:
-        self.column_role = column_role
+    def __init__(self, column_role: str | None = None, probe: str = "has_any_column_privilege") -> None:
+        self.column_role, self.probe = column_role, probe
         self.queries: list[tuple[str, object]] = []
 
     def execute(self, sql: str, params: object = None) -> _ColumnGrantResult:
         """Record one statement."""
         self.queries.append((sql, params))
-        return _ColumnGrantResult(sql, params, self.column_role)
+        return _ColumnGrantResult(sql, params, self.column_role, self.probe)
 
 
 def test_reach_check_rejects_a_column_grant_has_table_privilege_misses() -> None:
@@ -605,11 +619,32 @@ def test_reach_check_rejects_a_column_grant_has_table_privilege_misses() -> None
         _assert_publishable_roles_cannot_reach_lens(_ColumnGrantConn(column_role="anon"))
 
 
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_reach_check_rejects_create_on_the_schema_without_usage(role: str) -> None:
+    """GRANT CREATE ON SCHEMA is separate from USAGE: a role with only CREATE fails the check (pack e99a7375c1)."""
+    with pytest.raises(AssertionError):
+        _assert_publishable_roles_cannot_reach_lens(_ColumnGrantConn(column_role=role, probe="'lens', 'CREATE'"))
+
+
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_reach_check_covers_sequences_and_foreign_tables(role: str) -> None:
+    """A sequence grant fails the check, and the relation probes take in foreign tables (pack 6df999a643)."""
+    quiet = _ColumnGrantConn()
+    _assert_publishable_roles_cannot_reach_lens(quiet)
+    relation_probes = [sql for sql, _ in quiet.queries if "has_table_privilege" in sql or "has_any_column" in sql]
+    assert len(relation_probes) == 4 and all("'f'" in sql.split("relkind IN", 1)[1] for sql in relation_probes)
+    sequence_probes = [(sql, params) for sql, params in quiet.queries if "has_sequence_privilege" in sql]
+    assert [params for _, params in sequence_probes] == [("anon",), ("authenticated",)]
+    assert all("c.relkind = 'S'" in sql and "USAGE, SELECT, UPDATE" in sql for sql, _ in sequence_probes)
+    with pytest.raises(AssertionError, match=role):
+        _assert_publishable_roles_cannot_reach_lens(_ColumnGrantConn(column_role=role, probe="has_sequence_privilege"))
+
+
 @needs_pg
 def test_stack_anon_and_authenticated_cannot_reach_the_dataset() -> None:
     """What the database grants, not what the migration text says: anon and authenticated (the publishable key
-    and a signed-in user) can't enter the lens schema, read or write a table (including one column of it), or
-    call a function. has_table_privilege does not see a column grant, so that is checked separately. Revoking
+    and a signed-in user) can't enter the lens schema or create in it, read or write a table (including one column of it), use a
+    sequence, or call a function. has_table_privilege does not see a column grant, so that is checked separately. Revoking
     from PUBLIC is only enough if no role was granted EXECUTE some other way, so this checks each role
     (packs 8cddfa47f6, ad710dce93, 1bcb46e0f2)."""
     import psycopg

@@ -376,15 +376,23 @@ def test_a_caption_behind_a_reload_after_eviction_asks_for_no_room() -> None:
             yield
 
     eng = ArgusLens(backend=HybridPipeline(_Tags(), _Prose()), coordinator=_Recording(), device="cpu", refiner=None)
-    eng.caption(_img())
+    first = eng.caption(_img())
     registry._evict_idle()
     assert not eng.loaded and eng.vram_status()["loaded"] is False  # /health's gpu.loaded agrees with model_state
     in_tag_stage.clear()
     finish_tag_stage.clear()
-    reloading = threading.Thread(target=eng.caption, args=(_img(),))
+    outcomes: dict[str, object] = {}  # a thread's exception is otherwise lost, and the test would pass without it
+
+    def _caption(who: str) -> None:
+        try:
+            outcomes[who] = eng.caption(_img())
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread below
+            outcomes[who] = exc
+
+    reloading = threading.Thread(target=_caption, args=("reloading",))
     reloading.start()
     assert in_tag_stage.wait(10)
-    follower = threading.Thread(target=eng.caption, args=(_img(),))
+    follower = threading.Thread(target=_caption, args=("follower",))
     follower.start()
     # The follower reads residency (not resident: the prose model is not back yet) and queues behind the reload.
     for _ in range(200):
@@ -395,6 +403,11 @@ def test_a_caption_behind_a_reload_after_eviction_asks_for_no_room() -> None:
     finish_tag_stage.set()
     reloading.join(10)
     follower.join(10)
+    assert not reloading.is_alive() and not follower.is_alive()
+    for who in ("reloading", "follower"):
+        if isinstance(outcomes[who], BaseException):
+            raise outcomes[who]
+        assert outcomes[who].final_caption == first.final_caption, who
     footprint = resolve_min_vram_mb("hybrid")
     assert requested == [footprint, footprint, 0]
     assert eng.vram_status()["loaded"] is True
