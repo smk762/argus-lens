@@ -40,7 +40,7 @@ Lens tells its own descriptions apart by the Immich tag `argus-lens`, which it a
 
 Two things to know:
 
-- Descriptions written by lens 0.18 or earlier carry no `argus-lens` tag, so they count as a person's. Run once with `overwrite` over such an album to re-caption and mark them.
+- Descriptions written by lens 0.18 or earlier carry no `argus-lens` tag, so they count as a person's, and lens can't tell the two apart: `overwrite` replaces both. Run once with `overwrite` only over an album where lens wrote every description. Where a person wrote some of them, add the `argus-lens` tag in Immich to the assets lens captioned and run with the default `refresh`, which re-captions the tagged assets and leaves the rest alone.
 - If you edit a caption lens wrote, remove the `argus-lens` tag from that asset, or the next write-back replaces your edit (`refresh` is the default); `missing` leaves it alone.
 
 **Captioning new uploads.** Set `library: true` in place of `album_id` to take every image in the library, and `since` to take only those updated after a time. With `write_back_mode: missing` a repeat run captions only what has no description yet, so a scheduled call is enough:
