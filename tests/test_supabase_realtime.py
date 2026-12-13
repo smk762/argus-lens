@@ -423,13 +423,17 @@ class _Proxy:
                         pending = pending[-(len(needle) - 1) :]
                     sink.write(data)
                     await sink.drain()
-            except (OSError, asyncio.CancelledError):
+            except OSError:
                 pass
             finally:
                 sink.transport.abort()
 
-        await asyncio.gather(pump(reader, up_writer, True), pump(up_reader, writer, False))
-        self.writers -= {writer, up_writer}
+        try:
+            await asyncio.gather(pump(reader, up_writer, True), pump(up_reader, writer, False))
+        finally:
+            self.writers -= {writer, up_writer}
+            writer.transport.abort()
+            up_writer.transport.abort()
 
     def cut(self) -> None:
         """Drop every connection now (a reset, not a clean close) and refuse new ones."""
@@ -511,6 +515,48 @@ async def test_proxy_cut_dial_test_releases_gate_on_failure(monkeypatch: pytest.
             task.cancel()
         await asyncio.gather(*leaked, return_exceptions=True)
         pytest.fail("pending dial task remained blocked on `go` after teardown")
+
+
+async def test_proxy_forgets_connections_when_a_pump_raises_a_non_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pump that fails with a non-OSError must not leave its connections in ``writers``."""
+
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while data := await reader.read(100):
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    upstream = await asyncio.start_server(echo, "127.0.0.1", 0)
+    proxy = _Proxy(f"http://127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
+    port = int((await proxy.start()).rsplit(":", 1)[1])
+    real_open = asyncio.open_connection
+
+    async def broken_upstream(*args: Any, **kwargs: Any) -> Any:
+        up_reader, up_writer = await real_open(*args, **kwargs)
+
+        async def failing_drain() -> None:
+            raise RuntimeError("simulated sink failure")
+
+        up_writer.drain = failing_drain  # type: ignore[method-assign]
+        return up_reader, up_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", broken_upstream)
+    reader, writer = await real_open("127.0.0.1", port)
+    try:
+        writer.write(b"ping")
+        await writer.drain()
+        with contextlib.suppress(ConnectionError, TimeoutError):
+            await asyncio.wait_for(reader.read(100), 5)
+        for _ in range(100):
+            if not proxy.writers:
+                break
+            await asyncio.sleep(0.05)
+        assert not proxy.writers, "a pump's non-OSError failure left connections in proxy.writers"
+    finally:
+        writer.transport.abort()
+        await proxy.close()
+        upstream.close()
+        await upstream.wait_closed()
 
 
 async def test_proxy_counts_a_websocket_upgrade_despite_case_and_split_reads() -> None:

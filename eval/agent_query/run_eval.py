@@ -394,8 +394,9 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
     dropped with a warning, and cut from the file too, or the next append would continue it and corrupt the file;
     its run is simply done again. A complete last record that lost only its newline gets one, for the same reason.
     A bad last line that does end in a newline was written whole, so it is corruption and stops the resume too.
-    The file is cut in place at the bad line's offset, never rewritten, so a second kill during the repair cannot
-    lose the records before it. A bad line anywhere else is not a cut-off write, so it stops the resume.
+    The file is cut in place with ``os.truncate`` at the bad line's offset, never opened for update and rewritten,
+    so a second kill during the repair cannot lose the records before it. A bad line anywhere else is not a
+    cut-off write, so it stops the resume.
     """
     if not path.exists():
         return []
@@ -415,8 +416,8 @@ def load_runs(path: Path) -> list[dict[str, Any]]:
                     ) from exc
                 print(f"warning: {path} ends in a cut-off record (a run killed mid-write); dropped, it is redone",
                       file=sys.stderr)  # fmt: skip
-                with path.open("r+b") as f:
-                    f.truncate(offset)
+                # Shorten in place. Opening for update and writing the prefix back can lose every run if killed.
+                os.truncate(path, offset)
                 return runs
         offset += len(line)
     if data and not data.endswith(b"\n"):

@@ -36,6 +36,7 @@ from argus_lens.exporters.dataset import (
     PRIMARY_KEYS,
     SCHEMA,
     SCHEMA_STATEMENTS,
+    STALE_EMBEDDINGS_FUNCTION,
     TABLES,
     VECTOR_COMMENT_STATEMENTS,
     VECTOR_STATEMENTS,
@@ -125,6 +126,10 @@ BEGIN
 END
 $$""",
     f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) FROM PUBLIC, anon, authenticated",
+    # Trigger functions too (a trigger fires without a caller EXECUTE right): every function in the schema is closed
+    # to the API roles, and a test derives the list from the SQL.
+    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.record_caption_change() FROM PUBLIC, anon, authenticated",
+    f"REVOKE EXECUTE ON FUNCTION {SCHEMA}.{STALE_EMBEDDINGS_FUNCTION}() FROM PUBLIC, anon, authenticated",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.{WRITE_FUNCTION}(jsonb) TO service_role",
     # Realtime only announces tables in its publication. ADD TABLE is not repeatable, hence the check.
     f"""DO $$

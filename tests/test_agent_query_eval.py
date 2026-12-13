@@ -503,9 +503,9 @@ def test_a_bad_last_record_that_ends_in_a_newline_stops_the_resume(tmp_path: Pat
     and the file is left alone, never cut (pack 198193ded7)."""
     runs = tmp_path / "runs.jsonl"
     whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
-    runs.write_text(whole + "\n" + "not json\n\n")
+    runs.write_text(whole + "\n" + "not json\n")
     before = runs.read_bytes()
-    with pytest.raises(SystemExit, match=r"runs.jsonl:2 is not a JSON record"):
+    with pytest.raises(SystemExit, match=r"runs\.jsonl:2 is not a JSON record"):
         run_eval.load_runs(runs)
     assert runs.read_bytes() == before
 
@@ -523,6 +523,76 @@ def test_a_complete_last_record_without_its_newline_gets_one(tmp_path: Path) -> 
     assert [r["task"] for r in run_eval.load_runs(runs)] == ["t1", "t2", "t3"]
 
 
+class _NoRewriteFile:
+    """A file handle that cannot truncate or write: either would rewrite runs.jsonl."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def __enter__(self):
+        self._raw.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._raw.__exit__(*exc)
+
+    def truncate(self, size=None):
+        raise AssertionError("file object truncate would rewrite runs.jsonl")
+
+    def write(self, data):
+        raise AssertionError("runs.jsonl was rewritten")
+
+    def writelines(self, lines):
+        raise AssertionError("runs.jsonl was rewritten")
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
+def _open_mode_rewrites(mode: str) -> bool:
+    """True for modes that create, truncate, or write: any of ``w``, ``a``, ``x``, or ``+``."""
+    return any(flag in mode for flag in ("w", "a", "x", "+"))
+
+
+def _install_runs_rewrite_guard(monkeypatch: pytest.MonkeyPatch, cut_at: int) -> None:
+    """Reject every rewrite of runs.jsonl. An in-place ``os.truncate`` to *cut_at* is the only cut allowed.
+
+    Opening with ``w``/``a``/``x``/``+`` (including ``r+`` and ``rb+``), wiping via ``os.ftruncate`` or
+    ``file.truncate``, or truncating to any other length, would let a kill mid-rewrite lose every run.
+    """
+    real_open = io.open
+    real_truncate = os.truncate
+
+    def _no_rewrite(*args, **kwargs):
+        raise AssertionError("runs.jsonl was rewritten")
+
+    def _no_truncating_open(file, mode="r", *args, **kwargs):
+        """open() that creates, truncates, or writes, not only modes containing ``w``."""
+        if _open_mode_rewrites(mode):
+            raise AssertionError(f"{file} was opened for rewriting ({mode!r})")
+        return _NoRewriteFile(real_open(file, mode, *args, **kwargs))
+
+    def _cut_only(path, length):
+        if length != cut_at:
+            raise AssertionError(f"{path} was truncated for rewriting (length={length!r}, cut at {cut_at})")
+        return real_truncate(path, length)
+
+    def _no_ftruncate(fd, length):
+        raise AssertionError(f"fd {fd} was ftruncated for rewriting (length={length!r})")
+
+    # Path helpers, open for create/truncate/write/update, a wipe via ftruncate/file.truncate, and os.replace
+    # (the inode would change) (pack 7b4c2d788b). os.truncate may only shorten to the kept prefix.
+    monkeypatch.setattr(Path, "write_text", _no_rewrite)
+    monkeypatch.setattr(Path, "write_bytes", _no_rewrite)
+    monkeypatch.setattr(builtins, "open", _no_truncating_open)
+    monkeypatch.setattr(io, "open", _no_truncating_open)
+    monkeypatch.setattr(os, "replace", _no_rewrite)
+    monkeypatch.setattr(os, "rename", _no_rewrite)
+    monkeypatch.setattr(os, "truncate", _cut_only)
+    if hasattr(os, "ftruncate"):
+        monkeypatch.setattr(os, "ftruncate", _no_ftruncate)
+
+
 def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path, monkeypatch) -> None:
     """Dropping a cut-off record must not truncate-and-rewrite the whole file: a kill mid-rewrite loses every run."""
     runs = tmp_path / "runs.jsonl"
@@ -530,28 +600,45 @@ def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path,
     runs.write_text(whole + "\n" + '{"task": "t2", "ar')
 
     inode = runs.stat().st_ino
-    real_open = io.open
-
-    def _no_rewrite(self, *args, **kwargs):
-        raise AssertionError("runs.jsonl was rewritten")
-
-    def _no_truncating_open(file, mode="r", *args, **kwargs):
-        """open() with every mode but one that empties the file first ("w")."""
-        if "w" in mode:
-            raise AssertionError(f"{file} was opened for rewriting ({mode!r})")
-        return real_open(file, mode, *args, **kwargs)
-
-    # Every way to rewrite it: the Path helpers, open(..., "w") through builtins or Path.open (which calls io.open),
-    # and a new file swapped in with os.replace (the inode would change) (pack 7b4c2d788b).
-    monkeypatch.setattr(Path, "write_text", _no_rewrite)
-    monkeypatch.setattr(Path, "write_bytes", _no_rewrite)
-    monkeypatch.setattr(builtins, "open", _no_truncating_open)
-    monkeypatch.setattr(io, "open", _no_truncating_open)
-    monkeypatch.setattr(os, "replace", _no_rewrite)
-    monkeypatch.setattr(os, "rename", _no_rewrite)
+    cut_at = len((whole + "\n").encode())
+    _install_runs_rewrite_guard(monkeypatch, cut_at)
     assert run_eval.load_runs(runs) == [json.loads(whole)]
     monkeypatch.undo()
     assert runs.read_bytes() == (whole + "\n").encode()
+    assert runs.stat().st_ino == inode
+
+
+def test_rewrite_guard_blocks_update_modes_so_inplace_overwrites_fail(tmp_path: Path, monkeypatch) -> None:
+    """``r+``/``a``/``w``/``x`` and a truncate-then-rewrite must not pass: a kill mid-write loses every run.
+
+    The guard used to reject only modes containing ``w``, so an in-place overwrite (``r+``, ``rb+``, ``a``) or
+    ``os.truncate``/``os.ftruncate`` wipe still produced the right bytes and inode. The repair may only cut the
+    torn tail.
+    """
+    runs = tmp_path / "runs.jsonl"
+    whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
+    runs.write_text(whole + "\n" + '{"task": "t2", "ar')
+    inode = runs.stat().st_ino
+    before = runs.read_bytes()
+    cut_at = len((whole + "\n").encode())
+    assert before[:cut_at] == (whole + "\n").encode()
+
+    _install_runs_rewrite_guard(monkeypatch, cut_at)
+    for mode in ("r+", "rb+", "r+b", "a", "ab", "w", "wb", "x", "xb", "a+"):
+        assert _open_mode_rewrites(mode)
+        with pytest.raises(AssertionError, match="opened for rewriting"):
+            open(runs, mode)  # noqa: SIM115 - the guard must raise before a handle exists
+    with pytest.raises(AssertionError, match="truncated for rewriting"):
+        os.truncate(runs, 0)
+    if hasattr(os, "ftruncate"):
+        with pytest.raises(AssertionError, match="ftruncated for rewriting"):
+            os.ftruncate(0, cut_at)
+    with open(runs, "rb") as handle, pytest.raises(AssertionError, match="file object truncate"):
+        handle.truncate(cut_at)
+    assert not _open_mode_rewrites("rb")
+    assert run_eval.load_runs(runs) == [json.loads(whole)]
+    monkeypatch.undo()
+    assert runs.read_bytes() == before[:cut_at]
     assert runs.stat().st_ino == inode
 
 

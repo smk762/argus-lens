@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Property-based tests** ([#265](https://github.com/smk762/argus-lens/issues/265)): Hypothesis generates inline
   `/v1` images, chat replies, text claims, paths, and the fragments assembly keeps and removes
   (`tests/test_*_properties.py`). CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` hunts with thousands.
+### Changed
+
+- CI calls argus-ci at its `v1.2.0` release (python-ci, suite-rules, suite-check, import-contracts). The suite-rules
+  baseline takes the hits of the rules new to it (`agent-instruction-owners` 2, `cortex-fs-copy` 2, `data-path-join` 6)
+  as their to-do list, and drops two `silent-except` hits in `server.py` that are already fixed.
 
 ## [0.19.0] - 2026-12-12
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from argus_lens.backends.base import CaptionBackend
@@ -252,6 +253,31 @@ def test_load_dataset_null_targets_fall_back_to_defaults(tmp_path: Path) -> None
         "sdxl",
         "",
     )
+
+
+def test_load_dataset_skips_null_expected_tags(tmp_path: Path) -> None:
+    """JSON null entries in expected_tags are skipped rather than stringified to 'None'."""
+    _write_image(tmp_path / "img.png")
+    manifest = tmp_path / "golden.jsonl"
+    rows = [
+        {"image": "img.png", "expected_tags": ["red_dress", None, "  ", "standing"]},
+        {"image": "img.png", "expected_tags": [None]},
+    ]
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    first, second = load_dataset(manifest)
+    assert first.expected_tags == ("red_dress", "standing")
+    assert second.expected_tags == ()
+    assert not second.has_labels
+
+
+@pytest.mark.parametrize("bad_tag", [123, True, {"tag": "red_dress"}, ["nested"]])
+def test_load_dataset_rejects_non_string_expected_tags(tmp_path: Path, bad_tag: object) -> None:
+    """Non-string, non-null entries in expected_tags raise a ValueError naming the line."""
+    _write_image(tmp_path / "img.png")
+    manifest = tmp_path / "bad_tags.jsonl"
+    manifest.write_text(json.dumps({"image": "img.png", "expected_tags": ["red_dress", bad_tag]}) + "\n")
+    with pytest.raises(ValueError, match="line 1"):
+        load_dataset(manifest)
 
 
 def test_load_dataset_rejects_bad_manifest(tmp_path: Path) -> None:
