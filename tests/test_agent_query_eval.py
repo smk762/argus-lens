@@ -503,9 +503,9 @@ def test_a_bad_last_record_that_ends_in_a_newline_stops_the_resume(tmp_path: Pat
     and the file is left alone, never cut (pack 198193ded7)."""
     runs = tmp_path / "runs.jsonl"
     whole = json.dumps({"task": "t1", "arm": "mcp", "run": 1})
-    runs.write_text(whole + "\n" + "not json\n\n")
+    runs.write_text(whole + "\n" + "not json\n")
     before = runs.read_bytes()
-    with pytest.raises(SystemExit, match=r"runs.jsonl:2 is not a JSON record"):
+    with pytest.raises(SystemExit, match=r"runs\.jsonl:2 is not a JSON record"):
         run_eval.load_runs(runs)
     assert runs.read_bytes() == before
 
