@@ -7,25 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **A path is resolved until it stops changing before it is checked against its root.** The source-root check of
-  `/caption/folder`, `/folders` and `/caption/manifest`, the filesystem source and the `.txt` exporter now use
-  `argus_cortex.fs.is_within` in place of one `Path.resolve()`. A path that never settles is refused: a `400`
-  from the server (it could be a `500`), a `ValueError` from the source and the exporter.
-
-### Added
-
-- **Property-based tests** ([#265](https://github.com/smk762/argus-lens/issues/265)): Hypothesis generates inline
-  `/v1` images, chat replies, text claims, paths, and the fragments assembly keeps and removes
-  (`tests/test_*_properties.py`). CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` hunts with thousands.
-### Changed
-
-- CI calls argus-ci at its `v1.2.0` release (python-ci, suite-rules, suite-check, import-contracts). The suite-rules
-  baseline takes the hits of the rules new to it (`agent-instruction-owners` 2, `cortex-fs-copy` 2, `data-path-join` 6)
-  as their to-do list, and drops two `silent-except` hits in `server.py` that are already fixed.
-
-## [0.19.0] - 2026-12-12
+## [0.19.0] - 2026-12-13
 
 ### Upgrading
 
@@ -55,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`SUPABASE_PUBLISH_ALL=1` alone no longer starts the local Supabase stack on every interface**: set
   `SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan` as well. The target then warns that the secret key and the
   stock postgres login are reachable from every network the host is on.
+- **Register each `ollama` service with argus-iris by IP, or by a name lens can resolve.** A grant whose host lens
+  cannot resolve now fails the call instead of running unleased (#260, ADR 0023). Docker containers don't use the
+  LAN's DNS, so a bare LAN host name registered with iris usually won't resolve inside lens's.
 
 ### Security
 
@@ -81,9 +66,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unleased, to the configured self-hosted URL, with a `remote_lease_grant_not_self_hosted` warning. The self-hosted
   rule was checked on the configured URL only, so a public address registered with argus-iris would have received
   the prompt and image.
+- **A remote-model grant whose host does not resolve fails the call** (#260,
+  [ADR 0023](docs/adr/0023-fail-a-call-whose-grant-host-does-not-resolve.md)). It was taken for a public address:
+  the call ran unleased, while iris believed the GPU free, under a `remote_lease_grant_not_self_hosted` warning. The
+  grant is now handed back, `remote_lease_grant_unresolvable` is logged, and `GrantHostUnresolvable` (a
+  `ConnectionError`) names the host. A prose caption fails; refine keeps the deterministic captions and starts its
+  unavailable cooldown; verify leaves the prose.
 
 ### Added
 
+- **Property-based tests** ([#265](https://github.com/smk762/argus-lens/issues/265)): Hypothesis generates inline
+  `/v1` images, chat replies, text claims, paths, and the fragments assembly keeps and removes
+  (`tests/test_*_properties.py`). CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` hunts with thousands.
 - **Immich: caption the whole library, or what changed since a time.** `/immich/caption/stream` takes
   `library: true` in place of `album_id`, and `since` (ISO 8601). With `write_back_mode: missing` a scheduled
   run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
@@ -99,10 +93,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.18 or earlier carry no tag and count as a person's, so run once with `overwrite` to re-caption and mark them.
   A scheduled run should send `missing` so that it captions only new assets. A lens caption you edited by hand
   keeps its tag, so the default replaces the edit: remove the `argus-lens` tag from that asset to keep it.
-- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
+- CI calls argus-ci at its `v1.2.0` release (python-ci, suite-rules, suite-check, import-contracts), pinned by commit
+  SHA instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR. The suite-rules
+  baseline takes the hits of the rules new to it (`agent-instruction-owners` 2, `cortex-fs-copy` 2, `data-path-join` 6)
+  as their to-do list, and drops two `silent-except` hits in `server.py` that are already fixed.
 
 ### Fixed
 
+- **`/admin/unload` answers `unloaded: false` for a model the idle sweep already freed** (#261). It said `true`
+  although the call released no VRAM.
+- **A path is resolved until it stops changing before it is checked against its root.** The source-root check of
+  `/caption/folder`, `/folders` and `/caption/manifest`, the filesystem source and the `.txt` exporter now use
+  `argus_cortex.fs.is_within` in place of one `Path.resolve()`. A path that never settles is refused: a `400`
+  from the server (it could be a `500`), a `ValueError` from the source and the exporter.
 - **Immich 3: an album's assets are found again.** Immich 3 no longer lists `assets` in `GET /api/albums/{id}`, so
   `/immich/caption/stream` and `/immich/pull` saw every album as empty and did nothing, without an error. The
   assets are now read through the metadata search limited to the album; Immich 2 is read as before. A search that
