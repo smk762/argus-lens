@@ -46,6 +46,7 @@ from argus_lens.connectors.immich import LENS_TAG, ImmichSink, ImmichSource
 from argus_lens.connectors.xmp import XmpSink
 from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
 from argus_lens.openai_compat import _EnginePool, create_openai_router
+from argus_lens.remote_gpu import GrantHostUnresolvable
 from argus_lens.types import (
     BACKEND_TOKEN_BUDGETS,
     CAPTION_TARGET_STYLES,
@@ -1164,6 +1165,11 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"image_url returned HTTP {exc.status}") from exc
         except (Image.UnidentifiedImageError, Image.DecompressionBombError) as exc:
             raise HTTPException(status_code=400, detail="image_url did not return a decodable image") from exc
+        except GrantHostUnresolvable as exc:
+            # A ConnectionError, so it would read as a failed image fetch below. It is the server's misconfiguration
+            # (iris registered an Ollama lens can't resolve), already logged as remote_lease_grant_unresolvable;
+            # its message names an internal host, so the client gets a generic one.
+            raise HTTPException(status_code=503, detail="a remote model's GPU grant could not be used") from exc
         except (httpx.HTTPError, OSError) as exc:
             # Raw transport/OS errors can name internal hosts, ports and
             # addresses; log them, return a generic message (no probing oracle).

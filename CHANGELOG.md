@@ -71,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the call ran unleased, while iris believed the GPU free, under a `remote_lease_grant_not_self_hosted` warning. The
   grant is now handed back, `remote_lease_grant_unresolvable` is logged, and `GrantHostUnresolvable` (a
   `ConnectionError`) names the host. A prose caption fails; refine keeps the deterministic captions and starts its
-  unavailable cooldown; verify leaves the prose.
+  unavailable cooldown; verify leaves the prose. `/caption/url` answers `503`, not a `400` blaming the image URL. A
+  resolver's "try again" (`EAI_AGAIN`) is asked once more before the host counts as unresolvable.
 
 ### Added
 
@@ -101,7 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`/admin/unload` answers `unloaded: false` for a model the idle sweep already freed** (#261). It said `true`
-  although the call released no VRAM.
+  although the call released no VRAM. A hybrid whose sweep freed one of its two models still answers `true`, as
+  unloading frees the other; a hosted-API backend always answers `false`.
 - **A path is resolved until it stops changing before it is checked against its root.** The source-root check of
   `/caption/folder`, `/folders` and `/caption/manifest`, the filesystem source and the `.txt` exporter now use
   `argus_cortex.fs.is_within` in place of one `Path.resolve()`. A path that never settles is refused: a `400`
