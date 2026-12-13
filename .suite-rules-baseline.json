@@ -2,12 +2,20 @@
  "version": 1,
  "tools": {
   "ruff": "0.15.16",
-  "semgrep": "1.180.0"
+  "semgrep": "1.188.0",
+  "pyyaml": "6.0.4"
  },
  "rules": [
+  "admin-fail-open",
+  "agent-instruction-owners",
   "agpl-import",
   "blocking-in-async",
+  "compose-loopback",
   "cortex-copy",
+  "cortex-fs-copy",
+  "data-path-join",
+  "dockerfile-user-copy",
+  "entrypoints-on-top",
   "handler-scans-all",
   "handrolled-health",
   "missing-timeout",
@@ -19,9 +27,70 @@
   "service-peer-label",
   "sibling-checkout-read",
   "silent-except",
-  "token-compare"
+  "token-compare",
+  "urllib-scheme-allowlist"
  ],
  "entries": [
+  {
+   "rule": "agent-instruction-owners",
+   "path": ".cursor/rules/agent-coding-packs.mdc",
+   "text": "---",
+   "count": 1
+  },
+  {
+   "rule": "agent-instruction-owners",
+   "path": "AGENTS.md",
+   "text": "<!-- ai-audit:agent-packs:start -->",
+   "count": 1
+  },
+  {
+   "rule": "cortex-fs-copy",
+   "path": "src/argus_lens/server.py",
+   "text": "def _confine_folder(source_root: str | None, folder: str) -> Path:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-fs-copy",
+   "path": "src/argus_lens/server.py",
+   "text": "def _resolve_within(root: Path, rel: str) -> Path:",
+   "count": 1
+  },
+  {
+   "rule": "data-path-join",
+   "path": "eval/agent_query/caption_fixture.py",
+   "text": "matches = list((images / category).rglob(glob.escape(Path(filename).name)))",
+   "count": 1
+  },
+  {
+   "rule": "data-path-join",
+   "path": "workflows/curate_index.py",
+   "text": "args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src",
+   "count": 1
+  },
+  {
+   "rule": "data-path-join",
+   "path": "workflows/curate_index.py",
+   "text": "if not image_out.exists():",
+   "count": 1
+  },
+  {
+   "rule": "data-path-join",
+   "path": "workflows/curate_index.py",
+   "text": "image_out.unlink()",
+   "count": 1
+  },
+  {
+   "rule": "data-path-join",
+   "path": "workflows/curate_index.py",
+   "text": "old_copy = not image_out.is_symlink() and image_out.is_file()",
+   "count": 1
+  },
+  {
+   "rule": "data-path-join",
+   "path": "workflows/curate_index.py",
+   "text": "shutil.copy2(src, image_out)",
+   "count": 1
+  },
   {
    "rule": "model-call-bypass",
    "path": "eval/agent_query/providers.py",
@@ -39,12 +108,6 @@
    "path": "src/argus_lens/retry.py",
    "text": "except Exception:",
    "count": 1
-  },
-  {
-   "rule": "silent-except",
-   "path": "src/argus_lens/server.py",
-   "text": "except Exception:",
-   "count": 2
   }
  ]
 }
