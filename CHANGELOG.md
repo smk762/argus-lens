@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.19.0] - 2026-12-13
+## [0.19.0] - 2026-12-14
 
 ### Upgrading
 
@@ -83,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `library: true` in place of `album_id`, and `since` (ISO 8601). With `write_back_mode: missing` a scheduled
   run captions only new uploads ([docs/immich.md](docs/immich.md)). `ImmichSource` gains `asset_state` and
   `list_library_assets`.
+- **The agent-query eval reads argus-lens's own `LENS_GEMINI_API_KEY` and `LENS_ANTHROPIC_API_KEY` first** (#282), so a
+  provider's console can tell the eval's spend apart from other suite services'. Unset, it falls back to the shared
+  `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` with a warning on stderr. The eval now reads the Argus suite file too, as
+  the server does, filling only unset variables.
 
 ### Changed
 
@@ -103,6 +107,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`curate_index.py export --variant` checks every row before it writes** (#283). A row lacking the variant used to
+  stop the export partway, after earlier rows were already linked into the destination and before the prune ran.
+  The error now names the row.
+- **`/admin/unload` answers `unloaded: false` for the `replay` backend**, which holds a database connection and no
+  model.
 - **`/admin/unload` answers `unloaded: false` for a model the idle sweep already freed** (#261). It said `true`
   although the call released no VRAM. A hybrid whose sweep freed one of its two models still answers `true`, as
   unloading frees the other; a hosted-API backend always answers `false`.

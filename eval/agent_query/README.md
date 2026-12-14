@@ -53,8 +53,10 @@ $ ...the same command with --yes                                  # runs
 $ python eval/agent_query/report.py eval/agent_query/results/claude-haiku-5-5
 ```
 
-Providers: `anthropic` (`ANTHROPIC_API_KEY`), `gemini` (`GEMINI_API_KEY`), and `ollama` for a local model
-(`--ollama-url`, free). Keys are read from the environment and never written anywhere.
+Providers: `anthropic` (`LENS_ANTHROPIC_API_KEY`), `gemini` (`LENS_GEMINI_API_KEY`), and `ollama` for a local model
+(`--ollama-url`, free). Each falls back to the suite's shared key (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) with a
+warning, so the provider's console can count argus-lens's calls apart. Keys are read from the environment or the
+Argus suite file and never written anywhere.
 
 ### Spend
 

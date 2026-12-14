@@ -438,8 +438,9 @@ def main() -> None:
     """Parse the arguments, check the tasks, print the price, run what is not yet done."""
     from argus_cortex import settings
 
-    # Keys kept in the Argus suite file (LENS_GEMINI_API_KEY) reach os.environ, as for the server; only unset
-    # variables are filled, so the caller's own environment still wins.
+    # Keys kept in the Argus suite file (LENS_GEMINI_API_KEY) reach os.environ, as for the server. Only unset
+    # variables are filled, so a variable the caller exports wins over the file's value of that same variable; a
+    # LENS_<PROVIDER>_API_KEY in the file still wins over a shared <PROVIDER>_API_KEY the caller exports.
     settings.apply()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--provider", required=True, choices=["anthropic", "gemini", "ollama"])

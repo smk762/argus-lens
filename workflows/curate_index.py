@@ -781,7 +781,9 @@ def cmd_export(args: argparse.Namespace) -> None:
     # (and skip the prune) behind.
     for row in rows:
         if row["variants"].get(args.variant) is None:
-            raise SystemExit(f"unknown variant {args.variant!r}; have {sorted(row['variants'])}")
+            raise SystemExit(
+                f"unknown variant {args.variant!r} for {row['rel_path']!r}; it has {sorted(row['variants'])}"
+            )
     written = missing = outside = 0
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
