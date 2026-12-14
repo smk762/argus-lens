@@ -440,6 +440,26 @@ def test_immich_caption_stream_writes_back_when_asked(immich_env, album_assets, 
     assert [w[2] for w in written] == [e["final_caption"] for e in progress]
 
 
+def test_immich_description_defaults_to_training_prose(immich_env, album_assets, monkeypatch) -> None:
+    """The Immich description is the training_prose variant unless the request names another (#287, ADR 0024)."""
+    from argus_lens.engine import ArgusLens
+
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+    asked: list[str] = []
+    real_caption = ArgusLens.caption
+
+    def _spy(self, *args, **kwargs):
+        """Record the variant the stream asked for, then caption as usual."""
+        asked.append(kwargs["target_category"])
+        return real_caption(self, *args, **kwargs)
+
+    monkeypatch.setattr(ArgusLens, "caption", _spy)
+    client = _client()
+    client.post("/immich/caption/stream", json={"album_id": "al1"})
+    client.post("/immich/caption/stream", json={"album_id": "al1", "target_category": "identity"})
+    assert asked == ["training_prose", "training_prose", "identity", "identity"]
+
+
 def test_immich_caption_stream_no_write_back_by_default(immich_env, album_assets, monkeypatch) -> None:
     """Without write_back, ImmichSink.write is never called."""
     monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())

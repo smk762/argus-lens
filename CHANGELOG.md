@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **An Immich write-back describes the photo in sentences** (#287, [ADR 0024](docs/adr/0024-write-prose-as-the-immich-description.md)).
+  `POST /immich/caption/stream` defaults `target_category` to `training_prose`, so the description is one or two
+  sentences (*"A baby elephant stands in a field at sunset. …"*), not the `identity` tag list it was. Pass
+  `target_category: "identity"` for the old caption. The tags are unchanged, and the other endpoints keep
+  `identity`. With the default `refresh` mode, the next run replaces descriptions lens wrote with the new wording.
+
 ## [0.19.0] - 2026-12-14
 
 ### Upgrading

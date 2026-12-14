@@ -19,7 +19,7 @@ engine = ArgusLens(backend="hybrid")
 for ref in source.list_assets(since="2026-07-01T00:00:00Z"):
     result = engine.caption(source.fetch_image(ref))
     keywords = [t.strip() for t in result.raw_tags.split(",") if t.strip()]
-    sink.write(ref, keywords=keywords, description=result.caption_variants["zeroshot"])
+    sink.write(ref, keywords=keywords, description=result.caption_variants["training_prose"])
 ```
 
 Keywords are upserted as Immich tags (existing tags are reused) and attached to the asset; the description lands in the asset's description field, both searchable in the Immich UI. `ImmichSink.write` replaces the description it is given an asset for: check `ImmichSource.asset_state(ref)` first if a person's description must be kept, as the server does (below). Tag writes are idempotent.
@@ -27,6 +27,11 @@ Keywords are upserted as Immich tags (existing tags are reused) and attached to 
 ## Captioning from the server
 
 `POST /immich/caption/stream` does the same over HTTP: it captions an album's assets and, with `write_back: true`, writes each caption to the asset's description and its tags to Immich tags.
+
+**Which caption becomes the description.** The `training_prose` variant: one or two sentences at the default
+`target_backend` (`sdxl`), more at `flux`. Pass `target_category` for another variant, such as a category name for a
+tag list (`identity` is the sidecar endpoints' default). The Immich tags are the tagger's raw tags whichever variant
+you pick ([ADR 0024](adr/0024-write-prose-as-the-immich-description.md)).
 
 **A person's description is kept.** `write_back_mode` says which assets a write-back may touch:
 
