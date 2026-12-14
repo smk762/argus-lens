@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sentences (*"A baby elephant stands in a field at sunset. …"*), not the `identity` tag list it was. Pass
   `target_category: "identity"` for the old caption. The tags are unchanged, and the other endpoints keep
   `identity`. With the default `refresh` mode, the next run replaces descriptions lens wrote with the new wording.
+  A backend with no prose (a tagger alone) writes `identity` there, not the randomly shuffled `training` list.
 
 ## [0.19.0] - 2026-12-14
 

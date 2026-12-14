@@ -30,7 +30,8 @@ Keywords are upserted as Immich tags (existing tags are reused) and attached to 
 
 **Which caption becomes the description.** The `training_prose` variant: one or two sentences at the default
 `target_backend` (`sdxl`), more at `flux`. Pass `target_category` for another variant, such as a category name for a
-tag list (`identity` is the sidecar endpoints' default). The Immich tags are the tagger's raw tags whichever variant
+tag list (`identity` is the sidecar endpoints' default). With no prose (a tagger-only backend), the description is
+`identity` rather than `training_prose`'s shuffled `training` fallback. The Immich tags are the tagger's raw tags whichever variant
 you pick ([ADR 0024](adr/0024-write-prose-as-the-immich-description.md)).
 
 **A person's description is kept.** `write_back_mode` says which assets a write-back may touch:

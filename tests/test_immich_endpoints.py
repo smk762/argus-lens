@@ -460,6 +460,27 @@ def test_immich_description_defaults_to_training_prose(immich_env, album_assets,
     assert asked == ["training_prose", "training_prose", "identity", "identity"]
 
 
+def test_immich_description_without_prose_is_identity_not_the_shuffled_list(
+    immich_env, album_assets, monkeypatch
+) -> None:
+    """training_prose with no prose would be the random training list; the description takes identity (ADR 0024)."""
+    from argus_lens.engine import ArgusLens
+
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+    no_prose = CaptionResult(
+        final_caption="tree, dog",
+        caption_variants={"identity": "dog, tree", "training": "tree, dog", "training_prose": "tree, dog"},
+        selected_category="training_prose",
+        raw_tags="dog, tree",
+    )
+    monkeypatch.setattr(ArgusLens, "caption", lambda self, *args, **kwargs: no_prose)
+    written: list[str] = []
+    monkeypatch.setattr(ImmichSink, "write", lambda self, ref, *, keywords, description="": written.append(description))
+    events = _events(_client().post("/immich/caption/stream", json={"album_id": "al1", "write_back": True}))
+    assert written == ["dog, tree", "dog, tree"]
+    assert [e["final_caption"] for e in events if e["type"] == "progress"] == written
+
+
 def test_immich_caption_stream_no_write_back_by_default(immich_env, album_assets, monkeypatch) -> None:
     """Without write_back, ImmichSink.write is never called."""
     monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
