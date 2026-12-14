@@ -13,6 +13,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import argus_lens.openai_compat as compat  # noqa: E402
+import argus_lens.server as server  # noqa: E402
 from argus_lens.backends.base import CaptionBackend  # noqa: E402
 from argus_lens.server import create_app  # noqa: E402
 
@@ -22,8 +23,9 @@ class _Counting(CaptionBackend):
 
     requires_gpu = False
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, events: list[str] | None = None) -> None:
         self.name = name
+        self.events = events if events is not None else []
         self.unloads = 0
         self.gate: threading.Event | None = None
         self.started = threading.Event()
@@ -39,12 +41,14 @@ class _Counting(CaptionBackend):
 
     def unload(self) -> None:  # noqa: D102
         self.unloads += 1
+        self.events.append(self.name)
 
 
 class _Recorder:
     """A lineage recorder stand-in: records nothing, counts closes."""
 
-    def __init__(self) -> None:
+    def __init__(self, events: list[str] | None = None) -> None:
+        self.events = events if events is not None else []
         self.closes = 0
 
     def record(self, *args, **kwargs) -> None:  # noqa: D102
@@ -52,6 +56,7 @@ class _Recorder:
 
     def close(self) -> None:  # noqa: D102
         self.closes += 1
+        self.events.append("recorder")
 
 
 def _png() -> bytes:
@@ -100,13 +105,19 @@ def test_v1_engines_are_unloaded_reported_and_block_an_unload_while_busy(monkeyp
 def test_shutdown_closes_every_engine_and_the_recorder_once(monkeypatch) -> None:
     """Stopping the server drains and unloads each engine (the default, a switched-to one, the /v1 one) and closes
     the shared lineage recorder exactly once, after them (pack 85155b379d)."""
-    default, v1 = _Counting("stub"), _Counting("v1stub")
+    events: list[str] = []  # unloads and the recorder's close, in the order they happened
+    default, switched, v1 = _Counting("stub", events), _Counting("other", events), _Counting("v1stub", events)
     monkeypatch.setattr(compat, "_MODEL_MAP", {"argus-stub": v1})
-    recorder = _Recorder()
+    monkeypatch.setattr(server, "_resolve_backend", lambda name, **_: {"other": switched}[name])
+    recorder = _Recorder(events)
     app = create_app(open_without_token=True, default_backend=default, recorder=recorder)
     with TestClient(app) as client:
-        assert client.post("/caption", files={"file": ("a.png", _png(), "image/png")}).status_code == 200
+        files = {"file": ("a.png", _png(), "image/png")}
+        assert client.post("/caption", files=files).status_code == 200
+        assert client.post("/caption", files=files, data={"backend": "other"}).status_code == 200  # a switch (#107)
+        assert switched.started.is_set()
         assert client.post("/v1/chat/completions", json=_v1_body()).status_code == 200
-        assert recorder.closes == 0
-    assert default.unloads == 1 and v1.unloads == 1
+        assert events == []
+    assert default.unloads == 1 and switched.unloads == 1 and v1.unloads == 1
     assert recorder.closes == 1
+    assert sorted(events[:-1]) == ["other", "stub", "v1stub"] and events[-1] == "recorder", events

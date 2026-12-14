@@ -83,6 +83,7 @@ class ReplayBackend(CaptionBackend):
     kind = BackendKind.CLOUD  # no model weights, no GPU — like the cloud backends
     style = "photo"
     requires_gpu = False
+    holds_models = False  # a database connection: unloading frees no VRAM (#261)
 
     def __init__(self, *, dsn: str | None = None, connection: Any = None, **_: Any) -> None:
         """Store the DSN (or ``CORTEX_PG_URL``); nothing connects until :meth:`load`.

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -113,13 +114,13 @@ class Chat:
 
 
 class AnthropicChat(Chat):
-    """Claude through the ``anthropic`` SDK. The key comes from ``ANTHROPIC_API_KEY``."""
+    """Claude through the ``anthropic`` SDK. The key is *api_key*, else the SDK's own ``ANTHROPIC_API_KEY``."""
 
-    def __init__(self, model: str, system: str, tools: list[dict[str, Any]]) -> None:
+    def __init__(self, model: str, system: str, tools: list[dict[str, Any]], *, api_key: str | None = None) -> None:
         super().__init__(model, system, tools)
         import anthropic  # noqa: PLC0415 - only this provider needs it
 
-        self._client = anthropic.Anthropic()
+        self._client = anthropic.Anthropic(api_key=api_key)
         self._messages: list[dict[str, Any]] = []
         self._tools = [
             {"name": tool["name"], **_description(tool), "input_schema": tool["inputSchema"]} for tool in tools
@@ -299,14 +300,29 @@ def _arguments(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def api_key(provider: str) -> str:
+    """*provider*'s key for argus-lens: its own ``LENS_<PROVIDER>_API_KEY`` first, so the provider's console counts
+    argus-lens's calls apart from the other suite services', else the suite's shared ``<PROVIDER>_API_KEY`` with a
+    warning on stderr. Exits when neither is set."""
+    own, shared = f"LENS_{provider.upper()}_API_KEY", f"{provider.upper()}_API_KEY"
+    if key := os.environ.get(own, "").strip():
+        return key
+    if key := os.environ.get(shared, "").strip():
+        print(
+            f"warning: using the suite's shared {shared}; set {own} so argus-lens's calls bill a key of its own",
+            file=sys.stderr,
+        )
+        return key
+    raise SystemExit(f"{own} is not set (nor the shared {shared}).")
+
+
 def chat_factory(provider: str, model: str, *, ollama_url: str = "", context: int = 16384) -> Any:
     """A function ``(system, tools) -> Chat`` for *provider* (``anthropic``, ``gemini`` or ``ollama``)."""
     if provider == "anthropic":
-        return lambda system, tools: AnthropicChat(model, system, tools)
+        anthropic_key = api_key(provider)
+        return lambda system, tools: AnthropicChat(model, system, tools, api_key=anthropic_key)
     if provider in OPENAI_BASE_URLS:
-        key = os.environ.get(f"{provider.upper()}_API_KEY")
-        if not key:
-            raise SystemExit(f"{provider.upper()}_API_KEY is not set.")
+        key = api_key(provider)
         return lambda system, tools: OpenAIChat(model, system, tools, base_url=OPENAI_BASE_URLS[provider], api_key=key)
     if provider == "ollama":
         if not ollama_url:

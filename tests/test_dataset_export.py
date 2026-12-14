@@ -301,9 +301,18 @@ class _SnapshotConnection:
 
     @contextlib.contextmanager
     def transaction(self):  # noqa: ANN201
-        """A transaction block that records where it begins and commits."""
+        """A transaction block that records what psycopg sends for it.
+
+        As in psycopg, a block entered on an idle connection is the transaction (BEGIN ... COMMIT), and one
+        entered inside a caller's open transaction is a savepoint in it, which never commits the caller's work.
+        """
         from psycopg.pq import TransactionStatus
 
+        if self.transaction_status != TransactionStatus.IDLE:
+            self.events.append("SAVEPOINT")
+            yield
+            self.events.append("RELEASE")
+            return
         self.events.append("BEGIN")
         self.transaction_status = TransactionStatus.INTRANS
         yield
@@ -339,13 +348,15 @@ def test_read_results_reads_captions_and_variants_from_one_snapshot() -> None:
         "COMMIT",
     ]
 
-    # Inside a caller's open transaction the level can't be set any more: the reads still share that transaction.
+    # Inside a caller's open transaction the level can't be set any more: the reads still share that transaction,
+    # as a savepoint in it, and the transaction is left open for the caller to end.
     from psycopg.pq import TransactionStatus
 
     conn = _SnapshotConnection()
     conn.transaction_status = TransactionStatus.INTRANS
     assert list(PostgresDatasetExporter(conn).read_results()) == []  # type: ignore[arg-type]
-    assert [e.split()[0] for e in conn.events] == ["BEGIN", "SELECT", "SELECT", "COMMIT"]
+    assert [e.split()[0] for e in conn.events] == ["SAVEPOINT", "SELECT", "SELECT", "RELEASE"]
+    assert conn.transaction_status == TransactionStatus.INTRANS
 
 
 def test_the_postgres_upsert_names_only_the_schemas_columns() -> None:

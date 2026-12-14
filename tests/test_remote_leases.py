@@ -375,3 +375,40 @@ def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
     assert remote_gpu._host_class("http://8.8.8.8:11434") == "routable"
     assert remote_gpu._host_class("http://10.0.0.9:11434") == "self_hosted"
     assert not remote_gpu.is_self_hosted("http://node-a:11434")
+
+
+def test_a_resolver_try_again_is_asked_once_more(monkeypatch) -> None:
+    """EAI_AGAIN is a blip, not a missing name: one more lookup before a grant host counts as unresolvable."""
+    import socket
+
+    answers = [
+        socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"),
+        [(0, 0, 0, "", ("10.0.0.9", 0))],
+    ]
+
+    def getaddrinfo(host, port):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    assert remote_gpu._resolve("node-b") == frozenset({"10.0.0.9"})
+    assert answers == []
+
+
+def test_a_name_that_does_not_exist_is_asked_once(monkeypatch) -> None:
+    """EAI_NONAME is an answer: no retry."""
+    import socket
+
+    calls: list[str] = []
+
+    def getaddrinfo(host, port):
+        calls.append(host)
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(remote_gpu.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(remote_gpu, "_RESOLVED", {})
+    assert remote_gpu._resolve("node-c") == frozenset()
+    assert calls == ["node-c"]

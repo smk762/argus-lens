@@ -382,7 +382,7 @@ def test_a_tool_without_a_description_is_offered_without_one(monkeypatch: pytest
     sent = _fake_openai(monkeypatch, usage=None)
     OpenAIChat("m", "s", [_TOOL_WITHOUT_DESCRIPTION], base_url="http://x", api_key="k").ask("hi")
     assert sent[0]["function"]["name"] == "execute_sql" and "description" not in sent[0]["function"]
-    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=lambda: object()))
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=lambda **_: object()))
     assert AnthropicChat("m", "s", [_TOOL_WITHOUT_DESCRIPTION])._tools == [
         {"name": "execute_sql", "input_schema": _TOOL_WITHOUT_DESCRIPTION["inputSchema"]}
     ]
@@ -688,3 +688,20 @@ def test_load_fixture_every_fixture_original_is_https(data: fixture_module.Fixtu
     for photo in data.photos:
         url = load_fixture.public_url(photo)  # raises for anything but https
         assert url == photo["url"] and urlsplit(url).scheme == "https" and urlsplit(url).netloc  # pack b1047f6356
+
+
+def test_the_eval_reads_argus_lens_own_key_first_and_warns_on_the_shared_one(monkeypatch, capsys):
+    """LENS_GEMINI_API_KEY (2026-12-13): argus-lens's calls bill a key of its own, so the Gemini console can tell
+    them from the other suite services'. The suite's shared GEMINI_API_KEY is the fallback, with a warning."""
+    import providers as prov
+
+    monkeypatch.delenv("LENS_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(SystemExit, match="LENS_GEMINI_API_KEY is not set"):
+        prov.api_key("gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "shared")
+    assert prov.api_key("gemini") == "shared"
+    assert "set LENS_GEMINI_API_KEY" in capsys.readouterr().err
+    monkeypatch.setenv("LENS_GEMINI_API_KEY", "own")
+    assert prov.api_key("gemini") == "own"
+    assert capsys.readouterr().err == ""
