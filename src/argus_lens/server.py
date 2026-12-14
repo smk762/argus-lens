@@ -132,6 +132,10 @@ class ImmichCaptionRequest(BaseModel):
     ``write_back_mode`` says which assets a write-back may touch: ``missing``
     (only assets with no description), ``refresh`` (the default: those, and
     assets whose description lens wrote) or ``overwrite`` (every asset).
+
+    ``target_category`` defaults to ``training_prose``, not ``identity`` as on
+    the sidecar endpoints: the caption becomes the description a person reads
+    in Immich, so it is sentences, not a tag list (#287, ADR 0024).
     """
 
     album_id: str | None = None
@@ -141,7 +145,7 @@ class ImmichCaptionRequest(BaseModel):
     write_back_mode: Literal["missing", "refresh", "overwrite"] = "refresh"
     trigger_word: str = ""
     target_style: str = "photo"
-    target_category: str = "identity"
+    target_category: str = "training_prose"
     target_backend: str = "sdxl"
     backend: str | None = None
     checkpoint: str | None = None

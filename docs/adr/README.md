@@ -47,5 +47,6 @@ The records below were backfilled from `CLAUDE.md` and merged PRs (#194). They w
 | [0021](0021-never-replace-an-immich-description-lens-did-not-write-unless-asked.md) | Never replace an Immich description lens did not write, unless asked | accepted | 2026-12-12 |
 | [0022](0022-keep-the-iris-services-snapshot-when-a-lease-or-grant-fails.md) | Keep the iris `/services` snapshot when a lease or a granted host fails, and never redirect a dead grant | accepted | 2026-12-12 |
 | [0023](0023-fail-a-call-whose-grant-host-does-not-resolve.md) | Fail a remote call whose granted host does not resolve | accepted | 2026-12-13 |
+| [0024](0024-write-prose-as-the-immich-description.md) | Write prose as the Immich description | accepted | 2026-12-14 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.
