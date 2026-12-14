@@ -45,5 +45,9 @@ default for training sidecars. A request that names `target_category` gets that 
 - A run that omits `target_category` writes sentences. With the default `refresh` mode, the next run replaces the
   descriptions lens wrote earlier ([ADR 0021](0021-never-replace-an-immich-description-lens-did-not-write-unless-asked.md)
   still keeps a person's).
-- A backend that returns no prose falls back to the `training` list, as `training_prose` always has.
+- A backend that returns no prose (a tagger alone, or prose that was all identity clauses) gets `training_prose`'s
+  fallback, the `training` list, which drops and shuffles tags at random. The Immich description takes `identity`
+  instead, so a `refresh` run does not rewrite it with a new shuffle each time.
+- `training_prose` drops identity clauses (hair, eyes, skin) because a LoRA learns them visually, so the description
+  leaves them out too. The tags still carry what the tagger saw.
 - argus-studio sends its own category picker value, so only API and scheduled callers that omit the field change.

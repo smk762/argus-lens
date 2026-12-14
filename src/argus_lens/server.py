@@ -311,6 +311,19 @@ def _parse_keywords(raw_tags: str) -> list[str]:
     return [t.strip() for t in raw_tags.split(",") if t.strip()]
 
 
+def _immich_description(result: CaptionResult) -> str:
+    """The caption an Immich asset's description gets: ``final_caption``, made stable from run to run.
+
+    ``training_prose`` with no prose (a tagger-only backend, or prose that was all identity clauses) falls
+    back to the ``training`` list, which drops and shuffles tags at random. A ``refresh`` run would then
+    rewrite every description with a new shuffle, so the description takes ``identity`` instead (ADR 0024).
+    """
+    variants = result.caption_variants
+    if result.selected_category == "training_prose" and variants.get("training_prose") == variants.get("training"):
+        return variants.get("identity", "")
+    return result.final_caption
+
+
 def _unique_names(names: list[str]) -> list[str]:
     """Return *names* with repeats suffixed ``#2``, ``#3``, … so each is a distinct key.
 
@@ -1826,14 +1839,13 @@ def create_app(
                 )
             except Exception as exc:  # noqa: BLE001 - report per-asset, keep going
                 return {"asset_id": asset["id"], "name": asset["name"], "error": str(exc)}
-            outcome = {"asset_id": asset["id"], "name": asset["name"], "final_caption": result.final_caption}
+            caption = _immich_description(result)
+            outcome = {"asset_id": asset["id"], "name": asset["name"], "final_caption": caption}
             if sink is not None:
                 try:
                     # The marker tag goes on only with a description: it says "lens wrote this description".
-                    marker = [LENS_TAG] if result.final_caption else []
-                    sink.write(
-                        ref, keywords=[*_parse_keywords(result.raw_tags), *marker], description=result.final_caption
-                    )
+                    marker = [LENS_TAG] if caption else []
+                    sink.write(ref, keywords=[*_parse_keywords(result.raw_tags), *marker], description=caption)
                 except Exception as exc:  # noqa: BLE001 - report per-asset, keep going
                     outcome["error"] = f"write_back failed (caption computed; description may already be set): {exc}"
             return outcome
