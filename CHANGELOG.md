@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-14
+
+### Changed
+
+- **An Immich write-back describes the photo in sentences** (#287, [ADR 0024](docs/adr/0024-write-prose-as-the-immich-description.md)).
+  `POST /immich/caption/stream` defaults `target_category` to `training_prose`, so the description is one or two
+  sentences (*"A baby elephant stands in a field at sunset. …"*), not the `identity` tag list it was. Pass
+  `target_category: "identity"` for the old caption. The tags are unchanged, and the other endpoints keep
+  `identity`. With the default `refresh` mode, the next run replaces descriptions lens wrote with the new wording.
+  A backend with no prose (a tagger alone) writes `identity` there, not the randomly shuffled `training` list.
+
 ## [0.19.0] - 2026-12-14
 
 ### Upgrading
@@ -1315,7 +1326,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/smk762/argus-lens/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/smk762/argus-lens/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/smk762/argus-lens/compare/v0.16.0...v0.17.0
