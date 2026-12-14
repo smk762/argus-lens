@@ -382,7 +382,7 @@ def test_a_tool_without_a_description_is_offered_without_one(monkeypatch: pytest
     sent = _fake_openai(monkeypatch, usage=None)
     OpenAIChat("m", "s", [_TOOL_WITHOUT_DESCRIPTION], base_url="http://x", api_key="k").ask("hi")
     assert sent[0]["function"]["name"] == "execute_sql" and "description" not in sent[0]["function"]
-    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=lambda: object()))
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=lambda **_: object()))
     assert AnthropicChat("m", "s", [_TOOL_WITHOUT_DESCRIPTION])._tools == [
         {"name": "execute_sql", "input_schema": _TOOL_WITHOUT_DESCRIPTION["inputSchema"]}
     ]

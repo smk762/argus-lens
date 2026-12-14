@@ -114,13 +114,13 @@ class Chat:
 
 
 class AnthropicChat(Chat):
-    """Claude through the ``anthropic`` SDK. The key comes from ``ANTHROPIC_API_KEY``."""
+    """Claude through the ``anthropic`` SDK. The key is *api_key*, else the SDK's own ``ANTHROPIC_API_KEY``."""
 
-    def __init__(self, model: str, system: str, tools: list[dict[str, Any]]) -> None:
+    def __init__(self, model: str, system: str, tools: list[dict[str, Any]], *, api_key: str | None = None) -> None:
         super().__init__(model, system, tools)
         import anthropic  # noqa: PLC0415 - only this provider needs it
 
-        self._client = anthropic.Anthropic()
+        self._client = anthropic.Anthropic(api_key=api_key)
         self._messages: list[dict[str, Any]] = []
         self._tools = [
             {"name": tool["name"], **_description(tool), "input_schema": tool["inputSchema"]} for tool in tools
@@ -319,7 +319,8 @@ def api_key(provider: str) -> str:
 def chat_factory(provider: str, model: str, *, ollama_url: str = "", context: int = 16384) -> Any:
     """A function ``(system, tools) -> Chat`` for *provider* (``anthropic``, ``gemini`` or ``ollama``)."""
     if provider == "anthropic":
-        return lambda system, tools: AnthropicChat(model, system, tools)
+        anthropic_key = api_key(provider)
+        return lambda system, tools: AnthropicChat(model, system, tools, api_key=anthropic_key)
     if provider in OPENAI_BASE_URLS:
         key = api_key(provider)
         return lambda system, tools: OpenAIChat(model, system, tools, base_url=OPENAI_BASE_URLS[provider], api_key=key)
