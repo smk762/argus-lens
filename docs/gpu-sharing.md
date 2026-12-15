@@ -51,9 +51,9 @@ Extra knobs (all optional, and host-wide: every argus service should agree on th
 
 | Variable | Value |
 |---|---|
-| `ARGUS_GPU_BROKER_URL` | where iris listens, e.g. `http://<GPU_BROKER_HOST>:8120`; an IP in Docker, which does not resolve LAN host names. Both tokens below travel in clear text over `http://`: on a network you don't trust, put iris behind TLS and use its `https://` URL |
+| `ARGUS_GPU_BROKER_URL` | where iris listens, e.g. `http://<GPU_BROKER_HOST>:8120`; an IP in Docker, which does not resolve LAN host names. Neither token below goes over plain `http://` to a host that is not loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (`host:port`, comma-separated): with `ARGUS_GPU_BROKER_TOKEN` set, lens sends that broker nothing and leases through the fallback; without it, lens registers without the admin token, so iris can't evict lens's model. Each logs a warning. Put iris behind TLS and use its `https://` URL; list a host only on a network you trust, since a listed host gets both tokens in clear text |
 | `ARGUS_GPU_BROKER_TOKEN` | the suite's shared caller token, sent as `Authorization: Bearer` (host `.env`, never a repo) |
 | `ARGUS_GPU_BROKER_FALLBACK` | `lease` (default) or `none`: the coordinator used when iris is unreachable or answers 5xx |
-| `ARGUS_ADMIN_TOKEN` | the suite's shared admin token; lens sends it to iris when it registers, so iris can call `POST /admin/unload` to evict lens's model |
+| `ARGUS_ADMIN_TOKEN` | the suite's shared admin token; lens sends it to iris when it registers (over `https://`, loopback or a listed host only; see above), so iris can call `POST /admin/unload` to evict lens's model |
 
 `gpu-tenant.yaml` declares two kinds of work. `caption` (one image someone waits on: `/caption`, `/caption/url`, the `/v1` shim) is `interactive`. `caption-batch` (`/caption/batch`, `/caption/stream`, folder, manifest and Immich runs, `caption_directory`) is `batch` and preemptible. Every image takes its own lease, so a yield lands at the next image boundary. Library callers pass `lease_kind=LEASE_KIND_BATCH` to `caption()` when they loop. The manifest also lists the loaded model as an `argus-http` resident that iris evicts through `/admin/unload`; lens has no evict-to-CPU or wake route, so the next caption reloads it. Leave `ARGUS_IDLE_UNLOAD_S` unset on the broker: iris owns idle eviction.

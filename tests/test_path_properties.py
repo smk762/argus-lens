@@ -21,6 +21,7 @@ from argus_lens.exporters.text import _sidecar_path
 
 SEGMENTS = st.sampled_from(["a", "in", "out", "loop", "..", ".", "x.png", "secret.png", "new"])
 rel_paths = st.lists(SEGMENTS, max_size=5).map("/".join)
+_MAX_LINK_HOPS = 40  # Linux gives up on a path after 40 links (ELOOP)
 tmp_ok = settings(suppress_health_check=[HealthCheck.function_scoped_fixture], deadline=None)
 
 
@@ -42,22 +43,57 @@ def _leads_inside(path: Path, root: Path) -> bool:
     """Whether the operating system, following every link, takes *path* to somewhere under *root*.
 
     ``realpath(strict=True)`` asks the OS and raises where it can't finish (a loop, a missing part). A path that
-    doesn't exist yet is judged by its nearest existing parent: nothing can be read through it, and what would be
-    written lands there.
+    doesn't exist yet, or can't (a file where a folder would be), is judged by where a write through it would land: a dangling link by its target, anything else
+    by its nearest existing parent. Only a path the OS resolved under *root* is inside: any other error (a loop, a
+    folder it may not enter, a name too long) is not.
     """
     real_root = os.path.realpath(root, strict=True)
     probe = path
-    while True:
+    for _ in range(_MAX_LINK_HOPS):
         try:
             real = os.path.realpath(probe, strict=True)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):  # a missing part, or a file where a folder would be
+            if probe.is_symlink():
+                # A write follows the link and creates its target, wherever that is.
+                target = Path(os.readlink(probe))
+                probe = target if target.is_absolute() else probe.parent / target
+                continue
             if probe.parent == probe:
                 return False
             probe = probe.parent
             continue
         except OSError:
-            return True  # a loop: the OS refuses the path as well, so it leads nowhere
+            return False  # the OS never confirmed the path is under the root
         return real == real_root or real.startswith(real_root + os.sep)
+    return False  # dangling links that lead to each other: a loop the OS would refuse
+
+
+def test_a_dangling_link_is_judged_by_its_target(tmp_path: Path) -> None:
+    """A write through ``root/new -> outside/new`` creates ``outside/new``: that leads outside (pack 3aae5015de)."""
+    root, outside = _tree(tmp_path)
+    (root / "dangling").symlink_to(outside / "new")
+    (root / "dangling-in").symlink_to(root / "a" / "new")
+    (root / "dangling-rel").symlink_to(Path("..") / "outside" / "new")
+    assert not _leads_inside(root / "dangling", root)
+    assert not _leads_inside(root / "dangling-rel", root)
+    assert not _leads_inside(root / "dangling" / "child", root)
+    assert _leads_inside(root / "dangling-in", root)
+    assert _leads_inside(root / "new", root)
+
+
+def test_an_error_other_than_a_missing_part_is_not_inside(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop, or a folder the process may not enter, is never approved as under the root (pack 71fd986702)."""
+    root, _ = _tree(tmp_path)
+    assert not _leads_inside(root / "loop", root)
+    real_realpath = os.path.realpath
+
+    def refuse(path: object, *, strict: bool = False) -> str:
+        if Path(path) == root / "a" / "x.png":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_realpath(path, strict=strict)
+
+    monkeypatch.setattr(os.path, "realpath", refuse)
+    assert not _leads_inside(root / "a" / "x.png", root)
 
 
 @tmp_ok
