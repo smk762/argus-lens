@@ -32,3 +32,61 @@ def test_the_0_18_upgrade_note_keeps_a_persons_descriptions() -> None:
         assert "only over an album where lens wrote every description" in note, path
         assert f"add the `{LENS_TAG}` tag in Immich" in note, path
         assert "`refresh`" in note, path
+
+
+def test_the_python_example_keeps_a_persons_description(monkeypatch) -> None:
+    """The example loop, run against a fake Immich, leaves a person's description alone (pack 04c744fa26).
+
+    It writes an asset with no description and one lens wrote, each with the ``argus-lens`` marker tag, and never
+    touches one a person wrote: the server's default ``refresh`` mode.
+    """
+    import argus_lens
+    import argus_lens.connectors as connectors
+    from argus_lens.connectors.base import AssetRef
+
+    text = (_ROOT / "docs/immich.md").read_text(encoding="utf-8")
+    start = text.index("```python\n") + len("```python\n")
+    example = text[start : text.index("```", start)]
+
+    states = {
+        "empty": {"description": "", "tags": []},
+        "lens": {"description": "an old lens caption", "tags": [LENS_TAG]},
+        "person": {"description": "Grandma's 80th, by the lake", "tags": ["family"]},
+    }
+    written: dict[str, tuple[list[str], str]] = {}
+
+    class Source:
+        def __init__(self, *_a: object) -> None: ...
+        def list_assets(self, since: str | None = None):
+            return iter(AssetRef(id=asset_id) for asset_id in states)
+
+        def asset_state(self, ref: AssetRef) -> dict:
+            return states[ref.id]
+
+        def fetch_image(self, ref: AssetRef) -> str:
+            return ref.id
+
+    class Sink:
+        def __init__(self, *_a: object) -> None: ...
+        def write(self, ref: AssetRef, *, keywords: list[str], description: str = "") -> None:
+            written[ref.id] = (keywords, description)
+
+    class Result:
+        raw_tags = "lake, cake"
+        caption_variants = {"training_prose": "A woman blows out candles by a lake."}
+
+    class Engine:
+        def __init__(self, **_kw: object) -> None: ...
+        def caption(self, _image: object) -> Result:
+            return Result()
+
+    monkeypatch.setattr(connectors, "ImmichSource", Source)
+    monkeypatch.setattr(connectors, "ImmichSink", Sink)
+    monkeypatch.setattr(argus_lens, "ArgusLens", Engine)
+    exec(compile(example, "docs/immich.md", "exec"), {})  # noqa: S102 - the doc's own example, run against fakes
+
+    assert "person" not in written, "the example replaced a description a person wrote"
+    for asset_id in ("empty", "lens"):
+        keywords, description = written[asset_id]
+        assert description == Result.caption_variants["training_prose"], asset_id
+        assert LENS_TAG in keywords, f"{asset_id}: the description lens wrote carries no {LENS_TAG} tag"
