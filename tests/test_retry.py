@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 import weakref
 
@@ -29,11 +30,17 @@ def test_zero_interval_survives_many_oom_attempts() -> None:
 def test_clear_gpu_cache_collects_before_emptying(monkeypatch) -> None:
     """gc.collect() runs first, so cycle-held tensors are freed before empty_cache() returns blocks."""
     order: list[str] = []
+    test_thread = threading.current_thread()
+
+    def _record(name: str):
+        """Record *name* only from this test's thread: an idle-sweep thread may collect and empty meanwhile (#285)."""
+        return lambda: order.append(name) if threading.current_thread() is test_thread else None
+
     fake_torch = types.SimpleNamespace(
-        cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=lambda: order.append("empty_cache"))
+        cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=_record("empty_cache"))
     )
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
-    monkeypatch.setattr(retry.gc, "collect", lambda: order.append("collect"))
+    monkeypatch.setattr(retry.gc, "collect", _record("collect"))
     retry.clear_gpu_cache()
     assert order == ["collect", "empty_cache"]
 
