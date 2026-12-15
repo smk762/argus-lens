@@ -204,13 +204,13 @@ class LocalBackend(CaptionBackend, cortex_backends.LocalBackend):
         """Whether any model this instance loaded is still in the registry, so :meth:`unload` would free it.
 
         Not ``not models_evicted``: with two models, the sweep can free one and leave the other resident (#261).
-        A backend that keeps its model outside the registry holds it until :meth:`unload`.
+        A backend that keeps its model outside the registry holds it until :meth:`unload`. One that keeps it in the
+        registry holds nothing before its first caption or after an :meth:`unload` that evicted every key.
         """
         registry = getattr(self, "_registry", None)
-        keys = list(self.__dict__.get("_registry_keys", ()))
-        if registry is None or not keys:
+        if registry is None:
             return True
-        return any(registry.is_cached(key) for key in keys)
+        return any(registry.is_cached(key) for key in list(self.__dict__.get("_registry_keys", ())))
 
     def resolve_device(self, device: str | None = None) -> str:
         """Resolve ``"auto"`` to ``"cuda"`` or ``"cpu"``.

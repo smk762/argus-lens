@@ -747,6 +747,22 @@ def _one_path_part(value: object) -> bool:
     return isinstance(value, str) and value not in ("", ".", "..") and not any(s in value for s in separators if s)
 
 
+def _safe_export_row(row: dict[str, Any]) -> bool:
+    """Whether the parts of *row* that name its exported files are each one path part.
+
+    The folder is the name; the stem is ``<shoot_id>_<file stem>_<image_id[:8]>``. The file stem is a path's last
+    part already; an image_id is a hex digest, and :data:`_EXPORT_STEM` prunes only that, so anything else (a
+    separator, a ``..``) is refused here rather than joined under dest.
+    """
+    image_id = row.get("image_id")
+    return (
+        _one_path_part(row["name"])
+        and _one_path_part(str(row["shoot_id"]))
+        and isinstance(image_id, str)
+        and re.fullmatch(r"[0-9a-f]{8}", image_id[:8]) is not None
+    )
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
@@ -762,13 +778,14 @@ def cmd_export(args: argparse.Namespace) -> None:
         raise SystemExit(f"--name {bad[0]!r} is not a folder name: it must be one path part, not a path")
     if args.name:
         rows = [r for r in rows if r["name"] in args.name]
-    unsafe = [r for r in rows if not _one_path_part(r["name"]) or not _one_path_part(str(r["shoot_id"]))]
+    unsafe = [r for r in rows if not _safe_export_row(r)]
     for row in unsafe:
         print(
-            f"skipping {row['rel_path']!r}: name {row['name']!r} or shoot_id {row['shoot_id']!r} is not one path part",
+            f"skipping {row['rel_path']!r}: name {row['name']!r} or shoot_id {row['shoot_id']!r} is not one path part,"
+            f" or image_id {row['image_id']!r} does not start with 8 hex digits",
             file=sys.stderr,
         )
-    rows = [r for r in rows if _one_path_part(r["name"]) and _one_path_part(str(r["shoot_id"]))]
+    rows = [r for r in rows if _safe_export_row(r)]
     # Before --ids and --single_person narrow the rows: a person they leave no image of is still in scope, so an
     # earlier export's files for them are pruned rather than left for kohya to train on.
     names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
@@ -829,7 +846,7 @@ def cmd_export(args: argparse.Namespace) -> None:
     if outside:
         note += f", skipped {outside} whose path is outside the source root"
     if unsafe:
-        note += f", skipped {len(unsafe)} whose name or shoot_id is not one path part"
+        note += f", skipped {len(unsafe)} whose name, shoot_id or image_id is not one path part"
     print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
 
 

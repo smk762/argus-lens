@@ -29,6 +29,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
 from PIL import ExifTags, Image
 
 from argus_lens import ArgusLens
@@ -103,8 +104,13 @@ def load_photos(selection: Path, quarry_db: Path, images: Path) -> list[dict[str
                 raise SystemExit(f"{url} was fetched more than once with different contents")
             continue
         shas[url] = sha256
+        # The category is quarry's data: a ".." or an absolute one would search outside the images folder.
+        try:
+            folder = safe_join(images, category, label=f"category of {url}")
+        except PathRefused as exc:
+            raise SystemExit(str(exc)) from exc
         # Escaped: a name such as "portrait [1].jpg" is a file name, not a glob pattern.
-        matches = list((images / category).rglob(glob.escape(Path(filename).name)))
+        matches = list(folder.rglob(glob.escape(Path(filename).name)))
         if len(matches) != 1:
             raise SystemExit(f"Expected one file for {filename}, found {len(matches)}")
         item = chosen[url]

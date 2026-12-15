@@ -564,7 +564,7 @@ def test_export_never_writes_or_prunes_outside_the_destination(tmp_path, name: s
     assert bystander.read_text() == "not this run's"
     assert sorted(p for p in tmp_path.rglob("*") if dest not in p.parents) == before
     assert not list(dest.iterdir())
-    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+    assert "skipped 1 whose name, shoot_id or image_id is not one path part" in capsys.readouterr().out
 
 
 def test_export_skips_a_shoot_id_that_is_a_path(tmp_path, capsys) -> None:
@@ -576,7 +576,20 @@ def test_export_skips_a_shoot_id_that_is_a_path(tmp_path, capsys) -> None:
     dest = tmp_path / "dataset"
     curate.main(["export", str(run), str(dest)])
     assert not [p for p in tmp_path.rglob("*.txt")]
-    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+    assert "skipped 1 whose name, shoot_id or image_id is not one path part" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("image_id", ["ab/../../x", "/etc/passwd", "..", "NOTHEX12"])
+def test_export_skips_an_image_id_that_would_not_name_one_file(tmp_path, image_id: str, capsys) -> None:
+    """The image_id's first 8 characters end every exported stem: a separator in them would nest the file under a
+    folder that does not exist, and anything but hex is never pruned, so the row is skipped (pack d37e88bf2b)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"image_id": "abcdef0123456789"', f'"image_id": {json.dumps(image_id)}'))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in tmp_path.rglob("*.txt")]
+    assert "skipped 1 whose name, shoot_id or image_id is not one path part" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", ["ABSOLUTE", "../outside", ".."])

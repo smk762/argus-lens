@@ -416,6 +416,30 @@ def test_load_photos_takes_file_names_literally_and_a_refetched_url_once(tmp_pat
     assert [photo["path"] for photo in photos] == [str(images / "people" / "portrait [1].jpg")]
 
 
+@pytest.mark.parametrize("category", ["..", "../elsewhere", "/abs"])
+def test_load_photos_refuses_a_category_outside_the_images_folder(tmp_path: Path, category: str) -> None:
+    """quarry's category names a folder under images: one that leaves it is refused, not searched (pack e9af9d8875)."""
+    import sqlite3
+
+    import caption_fixture
+
+    images = tmp_path / "images"
+    images.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "p.jpg").write_bytes(b"x")
+    selection = tmp_path / "selection.json"
+    item = {"url": "https://x/1", "id": "p1", "licence": "CC0", "collection": "c"}
+    selection.write_text(json.dumps([{"topic": "t", "category": "identity", "items": [item]}]))
+    db_path = tmp_path / "quarry.db"
+    db = sqlite3.connect(db_path)
+    db.execute("CREATE TABLE photographs (remote_url, filename, sha256, category, status)")
+    db.execute("INSERT INTO photographs VALUES ('https://x/1', 'p.jpg', 'aa', ?, 'complete')", (category,))
+    db.commit()
+    db.close()
+    with pytest.raises(SystemExit, match="category"):
+        caption_fixture.load_photos(selection, db_path, images)
+
+
 # --- audit fixes: SQL extraction, write detection, resuming ---
 
 

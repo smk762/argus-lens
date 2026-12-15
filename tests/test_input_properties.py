@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import re
 from typing import Any
 from unittest import mock
 
@@ -248,6 +249,14 @@ def test_detecting_text_claims_never_raises_and_never_repeats_a_claim(prose: str
     claims = detect_text_claims(prose)
     assert all(isinstance(c, str) and c.strip() for c in claims)
     assert len({c.casefold() for c in claims}) == len(claims)
+    # Inside means on word boundaries, in any case: "Ann" is not inside "Joanne".
+    inside = [
+        (inner, outer)
+        for inner in claims
+        for outer in claims
+        if inner is not outer and re.search(rf"(?<!\w){re.escape(inner)}(?!\w)", outer, re.IGNORECASE)
+    ]
+    assert not inside
 
 
 QUOTE_FREE = [word for word in CLAIM_WORD_LIST if not set(word) & set("\"“”'‘’")]

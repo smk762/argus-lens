@@ -96,6 +96,17 @@ def test_an_error_other_than_a_missing_part_is_not_inside(tmp_path: Path, monkey
     assert not _leads_inside(root / "a" / "x.png", root)
 
 
+def test_the_oracle_follows_a_dangling_link_to_where_a_write_would_land(tmp_path: Path) -> None:
+    """A link whose target doesn't exist yet leads where its target is, not to the folder it sits in (pack 04a7b42b26)."""
+    root, outside = _tree(tmp_path)
+    (root / "gone").symlink_to(outside / "new" / "made.txt")
+    (root / "near").symlink_to("a/new.txt")
+    assert not _leads_inside(root / "gone", root)
+    assert not _leads_inside(root / "gone" / "deeper", root)
+    assert _leads_inside(root / "near", root)
+    assert _leads_inside(root / "near" / "deeper", root)
+
+
 @tmp_ok
 @given(rel=rel_paths, absolute=st.booleans())
 # Pinned, so every run rechecks them.
