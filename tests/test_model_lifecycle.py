@@ -64,6 +64,29 @@ def test_registry_evict_frees_idle_and_refuses_in_use():
 # -- LocalBackend.unload --------------------------------------------------------------
 
 
+def test_a_registry_backend_holds_nothing_before_its_first_caption_or_after_unload():
+    """With no key in the registry, an unload frees nothing, so ``holds_models`` says so (pack 1109e487ec)."""
+    backend = _RegistryTagger(ModelRegistry(idle_seconds=3600))
+    backend.load("cpu")
+    assert backend.holds_models is False
+    backend.caption_image(_img())
+    assert backend.holds_models is True
+    backend.unload()
+    assert backend.holds_models is False
+
+
+def test_a_backend_without_a_registry_holds_its_model_until_unload():
+    """A model kept outside the registry is never seen there, so it counts as held."""
+
+    class _Own(LocalBackend):
+        name = "own"
+
+        def caption_image(self, image: Image.Image) -> str:
+            return "x"
+
+    assert _Own().holds_models is True
+
+
 def test_unload_evicts_only_this_backends_keys():
     """unload() evicts the keys this instance acquired, and leaves other models cached."""
     registry = ModelRegistry(idle_seconds=3600)

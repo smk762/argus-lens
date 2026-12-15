@@ -38,19 +38,25 @@ def _tree(tmp_path: Path) -> tuple[Path, Path]:
     return root, outside
 
 
-def _leads_inside(path: Path, root: Path) -> bool:
+def _leads_inside(path: Path, root: Path, _hops: int = 0) -> bool:
     """Whether the operating system, following every link, takes *path* to somewhere under *root*.
 
     ``realpath(strict=True)`` asks the OS and raises where it can't finish (a loop, a missing part). A path that
     doesn't exist yet is judged by its nearest existing parent: nothing can be read through it, and what would be
-    written lands there.
+    written lands there. A dangling link on the way is followed, not skipped: a write through it creates its target,
+    so the rest of the path is judged from there.
     """
+    if _hops > 40:  # the OS gives up on a chain of links this long as well
+        return True
     real_root = os.path.realpath(root, strict=True)
     probe = path
     while True:
         try:
             real = os.path.realpath(probe, strict=True)
         except FileNotFoundError:
+            if probe.is_symlink():
+                target = probe.parent / os.readlink(probe)  # an absolute target replaces the parent
+                return _leads_inside(target / path.relative_to(probe), root, _hops + 1)
             if probe.parent == probe:
                 return False
             probe = probe.parent
@@ -58,6 +64,17 @@ def _leads_inside(path: Path, root: Path) -> bool:
         except OSError:
             return True  # a loop: the OS refuses the path as well, so it leads nowhere
         return real == real_root or real.startswith(real_root + os.sep)
+
+
+def test_the_oracle_follows_a_dangling_link_to_where_a_write_would_land(tmp_path: Path) -> None:
+    """A link whose target doesn't exist yet leads where its target is, not to the folder it sits in (pack 04a7b42b26)."""
+    root, outside = _tree(tmp_path)
+    (root / "gone").symlink_to(outside / "new" / "made.txt")
+    (root / "near").symlink_to("a/new.txt")
+    assert not _leads_inside(root / "gone", root)
+    assert not _leads_inside(root / "gone" / "deeper", root)
+    assert _leads_inside(root / "near", root)
+    assert _leads_inside(root / "near" / "deeper", root)
 
 
 @tmp_ok
