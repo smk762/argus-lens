@@ -39,20 +39,20 @@ dependencies = [
     # (URL fetches; [remote] brings httpx). Capped below the next minor: cortex is pre-1.0,
     # where a minor bump may break. The GPU extras add [remote] (the broker
     # client, httpx) and [yaml] (reads gpu-tenant.yaml).
-    "argus-cortex[remote]>=0.20.0,<0.21",
+    "argus-cortex[remote]>=0.22.0,<0.23",
 ]
 
 [project.optional-dependencies]
 wd14 = ["onnxruntime>=1.16", "numpy>=1.24"]
-wd14-gpu = ["onnxruntime-gpu>=1.16", "numpy>=1.24", "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
-torch = ["torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
-local = ["onnxruntime>=1.16", "numpy>=1.24", "torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
+wd14-gpu = ["onnxruntime-gpu>=1.16", "numpy>=1.24", "argus-cortex[gpu,remote,yaml]>=0.22.0,<0.23"]
+torch = ["torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.22.0,<0.23"]
+local = ["onnxruntime>=1.16", "numpy>=1.24", "torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.22.0,<0.23"]
 openai = ["openai>=1.30"]
 replicate = ["replicate>=0.25"]
 replay = ["psycopg[binary]>=3.1"]
 # Record captions into the cortex lineage store (LENS_RECORD_LINEAGE=1); the S3
 # extra lets it also put the original bytes in the blob store.
-lineage = ["argus-cortex[postgres,s3]>=0.20.0,<0.21"]
+lineage = ["argus-cortex[postgres,s3]>=0.22.0,<0.23"]
 cli = ["typer>=0.12", "rich>=13.0"]
 # The Postgres dataset exporter (exporters.postgres): psycopg only, no cortex store layer.
 postgres = ["psycopg[binary]>=3.1"]
@@ -72,10 +72,10 @@ server = [
     "opentelemetry-api>=1.44.0,!=1.46.0",
     "uvicorn>=0.27",
     "python-multipart>=0.0.7",
-    "argus-cortex[server]>=0.20.0,<0.21",
+    "argus-cortex[server]>=0.22.0,<0.23",
 ]
 all = [
-    "argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21",
+    "argus-cortex[gpu,remote,yaml]>=0.22.0,<0.23",
     "onnxruntime>=1.16",
     "numpy>=1.24",
     "torch>=2.1",
@@ -86,14 +86,14 @@ all = [
     "psycopg[binary]>=3.1",
     "typer>=0.12",
     "rich>=13.0",
-    "argus-cortex[server]>=0.20.0,<0.21",
-    "argus-cortex[postgres,s3]>=0.20.0,<0.21",
+    "argus-cortex[server]>=0.22.0,<0.23",
+    "argus-cortex[postgres,s3]>=0.22.0,<0.23",
     "fastapi>=0.110",
     "opentelemetry-api>=1.44.0,!=1.46.0",
     "uvicorn>=0.27",
     "python-multipart>=0.0.7",
 ]
-dev = ["pytest>=8.0", "hypothesis>=6.100", "argus-cortex[remote,yaml]>=0.20.0,<0.21", "pytest-asyncio>=0.23", "ruff==0.15.16", "interrogate>=1.7", "httpx2>=2.7"]
+dev = ["pytest>=8.0", "hypothesis>=6.100", "argus-cortex[remote,yaml]>=0.22.0,<0.23", "pytest-asyncio>=0.23", "ruff==0.15.16", "interrogate>=1.7", "httpx2>=2.7"]
 
 [project.scripts]
 argus-lens = "argus_lens.cli:app"

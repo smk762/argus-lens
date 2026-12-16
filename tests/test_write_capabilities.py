@@ -184,7 +184,8 @@ def test_manifest_rows_include_buckets_when_asked(tmp_path: Path, route: str) ->
     assert "buckets" in row["metadata"]
 
 
-def test_read_only_unrecognised_value_stays_off(tmp_path: Path, monkeypatch) -> None:
-    """A typo in LENS_READ_ONLY leaves the server writable (env_flag warns in the log)."""
+def test_read_only_unrecognised_value_refuses_to_start(tmp_path: Path, monkeypatch) -> None:
+    """A typo in LENS_READ_ONLY stops the server, naming the variable, rather than leaving it writable."""
     monkeypatch.setenv("LENS_READ_ONLY", "enabled")
-    assert _app(tmp_path).get("/health").json()["read_only"] is False
+    with pytest.raises(ValueError, match="LENS_READ_ONLY"):
+        _app(tmp_path)
