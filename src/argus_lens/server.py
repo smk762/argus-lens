@@ -940,7 +940,7 @@ def create_app(
     # Root for GET /folders browsing + relative folder captioning (UI folder picker).
     default_source = source_root or os.environ.get("LENS_SOURCE_PATH")
     if read_only is None:
-        read_only = env_flag("LENS_READ_ONLY")  # a mistyped value warns and stays off
+        read_only = env_flag("LENS_READ_ONLY")  # a mistyped value raises: the server does not start
 
     def _refuse_if_read_only(writes: bool, what: str) -> None:
         """Raise 403 when *writes* is requested on a read-only server."""
