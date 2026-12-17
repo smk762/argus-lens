@@ -159,3 +159,42 @@ def test_ram_vocab_build_saves_partial_descriptions_on_ctrl_c(tmp_path, monkeypa
     assert result.exit_code != 0
     saved = json.loads((out / "descriptions.partial.json").read_text("utf-8"))
     assert saved == {"dress": ["a description"], "hat": []}
+
+
+def test_ram_vocab_build_failed_partial_write_keeps_the_earlier_partial_file(tmp_path, monkeypatch):
+    """A write that fails while the partial file is being rewritten leaves the earlier one (paid for) intact."""
+    import json
+
+    from argus_lens import cli as cli_module
+    from argus_lens.backends._ram import describe
+
+    class _InterruptedWriter:
+        """Fills the first tag, then the user hits Ctrl-C."""
+
+        model_id = "fake"
+        base_url = "http://fake"
+
+        def __init__(self, **_kwargs) -> None:
+            """Accept and ignore the endpoint settings."""
+
+        def describe_all(self, tags, *, on_progress=None, into):
+            """Fill the first tag, then interrupt."""
+            into[tags[0]] = ["new description"]
+            raise KeyboardInterrupt
+
+        def close(self) -> None:
+            """Nothing to close."""
+
+    monkeypatch.setattr(describe, "DescriptionWriter", _InterruptedWriter)
+    source = tmp_path / "tags.txt"
+    source.write_text("dress\nhat\n", "utf-8")
+    out = tmp_path / "pack"
+    out.mkdir()
+    earlier = {"dress": ["paid for earlier"], "hat": []}
+    (out / "descriptions.partial.json").write_text(json.dumps(earlier), "utf-8")
+    # The write of the new partial file fails once the file is open (a lone surrogate cannot be encoded as UTF-8).
+    monkeypatch.setattr(cli_module.json, "dumps", lambda *_a, **_k: "\ud800")
+    result = CliRunner().invoke(app, ["ram-vocab", "build", str(source), "--out", str(out), "--name", "x"])
+    assert result.exit_code != 0
+    assert json.loads((out / "descriptions.partial.json").read_text("utf-8")) == earlier
+    assert sorted(p.name for p in out.iterdir()) == ["descriptions.partial.json"]

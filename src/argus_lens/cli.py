@@ -304,7 +304,18 @@ def ram_vocab_build(
             # usual way to stop a long run) saves them too; the exception is re-raised.
             partial = out / "descriptions.partial.json"
             out.mkdir(parents=True, exist_ok=True)
-            partial.write_text(json.dumps({t: descriptions.get(t, []) for t in parsed.tags}, indent=1), "utf-8")
+            payload = json.dumps({t: descriptions.get(t, []) for t in parsed.tags}, indent=1)
+            # Write beside the target and swap it in with os.replace, so a write that fails (disk full,
+            # a second Ctrl-C) leaves the earlier partial file, with its paid-for descriptions, intact.
+            tmp = partial.with_name(partial.name + ".tmp")
+            try:
+                with tmp.open("w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, partial)
+            finally:
+                tmp.unlink(missing_ok=True)
             # The partial file holds descriptions only: re-running from SOURCE keeps its per-tag thresholds.
             typer.echo(
                 f"Description writing stopped; completed tags saved to {partial}. "
