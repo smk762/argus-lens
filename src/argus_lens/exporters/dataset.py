@@ -353,8 +353,16 @@ def embedding_row(asset_sha256: str, version: int, model: str, vector: Iterable[
 
 
 _LOCATION_KEY_PARTS = (
-    "gps", "latitude", "longitude", "altitude", "location", "geotag", "geolocation",
-    "address", "postal", "coordinate",
+    "gps",
+    "latitude",
+    "longitude",
+    "altitude",
+    "location",
+    "geotag",
+    "geolocation",
+    "address",
+    "postal",
+    "coordinate",
 )
 _LOCATION_KEYS = frozenset(
     {

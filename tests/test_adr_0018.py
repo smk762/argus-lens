@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_ADR = (
-    Path(__file__).resolve().parents[1]
-    / "docs/adr/0018-close-admin-unload-to-proxied-requests-without-a-token.md"
-)
+_ADR = Path(__file__).resolve().parents[1] / "docs/adr/0018-close-admin-unload-to-proxied-requests-without-a-token.md"
 
 
 def test_adr_0018_marks_its_header_check_unsafe() -> None:
