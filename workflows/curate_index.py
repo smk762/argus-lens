@@ -832,6 +832,9 @@ def cmd_export(args: argparse.Namespace) -> None:
             )
             image_name = safe_name(f"{stem}{src.suffix.lower()}", pattern=_EXPORT_PART, max_len=255, label="export")
             caption_name = safe_name(f"{stem}.txt", pattern=_EXPORT_PART, max_len=255, label="caption")
+            # The directory is resolved, so a person folder that is a symlink out of dest is refused.
+            # The image name is not: that file is itself a symlink to the source, which lives outside dest.
+            out_dir = safe_join(dest, person, label="person")
         except PathRefused:
             print(
                 f"skipping {row['rel_path']!r}: export path for {row['name']!r} leaves the destination",
@@ -839,7 +842,6 @@ def cmd_export(args: argparse.Namespace) -> None:
             )
             outside += 1
             continue
-        out_dir = dest / person
         image_out = out_dir / image_name
         caption_out = out_dir / caption_name
         out_dir.mkdir(parents=True, exist_ok=True)

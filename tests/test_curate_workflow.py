@@ -332,6 +332,19 @@ def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, cap
     assert "skipped 1 whose path is outside the source root" in capsys.readouterr().out
 
 
+def test_export_does_not_follow_a_person_folder_symlinked_out_of_the_destination(tmp_path, capsys) -> None:
+    """A person folder that is a symlink to a directory outside dest is not written through."""
+    run, _image = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest = tmp_path / "dataset"
+    dest.mkdir()
+    (dest / "alice").symlink_to(outside)
+    curate.main(["export", str(run), str(dest)])
+    assert list(outside.iterdir()) == []
+    assert "leaves the destination" in capsys.readouterr().err
+
+
 def test_export_does_not_follow_a_symlink_outside_the_source_root(tmp_path, capsys) -> None:
     """A path under the root that is a symlink to a file outside it is not linked or copied."""
     run, image = _export_run(tmp_path, str(tmp_path / "src"))

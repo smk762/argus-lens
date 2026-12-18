@@ -34,17 +34,26 @@ This ADR replaces ADR 0016; its decision stands except for the proxied case belo
 
 ## Decision
 
+Unsafe, and not the current decision. A same-host proxy that adds no forwarding header (nginx's default
+`proxy_pass`) still reached an open `/admin/unload`. [ADR 0019](0019-always-require-the-admin-token-for-admin-unload.md)
+always requires `ARGUS_ADMIN_TOKEN` for every caller, so this header check is not what the server does.
+
+What this ADR decided, since withdrawn:
+
 - `create_app` builds `/admin/unload` on two `argus_cortex.auth.bearer` checks: the ADR 0016 one
   (`open_when_unset=admin_open_without_token`) for a direct call, and a closed one for a request with any of
   `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host` or `X-Real-IP` (`server._PROXY_HEADERS`). With the token set,
   both check it the same way.
-- Checked by `test_meta_endpoints::test_admin_unload_without_a_token_is_closed_to_a_proxied_request_on_loopback`.
+- Checked, while this decision stood, by
+  `test_meta_endpoints::test_admin_unload_without_a_token_is_closed_to_a_proxied_request_on_loopback`.
+  The current check is ADR 0019's `test_admin_unload_is_closed_without_a_token_from_any_caller`.
 
 ## Consequences
 
-- Good: a loopback lens behind a same-host proxy that forwards those headers is closed without the token.
-- Bad: a tunnel or proxy that forwards without any of those headers still looks like a direct local call; set the
-  token there (README "Security").
+- Withdrawn: a loopback lens behind a same-host proxy that forwards those headers was closed without the token,
+  and a proxy that added none still looked like a direct local call.
+- Current behaviour is ADR 0019: `/admin/unload` requires `ARGUS_ADMIN_TOKEN` for every caller, including a
+  same-host proxy that adds no forwarding header.
 
 ## When to revisit
 
