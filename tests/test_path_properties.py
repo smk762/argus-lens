@@ -48,7 +48,9 @@ def _leads_inside(path: Path, root: Path) -> bool:
     folder it may not enter, a name too long) is not.
     """
     real_root = os.path.realpath(root, strict=True)
-    probe = path
+    # ``..`` through a missing directory is where a write would land once that directory exists.
+    # Walking lexical parents stops on the root and would call the climb inside.
+    probe = Path(os.path.abspath(path))
     for _ in range(_MAX_LINK_HOPS):
         try:
             real = os.path.realpath(probe, strict=True)
@@ -214,6 +216,14 @@ def test_a_glob_finds_no_image_outside_its_directory(tmp_path: Path, pattern: st
     root, _ = _tree(tmp_path)
     for found in _find_images(root, pattern, recursive=recursive):
         assert _leads_inside(found, root), f"{pattern!r} found {found}"
+
+
+def test_a_missing_directory_does_not_hide_a_climb_out(tmp_path: Path) -> None:
+    """``root/missing/../../outside`` is outside: creating the missing directory and then climbing lands there."""
+    root, outside = _tree(tmp_path)
+    climbed = root / "missing" / ".." / ".." / outside.name / "secret.png"
+    assert not _leads_inside(climbed, root)
+    assert _leads_inside(root / "missing" / ".." / "a" / "x.png", root)
 
 
 def test_the_tree_these_properties_use_can_fail_them(tmp_path: Path) -> None:

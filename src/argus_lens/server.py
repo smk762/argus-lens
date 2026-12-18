@@ -643,8 +643,14 @@ def _count_images(directory: Path, cap: int = _COUNT_CAP) -> int:
 def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
     """List sub-directories (with recursive image counts) under root/rel, by paths relative to *root* only."""
     base = _resolve_within(root, rel)
+    try:
+        shown = base.relative_to(root.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="path escapes the source root") from None
+    # The answer names the confined directory, never the raw query: ``personA/../personA`` comes back as ``personA``.
+    shown_s = "" if shown == Path(".") else shown.as_posix()
     if not base.is_dir():
-        raise HTTPException(status_code=404, detail=f"not a directory: {rel or '.'}")
+        raise HTTPException(status_code=404, detail=f"not a directory: {shown_s or '.'}")
 
     folders: list[dict[str, Any]] = []
     direct_images = 0
@@ -652,7 +658,7 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
     try:
         for entry in sorted(base.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_dir() and not entry.name.startswith("."):
-                sub_rel = str(Path(rel) / entry.name) if rel else entry.name
+                sub_rel = str(Path(shown_s) / entry.name) if shown_s else entry.name
                 try:
                     resolved = entry.resolve()
                     if not resolved.is_relative_to(root_resolved):
@@ -679,13 +685,13 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"cannot read directory: {exc}") from exc
 
     parent = None
-    if rel:
-        parent_path = str(Path(rel).parent)
+    if shown_s:
+        parent_path = str(Path(shown_s).parent)
         parent = "" if parent_path == "." else parent_path
 
     # Paths are relative to the source root only: the client never needs (or gets) the server's layout.
     return {
-        "path": rel,
+        "path": shown_s,
         "parent": parent,
         "direct_image_count": direct_images,
         "folders": folders,
@@ -1842,6 +1848,18 @@ def create_app(
             caption = _immich_description(result)
             outcome = {"asset_id": asset["id"], "name": asset["name"], "final_caption": caption}
             if sink is not None:
+                # The read before the caption can be stale: a person can write a description while the
+                # GPU run is in flight. Apply the same rule to the state immediately before the PUT.
+                # ``overwrite`` still reads nothing. A failed re-read writes nothing.
+                if req.write_back_mode != "overwrite":
+                    try:
+                        kept = _kept_description(ref)
+                    except Exception as exc:  # noqa: BLE001 - never write when the fresh state is unknown
+                        outcome["error"] = f"could not read the asset's description, so nothing was written: {exc}"
+                        return outcome
+                    if kept is not None:
+                        outcome["skipped"] = kept
+                        return outcome
                 try:
                     # The marker tag goes on only with a description: it says "lens wrote this description".
                     marker = [LENS_TAG] if caption else []

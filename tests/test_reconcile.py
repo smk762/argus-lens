@@ -627,6 +627,12 @@ def test_text_claim_kept_when_every_sentence_states_it() -> None:
     assert drop_text_claim(prose, "Professor Henrik Bohr") == prose
 
 
+def test_drop_text_claim_removes_the_quoted_sentence_between_its_neighbours() -> None:
+    """The quoted sentence goes and the neighbours stay, checked as text rather than as the splitter's own spans."""
+    assert drop_text_claim('John Smith Jr. The "EXIT" sign. Big cat.', "EXIT") == "John Smith Jr. Big cat."
+    assert drop_text_claim('The door. A sign reads "EXIT".\n\nA cat. "EXIT" again.', "EXIT") == "The door. A cat."
+
+
 def test_drop_text_claim_keeps_paragraph_breaks() -> None:
     """Only the cut is re-joined; whitespace elsewhere in the prose is untouched (pack 7295f9310f)."""
     prose = "A diploma lies open.\n\nIt names Professor Henrik Bohr. Gold borders frame it.\n\nA desk  lamp glows."

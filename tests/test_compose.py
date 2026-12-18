@@ -118,6 +118,37 @@ def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> 
     assert "EXTRAS=" not in release  # the release takes the default; overriding it would bypass this check
 
 
+def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None:
+    """Binding past localhost exposes GET /folders and the Immich reads; the example has to say so."""
+    text = (ROOT / ".env.example").read_text()
+    assert "GET /folders" in text
+    assert "GET /immich/albums" in text
+    assert "without a token" in text
+
+
+def test_docker_docs_distinguish_the_standalone_source_path_from_compose() -> None:
+    """The standalone image mounts and defaults to /data; compose's default is /data/images."""
+    assert "ENV LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
+    doc = (ROOT / "docs/docker.md").read_text()
+    assert "standalone image's default is `/data`" in doc
+    assert "compose default `/data/images`" in doc
+
+
+def test_server_docs_name_the_unauthenticated_reads_on_a_lan_bind() -> None:
+    """GET /folders and GET /immich/albums stay open; the server doc says a LAN bind exposes them."""
+    text = (ROOT / "docs/server.md").read_text()
+    assert "GET /folders" in text and "GET /immich/albums" in text
+    assert "without a token" in text
+
+
+def test_admin_unload_adr_says_loopback_is_not_the_current_decision() -> None:
+    """ADR 0016 is superseded: a loopback bind is not treated as proof the admin route is unreachable."""
+    text = (ROOT / "docs/adr/0016-close-admin-unload-without-a-token-unless-bound-to-loopback.md").read_text()
+    assert "Unsafe, and not the current decision" in text
+    assert "ADR 0019" in text
+    assert "status: superseded" in text
+
+
 def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
     """The port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
     ports = _service("docker-compose.yaml")["ports"]

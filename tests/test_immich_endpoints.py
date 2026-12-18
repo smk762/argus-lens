@@ -643,6 +643,37 @@ def test_immich_write_back_keeps_a_description_unless_the_mode_allows_it(
     }
 
 
+def test_immich_write_back_rechecks_the_description_after_captioning(immich_env, monkeypatch) -> None:
+    """A description that appears, or a lens tag that is removed, while the caption runs is not overwritten."""
+    assets = [{"id": "a1", "name": "1.jpg"}, {"id": "a2", "name": "2.jpg"}]
+    monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: list(assets))
+    seen = {"a1": 0, "a2": 0}
+
+    def _state(self, ref):
+        seen[ref.id] += 1
+        if ref.id == "a1":
+            if seen[ref.id] == 1:
+                return {"description": "", "tags": []}
+            return {"description": "typed while it ran", "tags": []}
+        if seen[ref.id] == 1:
+            return {"description": "a robin on a branch", "tags": ["argus-lens"]}
+        return {"description": "a person's correction", "tags": ["bird"]}
+
+    monkeypatch.setattr(ImmichSource, "asset_state", _state)
+    wrote, fetched = _record_writes(monkeypatch)
+    events = _events(
+        _client().post(
+            "/immich/caption/stream", json={"album_id": "al1", "write_back": True, "write_back_mode": "refresh"}
+        )
+    )
+    assert fetched == ["a1", "a2"]
+    assert wrote == []
+    progress = {e["asset_id"]: e for e in events if e["type"] == "progress"}
+    assert progress["a1"]["skipped"] == "has a description lens did not write"
+    assert progress["a2"]["skipped"] == "has a description lens did not write"
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 0, "skipped": 2}
+
+
 def test_immich_write_back_never_writes_when_the_description_cannot_be_read(
     immich_env, album_assets, monkeypatch
 ) -> None:
