@@ -60,9 +60,23 @@ def _in_order(part: list[str], whole: list[str]) -> bool:
     return all(item in left for item in part)
 
 
+def _is_one_verdict_each(kept: list[str], removed: list[str], written: list[str]) -> bool:
+    """Each clause of *written* is the next of *kept* or of *removed*, and both lists are used up."""
+    ki = ri = 0
+    for item in written:
+        if ki < len(kept) and kept[ki] == item:
+            ki += 1
+        elif ri < len(removed) and removed[ri] == item:
+            ri += 1
+        else:
+            return False
+    return ki == len(kept) and ri == len(removed)
+
+
 @given(described=descriptions(), tags=tag_lists, threshold=thresholds)
 @example(described=("it is. red dress", ["it is", "red dress"]), tags="", threshold=0.5)
 @example(described=("it is. red dress", ["it is", "red dress"]), tags="red dress", threshold=0.5)
+@example(described=("red dress. red dress", ["red dress", "red dress"]), tags="red dress", threshold=0.5)
 def test_the_redundancy_filter_accounts_for_every_clause(
     described: tuple[str, list[str]], tags: str, threshold: float
 ) -> None:
@@ -70,7 +84,9 @@ def test_the_redundancy_filter_accounts_for_every_clause(
     description, written = described
     kept, removed = filter_redundant_clauses_detailed(description, tags, threshold=threshold)
     assert Counter(kept) + Counter(removed) == Counter(written)
-    assert not set(kept) & set(removed), "one clause, one verdict"
+    # By occurrence, not by value: a repeated clause may be kept once and removed once, and both lists then
+    # contain it. Each written clause is the next kept or the next removed, in order.
+    assert _is_one_verdict_each(kept, removed, written)
     assert _in_order(kept, written) and _in_order(removed, written)
 
 

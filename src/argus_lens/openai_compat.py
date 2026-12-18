@@ -134,7 +134,7 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
                 param="messages",
             )
         try:
-            return base64.b64decode(b64, validate=True)
+            raw = base64.b64decode(b64, validate=True)
         except (binascii.Error, ValueError):  # ValueError: a non-ASCII character in the payload
             _openai_error(
                 400,
@@ -143,6 +143,17 @@ def _extract_image_bytes(content: list[dict[str, Any]]) -> bytes:
                 "invalid_image",
                 param="messages",
             )
+        # The character budget rounds the cap up to a whole base64 group, so a payload can be one or two
+        # bytes over MAX_IMAGE_BYTES and still pass it. The cap is the decoded size.
+        if len(raw) > MAX_IMAGE_BYTES:
+            _openai_error(
+                413,
+                f"Inline image is larger than {MAX_IMAGE_BYTES} bytes",
+                "invalid_request_error",
+                "image_too_large",
+                param="messages",
+            )
+        return raw
     return b""
 
 

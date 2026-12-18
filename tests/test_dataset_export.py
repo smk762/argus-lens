@@ -626,3 +626,14 @@ def test_postgres_rewritten_caption_text_drops_its_embeddings(exporter) -> None:
     changed = dataclasses.replace(result, final_caption=result.final_caption + " at dusk")
     exporter.write(result_to_rows(asset, changed, version=1))
     assert [row["version"] for row in exporter.read_embeddings()] == [2]
+
+
+def test_a_null_json_column_is_the_schema_default_not_json_null() -> None:
+    """``None`` for a jsonb column is that column's default, not JSON null and not SQL NULL."""
+    pytest.importorskip("psycopg")
+    from argus_lens.exporters.postgres import _params
+
+    exif = _params("asset", {"exif": None})["exif"]
+    phrases = _params("caption", {"removed_phrases": None})["removed_phrases"]
+    assert exif.obj == {}
+    assert phrases.obj == []

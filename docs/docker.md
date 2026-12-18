@@ -62,7 +62,7 @@ Copy or create a `.env` file for the Docker deployment:
 | `LENS_URL_ALLOWED_HOSTS` | -- | Comma-separated `host` or `host:port` entries `POST /caption/url` may fetch even when they resolve to a private/LAN address, e.g. `immich.lan:2283`. List `host:port`: a bare `host` entry allows every port on that host, admin and metadata ports included, so use one only for a host whose every port may be fetched (unset: only public addresses) |
 | `LENS_MAX_UPLOAD_MB` | `50` | Largest file a caption request may upload, per file (images on `/caption`, `/caption/batch`, `/caption/stream`; the manifest on `/caption/manifest[/stream]`); over it is a `413` |
 | `LENS_URL_FETCH` | `on` | `off` refuses every `POST /caption/url` fetch (clients upload bytes to `/caption` instead) |
-| `LENS_SOURCE_PATH` | `/data/images` | Host image folder mounted read-write at `/data/images` for the folder picker and `POST /caption/folder`; `.txt` sidecars are written next to the images |
+| `LENS_SOURCE_PATH` | compose default `/data/images`; the standalone image's default is `/data` | Compose mounts the host folder read-write at `/data/images`. The standalone image (`Dockerfile.standalone`) sets `/data`, which is the path the `docker run` example mounts. Folder browsing and `POST /caption/folder` use whichever default that image set |
 
 **Reaching lens from other machines.** By default the port is published on `127.0.0.1`, so only this host can call lens. To serve the LAN, put a TLS reverse proxy in front with a LAN host name (for example `https://lens.example.lan`) rather than publishing the bare port everywhere:
 

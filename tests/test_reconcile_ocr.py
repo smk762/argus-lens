@@ -180,6 +180,22 @@ def test_unreachable_ocr_server_is_an_error_not_a_drop() -> None:
 # --- matching OCR output ---------------------------------------------------------------------------------------
 
 
+def test_a_shorter_token_does_not_confirm_a_longer_name() -> None:
+    """'pau' scores about 0.86 against 'Paul' and must not confirm it."""
+    assert not is_confirmed("Paul", "pau")
+    assert is_confirmed("Becquerel", "BECQUERE1")
+
+
+def test_a_word_inside_one_token_is_not_a_near_miss_of_another() -> None:
+    """'Kodak' sits inside 'KODAKFILM', so a nearby 'XODAX' does not contradict the claim.
+
+    'KODAX' is close enough to confirm 'Kodak' on its own (ratio 0.8). 'XODAX' is only a near miss,
+    which is the branch that used to fire on the second token even though the first already contains the word.
+    """
+    assert not is_confirmed("Kodak", "KODAKFILM XODAX")
+    assert not is_contradicted("Kodak", "KODAKFILM XODAX")
+
+
 @pytest.mark.parametrize(
     ("claim", "transcript", "confirmed"),
     [
