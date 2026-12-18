@@ -767,6 +767,8 @@ def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
 
+    from argus_cortex.fs import PathRefused, safe_join, safe_name
+
     run = Path(args.run_dir)
     # Absolute, so symlink targets do not resolve against the link's own directory.
     root = Path(json.loads((run / "inventory.json").read_text())["source_root"]).expanduser().resolve()
@@ -805,24 +807,44 @@ def cmd_export(args: argparse.Namespace) -> None:
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
         caption = row["variants"][args.variant]
-        rel = Path(row["rel_path"])
-        if rel.is_absolute() or ".." in rel.parts:
-            # An absolute path would replace root, and ".." climb out of it: the link would expose a file the
-            # inventory never walked.
+        try:
+            # Resolved, so a symlink under the root that points outside it is refused with the ".." paths.
+            src = safe_join(root, row["rel_path"], label="source")
+        except PathRefused:
             print(f"skipping {row['rel_path']!r}: not a path under the source root", file=sys.stderr)
             outside += 1
             continue
-        src = root / rel
         if not src.is_file():
             # Moved or deleted since the inventory: a link to it would dangle (kohya fails or skips it) and its
             # caption would describe no image. Not kept, so an earlier export's pair for it is pruned below.
             print(f"skipping {row['rel_path']!r}: the source image is missing", file=sys.stderr)
             missing += 1
             continue
-        out_dir = dest / row["name"]
+        try:
+            # safe_name, not safe_join: the export file is a symlink to the source, and resolving it would
+            # follow that link out of dest. Each segment is one name, so it cannot climb out.
+            person = safe_name(str(row["name"]), pattern=_EXPORT_PART, max_len=255, label="person")
+            stem = safe_name(
+                f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}",
+                pattern=_EXPORT_PART,
+                max_len=200,
+                label="stem",
+            )
+            image_name = safe_name(f"{stem}{src.suffix.lower()}", pattern=_EXPORT_PART, max_len=255, label="export")
+            caption_name = safe_name(f"{stem}.txt", pattern=_EXPORT_PART, max_len=255, label="caption")
+            # The directory is resolved, so a person folder that is a symlink out of dest is refused.
+            # The image name is not: that file is itself a symlink to the source, which lives outside dest.
+            out_dir = safe_join(dest, person, label="person")
+        except PathRefused:
+            print(
+                f"skipping {row['rel_path']!r}: export path for {row['name']!r} leaves the destination",
+                file=sys.stderr,
+            )
+            outside += 1
+            continue
+        image_out = out_dir / image_name
+        caption_out = out_dir / caption_name
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
-        image_out = out_dir / f"{stem}{src.suffix.lower()}"
         # exists() follows links: drop a dangling or stale link, or a stale copy, from an earlier export so it is
         # made again. A symlink export also replaces any copy an earlier --copy export left, stale or not.
         stale_link = image_out.is_symlink() and (
@@ -836,7 +858,7 @@ def cmd_export(args: argparse.Namespace) -> None:
                 shutil.copy2(src, image_out)
             else:
                 os.symlink(src, image_out)
-        (out_dir / f"{stem}.txt").write_text(caption, encoding="utf-8")
+        caption_out.write_text(caption, encoding="utf-8")
         kept[row["name"]].add(stem)
         written += 1
     pruned = _prune_export(dest, names_in_scope, kept)
@@ -852,6 +874,9 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 # The stem export gives a file: <shoot_id>_<file stem>_<first 8 hex of the image_id>.
 _EXPORT_STEM = re.compile(r"_[0-9a-f]{8}$")
+# One export path segment: letters (Unicode included), digits, and the punctuation a filename uses.
+# No separator, so safe_name can refuse a segment that would leave the destination.
+_EXPORT_PART = re.compile(r"[^\W_][\w .()+,=@~-]*")
 
 
 def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int:

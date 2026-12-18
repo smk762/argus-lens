@@ -375,6 +375,11 @@ def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
     assert remote_gpu._host_class("http://8.8.8.8:11434") == "routable"
     assert remote_gpu._host_class("http://10.0.0.9:11434") == "self_hosted"
     assert not remote_gpu.is_self_hosted("http://node-a:11434")
+    # A scheme-less host:port is still that host. urlsplit would otherwise take the host as the scheme.
+    assert remote_gpu._host_class("10.1.2.3:8188") == "self_hosted"
+    assert remote_gpu._host_class("127.0.0.1:11434") == "self_hosted"
+    assert remote_gpu._host_class("8.8.8.8:443") == "routable"
+    assert remote_gpu._endpoint("10.1.2.3:8188")[2] == 8188
 
 
 def test_a_resolver_try_again_is_asked_once_more(monkeypatch) -> None:

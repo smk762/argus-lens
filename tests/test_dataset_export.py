@@ -178,7 +178,8 @@ def test_location_is_dropped_from_mappings_inside_lists() -> None:
 @pytest.mark.parametrize(
     "key",
     ["IPTC:City", "XMP-photoshop:City", "XMP-photoshop:Country", "IPTC:Province-State", "Xmp.photoshop.City",
-     "Iptc.Application2.CountryName", "XMP:CountryCode", "IPTC:Sub-location"],
+     "Iptc.Application2.CountryName", "XMP:CountryCode", "IPTC:Sub-location", "IPTC:PostalCode", "XMP:Address",
+     "Exif:ContactAddress", "XMP:Coordinates", "IPTC:Zip", "XMP:Timezone"],
 )  # fmt: skip
 def test_a_namespaced_location_key_is_dropped(key: str) -> None:
     """exiftool's group prefix or Exiv2's dotted path does not hide a city, state or country."""

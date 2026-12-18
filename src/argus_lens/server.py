@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import math
@@ -31,7 +32,7 @@ except ImportError as exc:
 
 import httpx
 import structlog
-from argus_cortex.fs import is_within
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.gpu import aregistered
 from argus_cortex.net import FetchFailed, UrlRefused
 from argus_cortex.xmp import XmpError
@@ -346,12 +347,26 @@ def _unique_names(names: list[str]) -> list[str]:
 def _resolved_inside(root: Path, path: Path) -> Path | None:
     """*path* with every symlink followed when that is *root* or under it, else ``None``.
 
-    The check is cortex's ``is_within``: the path is resolved until it stops changing, and one that never
-    settles is outside.
+    One resolution is checked and returned. Resolving again after ``is_within`` would hand back a path the
+    check never saw, if a symlink under *root* were retargeted between the two calls.
     """
-    if not is_within(root, path):
+    try:
+        resolved = path.resolve()
+        base = root.resolve()
+    except (OSError, RuntimeError):
         return None
-    return path.resolve()
+    if resolved != base and not resolved.is_relative_to(base):
+        return None
+    # From 3.13 Path.resolve stops at a symlink loop and returns that path as itself, so a second
+    # resolve does not catch it. stat raises ELOOP, which is outside, the same as is_within. The
+    # path returned is the one just checked, not a later resolution.
+    for spelling in (path, resolved):
+        try:
+            os.stat(spelling)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return None
+    return resolved
 
 
 def _resolve_within(root: Path, rel: str) -> Path:
@@ -1638,7 +1653,12 @@ def create_app(
                         plans.append((name, "collision", None))
                         continue
                     seen_names.add(name)
-                    target = dest / name
+                    try:
+                        target = safe_join(dest, name, label="filename")
+                    except PathRefused:
+                        # ``..`` and other names Path.name does not strip would climb out of dest.
+                        plans.append((name, "refused", None))
+                        continue
                     if target.exists():
                         plans.append((name, "skip", None))
                     else:
@@ -1652,6 +1672,9 @@ def create_app(
                         )
                     elif action == "skip":
                         skipped += 1
+                    elif action == "refused":
+                        failed += 1
+                        line["error"] = f"filename refused: {name!r} is not a file name under the destination"
                     else:
                         try:
                             await task

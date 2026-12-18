@@ -31,7 +31,11 @@ def test_the_0_18_upgrade_note_keeps_a_persons_descriptions() -> None:
         assert "`overwrite` replaces" in note, path
         assert "only over an album where lens wrote every description" in note, path
         assert f"add the `{LENS_TAG}` tag in Immich" in note, path
-        assert "`refresh`" in note, path
+        assert "`refresh`" in note
+    changelog = (_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    headline = changelog.split("**Upgrading:**", 1)[0]
+    assert "hand edit" in headline
+    assert "refresh" in headline, path
 
 
 def test_the_python_example_keeps_a_persons_description(monkeypatch) -> None:
@@ -83,7 +87,17 @@ def test_the_python_example_keeps_a_persons_description(monkeypatch) -> None:
     monkeypatch.setattr(connectors, "ImmichSource", Source)
     monkeypatch.setattr(connectors, "ImmichSink", Sink)
     monkeypatch.setattr(argus_lens, "ArgusLens", Engine)
-    exec(compile(example, "docs/immich.md", "exec"), {})  # noqa: S102 - the doc's own example, run against fakes
+    import os
+    import runpy
+    import tempfile
+
+    fd, script = tempfile.mkstemp(suffix=".py", prefix="immich_doc_")
+    try:
+        os.write(fd, example.encode())
+        os.close(fd)
+        runpy.run_path(script, run_name="immich_doc_example")
+    finally:
+        os.unlink(script)
 
     assert "person" not in written, "the example replaced a description a person wrote"
     for asset_id in ("empty", "lens"):

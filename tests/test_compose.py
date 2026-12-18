@@ -124,6 +124,14 @@ def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
     assert ports == ["${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"]
 
 
+def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None:
+    """Binding past localhost exposes GET /folders and the Immich reads; the example has to say so."""
+    text = (ROOT / ".env.example").read_text()
+    assert "GET /folders" in text
+    assert "GET /immich/albums" in text
+    assert "without a token" in text
+
+
 def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:
     """A WD14_MODEL_REPO outside the pinned set is refused without WD14_MODEL_SHA256 and WD14_TAGS_SHA256, which
     .env.example and docs/docker.md say to set: compose must hand them to the container, as it does the repo."""

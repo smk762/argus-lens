@@ -313,20 +313,53 @@ def test_reading_more_text_never_unconfirms_a_claim(claim: str, spelling: Any, m
 
 
 def _is_kept_sentences(result: str, sentences: tuple[str, ...]) -> bool:
-    """Whether *result* is one or more of *sentences*, in order, with whitespace (and only that) between them."""
+    """Whether *result* is one or more of *sentences*, in order, with whitespace (and only that) between them.
+
+    Whitespace that a sentence already carries counts as the gap, so ``"A" + " B"`` and ``"A " + "B"`` are kept.
+    Stripping the gap first would eat that whitespace and reject both. A gap that is not whitespace, or
+    whitespace left after the last sentence, is not a sentence and is refused.
+    """
 
     @functools.cache
-    def from_here(at: int, i: int) -> bool:
-        """Whether ``result[at:]`` is whitespace, then some of sentences ``i`` onwards (or nothing at all)."""
+    def from_here(at: int, i: int, prev_has_ws: bool) -> bool:
+        """Whether ``result[at:]`` is some of sentences ``i`` onwards (or nothing at all)."""
         if at == len(result):
             return True
-        rest = result[at:].lstrip()
-        if not rest or rest == result[at:] or i == len(sentences):
-            return False  # trailing whitespace, two sentences run together, or text that is no sentence
-        took = rest.startswith(sentences[i]) and from_here(len(result) - len(rest) + len(sentences[i]), i + 1)
-        return took or from_here(at, i + 1)
+        if i == len(sentences):
+            return False  # text left over that is no sentence, including trailing whitespace
+        if from_here(at, i + 1, prev_has_ws):
+            return True  # this sentence was not kept; a later one may be
+        sentence = sentences[i]
+        if not sentence:
+            return False
+        pos = at
+        while pos < len(result) and result[pos].isspace():
+            pos += 1
+        starts = [start for start in (at, pos) if result.startswith(sentence, start)]
+        for start in dict.fromkeys(starts):
+            gap = result[at:start]
+            if gap and not gap.isspace():
+                continue
+            if not gap and not prev_has_ws and not sentence[0].isspace():
+                continue  # two sentences run together, and neither carries the whitespace
+            if from_here(start + len(sentence), i + 1, sentence[-1].isspace()):
+                return True
+        return False
 
-    return any(result.startswith(first) and from_here(len(first), i + 1) for i, first in enumerate(sentences) if first)
+    return any(
+        result.startswith(first) and from_here(len(first), i + 1, first[-1].isspace())
+        for i, first in enumerate(sentences)
+        if first
+    )
+
+
+def test_kept_sentences_keep_whitespace_a_sentence_already_carries() -> None:
+    """A sentence's own leading or trailing whitespace is the gap; stripping it first rejects a real match."""
+    assert _is_kept_sentences("A B", ("A", " B"))
+    assert _is_kept_sentences("A B", ("A ", "B"))
+    assert _is_kept_sentences("A B", ("A", "B"))
+    assert not _is_kept_sentences("AB", ("A", "B"))
+    assert not _is_kept_sentences("A B ", ("A", "B"))
 
 
 @given(prose=prose_texts, data=st.data())
