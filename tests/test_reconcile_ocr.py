@@ -186,6 +186,12 @@ def test_a_shorter_token_does_not_confirm_a_longer_name() -> None:
     assert is_confirmed("Becquerel", "BECQUERE1")
 
 
+def test_fuzzy_match_tolerates_dropped_ocr_character() -> None:
+    """OCR dropping a character from a longer word still confirms the claim."""
+    assert is_confirmed("Becquerel", "Becquere")
+    assert not is_contradicted("Henri Becquerel", "Henri Becquere")
+
+
 def test_a_word_inside_one_token_is_not_a_near_miss_of_another() -> None:
     """'Kodak' sits inside 'KODAKFILM', so a nearby 'XODAX' does not contradict the claim.
 
@@ -214,6 +220,7 @@ def test_a_word_inside_one_token_is_not_a_near_miss_of_another() -> None:
         ("Paul", "PAULSON HARDWARE", False),  # a word is never read inside a longer token
         ("Curie", "EPICURIEAN", False),
         ("Becquerel", "HENRI BECQ UEREL", True),  # but OCR's split pieces still join up
+        ("Becquerel", "BECQUERE", True),  # OCR dropped one character from a longer word
     ],
 )
 def test_is_confirmed_tolerates_ocr_output(claim: str, transcript: str, confirmed: bool) -> None:
