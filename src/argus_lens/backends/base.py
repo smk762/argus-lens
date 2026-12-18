@@ -183,7 +183,10 @@ class LocalBackend(CaptionBackend, cortex_backends.LocalBackend):
         if registry is None:
             return
         for key in list(self.__dict__.get("_registry_keys", ())):
-            if registry.evict(key):
+            # evict is false both when another caller still holds the model and when the idle sweep already
+            # freed it. Only the first stays in the registry; a key that is already gone is forgotten, or the
+            # next unload would keep reporting it.
+            if registry.evict(key) or not registry.is_cached(key):
                 self._registry_keys.discard(key)
 
     @property

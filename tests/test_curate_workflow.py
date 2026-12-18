@@ -332,6 +332,19 @@ def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, cap
     assert "skipped 1 whose path is outside the source root" in capsys.readouterr().out
 
 
+def test_export_does_not_follow_a_symlink_outside_the_source_root(tmp_path, capsys) -> None:
+    """A path under the root that is a symlink to a file outside it is not linked or copied."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "secret.jpg"
+    Image.new("RGB", (8, 8), "red").save(outside)
+    image.unlink()
+    image.symlink_to(outside)
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in dest.rglob("*") if p.is_file() or p.is_symlink()]
+    assert "outside the source root" in capsys.readouterr().out
+
+
 def test_a_copy_export_refreshes_a_copy_whose_source_changed(tmp_path) -> None:
     """--copy must re-copy an earlier copy that no longer matches its source, not keep it because it exists."""
     run, image = _export_run(tmp_path, str(tmp_path / "src"))

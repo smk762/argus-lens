@@ -352,11 +352,15 @@ def embedding_row(asset_sha256: str, version: int, model: str, vector: Iterable[
     return {"asset_sha256": asset_sha256, "version": version, "model": model, "embedding": vector_literal(vector)}
 
 
-_LOCATION_KEY_PARTS = ("gps", "latitude", "longitude", "altitude", "location", "geotag", "geolocation")
+_LOCATION_KEY_PARTS = (
+    "gps", "latitude", "longitude", "altitude", "location", "geotag", "geolocation",
+    "address", "postal", "coordinate",
+)
 _LOCATION_KEYS = frozenset(
     {
         "lat", "lon", "lng", "long", "alt", "city", "state", "country", "sublocation",
         "countryname", "countrycode", "provincestate", "province",
+        "zip", "zipcode", "timezone",
     }
 )  # fmt: skip
 # What separates a namespace from a field name: exiftool's "IPTC:City", Exiv2's "Xmp.photoshop.City", a path.
@@ -366,11 +370,12 @@ _KEY_SEPARATORS = re.compile(r"[:./]")
 def drop_location(exif: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of *exif* without any field that says where the photo was taken, at any depth.
 
-    Dropped: a key containing ``gps``, ``latitude``, ``longitude``, ``altitude``, ``location`` or ``geotag`` (so
-    ``GPSInfo``, ``GPSLatitude``, ``gps_longitude``, ``LocationCreated``), and a key whose field name is one of
-    ``lat``, ``lon``, ``lng``, ``alt``, ``city``, ``state``, ``country``, ``sublocation``, ``countryname``,
-    ``countrycode``, ``provincestate`` or ``province``, bare or after a namespace (``IPTC:City``,
-    ``Xmp.photoshop.City``, ``IPTC:Province-State``).
+    Dropped: a key containing ``gps``, ``latitude``, ``longitude``, ``altitude``, ``location``, ``geotag``,
+    ``address``, ``postal`` or ``coordinate`` (so ``GPSInfo``, ``GPSLatitude``, ``Address``, ``PostalCode``,
+    ``Coordinates``), and a key whose field name is one of ``lat``, ``lon``, ``lng``, ``alt``, ``city``,
+    ``state``, ``country``, ``sublocation``, ``countryname``, ``countrycode``, ``provincestate``, ``province``,
+    ``zip``, ``zipcode`` or ``timezone``, bare or after a namespace (``IPTC:City``, ``Xmp.photoshop.City``,
+    ``IPTC:PostalCode``).
     """
     kept: dict[str, Any] = {}
     for key, value in exif.items():

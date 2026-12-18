@@ -264,17 +264,14 @@ class ImmichSink(_ImmichClient):
         are reused) and attached with ``PUT /api/tags/assets``. The description
         is set via ``PUT /api/assets/{id}``.
 
+        The tag is attached before the description. A failed tag write then leaves
+        the old description in place: a description written first, with no
+        ``argus-lens`` tag, would be treated as a person's on the next ``refresh``
+        and never replaced.
+
         Empty values are skipped rather than written, so an empty *description*
         never clobbers one already set in Immich.
         """
-        if description:
-            resp = self._http.put(
-                self._url(self._asset_path(ref.id)),
-                headers=self._headers(),
-                json={"description": description},
-            )
-            resp.raise_for_status()
-
         if keywords:
             resp = self._http.put(
                 self._url("/api/tags"),
@@ -288,5 +285,13 @@ class ImmichSink(_ImmichClient):
                 self._url("/api/tags/assets"),
                 headers=self._headers(),
                 json={"tagIds": tag_ids, "assetIds": [ref.id]},
+            )
+            resp.raise_for_status()
+
+        if description:
+            resp = self._http.put(
+                self._url(self._asset_path(ref.id)),
+                headers=self._headers(),
+                json={"description": description},
             )
             resp.raise_for_status()

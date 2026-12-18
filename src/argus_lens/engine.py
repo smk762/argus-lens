@@ -498,12 +498,20 @@ class ArgusLens:
             if not self._loaded:
                 return False
             resident = getattr(self._backend, "holds_models", True)
+            still_held = False
             try:
                 self._backend.unload()
             finally:
-                self._loaded = False
+                # A registry backend (or a hybrid of one) can refuse the evict while another engine still holds
+                # the model. Leave this engine loaded then, so the next unload retries, and do not report the
+                # VRAM as freed. A hosted API's holds_models stays true and it has no registry: that answer is
+                # unchanged.
+                tracks = getattr(self._backend, "_registry", None) is not None or hasattr(self._backend, "_tag")
+                still_held = tracks and bool(getattr(self._backend, "holds_models", False))
+                if not still_held:
+                    self._loaded = False
         clear_gpu_cache()
-        return resident
+        return bool(resident) and not still_held
 
     def unload_if_idle(self, idle_ttl_s: float) -> bool:
         """Unload the model when it has been idle at least *idle_ttl_s* seconds.
@@ -684,31 +692,42 @@ class ArgusLens:
                 # the registry while its tag stage runs), so its follower would lease the footprint again.
                 logger.info("model_evicted_by_registry", backend=self._backend.name)
         try:
-            with contextlib.ExitStack() as cold_start:
-                if use_lease and not resident:
-                    # Single-flight the load: requests that arrive while the model is cold queue
-                    # here, not on the coordinator. Whoever follows the loader finds the model
-                    # resident and asks for no room. (A failed load leaves it cold, and the next
-                    # request in line tries the load itself.)
-                    cold_start.enter_context(self._cold_start_lock)
-                    resident = self._resident()
-                    if resident:
-                        cold_start.close()
-                # The lease waits for min_vram_mb *free*, and a resident model is already
-                # counted as used: asking for the footprint again would wait on our own
-                # weights. Only a load needs room; a resident model just takes the lock.
-                min_vram_mb = 0 if resident else footprint
-                lease = (
-                    self._coordinator.lease(caller=self._backend.name, min_vram_mb=min_vram_mb, kind=kind)
-                    if use_lease
-                    else contextlib.nullcontext()
-                )
-                with lease:
-                    if use_lease:
-                        tags, prose = self._infer_locked(pil, stage="tags" if split else "all")
-                    else:
-                        with self._remote_scope(kind):  # no in-process lease held: a remote call may lease
-                            tags, prose = self._infer_locked(pil)
+            tags, prose = "", ""
+            for _attempt in range(3):
+                with contextlib.ExitStack() as cold_start:
+                    if use_lease and not resident:
+                        # Single-flight the load: requests that arrive while the model is cold queue
+                        # here, not on the coordinator. Whoever follows the loader finds the model
+                        # resident and asks for no room. (A failed load leaves it cold, and the next
+                        # request in line tries the load itself.)
+                        cold_start.enter_context(self._cold_start_lock)
+                        resident = self._resident()
+                        if resident:
+                            cold_start.close()
+                    # The lease waits for min_vram_mb *free*, and a resident model is already
+                    # counted as used: asking for the footprint again would wait on our own
+                    # weights. Only a load needs room; a resident model just takes the lock.
+                    # Read residency again once the lock is held. Another tenant can evict the shared
+                    # cache after the read above and before the lease; a 0 MB lease would then load
+                    # into a full card.
+                    min_vram_mb = 0 if resident else footprint
+                    lease = (
+                        self._coordinator.lease(caller=self._backend.name, min_vram_mb=min_vram_mb, kind=kind)
+                        if use_lease
+                        else contextlib.nullcontext()
+                    )
+                    with lease:
+                        if use_lease and min_vram_mb == 0 and not self._resident():
+                            resident = False
+                            continue
+                        if use_lease:
+                            tags, prose = self._infer_locked(pil, stage="tags" if split else "all")
+                        else:
+                            with self._remote_scope(kind):  # no in-process lease held: a remote call may lease
+                                tags, prose = self._infer_locked(pil)
+                break
+            else:
+                raise RuntimeError("model residency changed under every lease attempt")
             if split:
                 with self._remote_scope(kind):
                     _, prose = self._infer_locked(pil, stage="prose")
