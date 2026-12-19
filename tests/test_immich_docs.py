@@ -186,7 +186,11 @@ def test_the_python_example_uses_identity_without_prose(monkeypatch) -> None:
     hybrid = real_engine_cls(backend=HybridPipeline(Tagger(), Prose())).caption(image)
     assert hybrid.caption_variants["training_prose"] != hybrid.caption_variants["training"]
 
-    monkeypatch.setattr(argus_lens, "ArgusLens", lambda **_kw: real_engine_cls(backend=HybridPipeline(Tagger(), Prose())))
+    monkeypatch.setattr(
+        argus_lens,
+        "ArgusLens",
+        lambda **_kw: real_engine_cls(backend=HybridPipeline(Tagger(), Prose())),
+    )
     exec(compile(example, "docs/immich.md", "exec"), {})  # noqa: S102 - the doc's own example, run against fakes
     keywords, description = written["asset-1"]
     assert description == hybrid.caption_variants["training_prose"]
