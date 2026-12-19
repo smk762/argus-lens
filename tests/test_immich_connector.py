@@ -217,6 +217,22 @@ def test_list_album_assets_of_an_empty_immich_3_album_searches_nothing():
     assert mock_post.call_count == 0
 
 
+def test_list_album_assets_missing_asset_count_is_not_an_empty_album():
+    """A missing or null ``assetCount`` is an error, not an empty album.
+
+    Immich 3 omits ``assets``. Coercing a missing count to 0 skips the search and returns [], so a caption run
+    processes nothing and reports success, and the bound that refuses an unbounded search never runs.
+    """
+    for album in ({"id": "al1"}, {"id": "al1", "assetCount": None}):
+        with (
+            patch("httpx.Client.get", return_value=_FakeResponse(json_data=album)),
+            patch("httpx.Client.post") as mock_post,
+            pytest.raises(KeyError, match="assetCount"),
+        ):
+            ImmichSource("http://immich.local", "key").list_album_assets("al1")
+        assert mock_post.call_count == 0
+
+
 # --- ImmichSource.asset_state / list_library_assets (#256) ---
 
 
