@@ -72,40 +72,49 @@ def _landed(path: Path) -> str:
     path resolved so far, so ``..`` climbs from the link target, not from the link's name.
     A missing component stays in the result: creating it and continuing is where the write lands.
     """
-    pending = Path(path)
-    if not pending.is_absolute():
-        pending = Path.cwd() / pending
-    parts = pending.parts
-    current = Path(parts[0])
-    rest = list(parts[1:])
     hops = 0
-    while rest:
-        part = rest.pop(0)
-        if part in ("", "."):
-            continue
-        if part == "..":
-            current = current.parent
-            continue
-        hops += 1
-        if hops > _MAX_LINK_HOPS:
-            raise OSError("too many links")
-        candidate = current / part
-        seen: set[str] = set()
-        while candidate.is_symlink():
-            key = str(candidate)
-            if key in seen:
-                raise OSError("symlink loop")
-            seen.add(key)
+
+    def resolve(path: Path, seen: set[str] | None = None) -> str:
+        nonlocal hops
+        pending = Path(path)
+        if not pending.is_absolute():
+            pending = Path.cwd() / pending
+        parts = pending.parts
+        current = Path(parts[0])
+        rest = list(parts[1:])
+        while rest:
+            part = rest.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                current = current.parent
+                continue
             hops += 1
             if hops > _MAX_LINK_HOPS:
                 raise OSError("too many links")
-            target = Path(os.readlink(candidate))
-            candidate = target if target.is_absolute() else candidate.parent / target
-            if ".." in candidate.parts or not candidate.is_absolute():
-                # Resolve the target itself so a relative link with ``..`` follows links too.
-                candidate = Path(_landed(candidate if candidate.is_absolute() else Path.cwd() / candidate))
-        current = candidate
-    return os.path.normpath(current)
+            candidate = current / part
+            # Links already being followed stay visible across a ``..`` target. This component's
+            # own follows are not kept for later components, so naming a finished link again is not a loop.
+            chain = set(seen) if seen is not None else set()
+            while candidate.is_symlink():
+                key = str(candidate)
+                if key in chain:
+                    raise OSError("symlink loop")
+                chain.add(key)
+                hops += 1
+                if hops > _MAX_LINK_HOPS:
+                    raise OSError("too many links")
+                target = Path(os.readlink(candidate))
+                candidate = target if target.is_absolute() else candidate.parent / target
+                if ".." in candidate.parts or not candidate.is_absolute():
+                    # Resolve the target itself so a relative link with ``..`` follows links too.
+                    # Same hop count and in-progress links: a cycle through ``..`` is a loop, not a fresh walk.
+                    deeper = candidate if candidate.is_absolute() else Path.cwd() / candidate
+                    candidate = Path(resolve(deeper, chain))
+            current = candidate
+        return os.path.normpath(current)
+
+    return resolve(path)
 
 
 def test_a_dangling_link_is_judged_by_its_target(tmp_path: Path) -> None:
@@ -134,6 +143,22 @@ def test_an_error_other_than_a_missing_part_is_not_inside(tmp_path: Path, monkey
 
     monkeypatch.setattr(os.path, "realpath", refuse)
     assert not _leads_inside(root / "a" / "x.png", root)
+
+
+def test_a_symlink_loop_through_dotdot_is_an_oserror(tmp_path: Path) -> None:
+    """A link ``x/l -> ../x/l`` is ``OSError('symlink loop')``, not a ``RecursionError``.
+
+    Following a target that contains ``..`` recurses. That walk must keep the hop count and the
+    links already seen, or the same link is re-entered until Python's stack overflows (pack 813cf8dac0).
+    """
+    nest = tmp_path / "x"
+    nest.mkdir()
+    link = nest / "l"
+    link.symlink_to(Path("..") / "x" / "l")
+    with pytest.raises(OSError, match="symlink loop"):
+        _landed(link)
+    # realpath stops at the missing component; the oracle then has to follow the loop itself.
+    assert not _leads_inside(nest / "missing" / ".." / "l", nest)
 
 
 def test_the_oracle_follows_a_dangling_link_to_where_a_write_would_land(tmp_path: Path) -> None:
