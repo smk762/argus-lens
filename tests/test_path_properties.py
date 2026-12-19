@@ -106,15 +106,22 @@ def _landed(path: Path) -> str:
                     raise OSError("too many links")
                 target = Path(os.readlink(candidate))
                 candidate = target if target.is_absolute() else candidate.parent / target
-                if ".." in candidate.parts or not candidate.is_absolute():
-                    # Resolve the target itself so a relative link with ``..`` follows links too.
-                    # Same hop count and in-progress links: a cycle through ``..`` is a loop, not a fresh walk.
-                    deeper = candidate if candidate.is_absolute() else Path.cwd() / candidate
-                    candidate = Path(resolve(deeper, chain))
+                # Always walk the target component by component, so a link in the middle of it is
+                # followed before any later ``..``. Same hop count and in-progress links: a cycle is a loop.
+                candidate = Path(resolve(candidate, chain))
             current = candidate
         return os.path.normpath(current)
 
     return resolve(path)
+
+
+def test_a_link_in_the_middle_of_a_link_target_is_followed(tmp_path: Path) -> None:
+    """``root/link -> root/dirlink/x`` with ``dirlink -> outside`` lands in ``outside/x``, not ``root/dirlink/x``."""
+    root, outside = _tree(tmp_path)
+    (root / "dirlink").symlink_to(outside)
+    (root / "link").symlink_to(root / "dirlink" / "x")
+    assert _landed(root / "link") == os.path.normpath(os.path.realpath(outside) + "/x")
+    assert not _leads_inside(root / "link", root)
 
 
 def test_a_dangling_link_is_judged_by_its_target(tmp_path: Path) -> None:
