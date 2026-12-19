@@ -358,13 +358,31 @@ def test_an_unresolvable_refine_grant_keeps_the_caption_and_starts_the_cooldown(
                 yield grant
 
     _unresolvable(monkeypatch, "node-a")
-    prose, _ = _remote_prose(monkeypatch)
+    prose, prose_remote = _remote_prose(monkeypatch)
+    expected_prose = prose_remote.content
+    # The caption _remote_prose's prose assembles into, with no refiner in the path.
+    deterministic = ArgusLens(backend=prose, coordinator=_Broker()).caption(_IMG)
     rewriter = OpenAICompatRewriter(base_url="http://192.168.1.21:11434/v1", model_id="qwen3:8b")
     rewriter._remote = fake = _Remote('{"training_prose": "A woman in a blue dress."}')
     refiner = Refiner(rewriter)
-    result = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner).caption(_IMG)
-    assert result.final_caption and fake.calls == []
-    assert refiner._unavailable_until > 0  # the cooldown started: a ConnectionError, not a parse error
+    engine = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner)
+    result = engine.caption(_IMG)
+    # Kept the deterministic caption from that prose, not merely some non-empty string.
+    assert result.final_caption == deterministic.final_caption
+    assert result.caption_variants == deterministic.caption_variants
+    assert result.raw_prose == expected_prose
+    assert fake.calls == []  # the rewriter never ran, so this cannot be a parse of its reply
+    # GrantHostUnresolvable is a ConnectionError: the outage path, not a parse error.
+    error = result.metadata["refine"]["error"]
+    assert error.startswith("GrantHostUnresolvable:")
+    assert issubclass(remote_gpu.GrantHostUnresolvable, ConnectionError)
+    assert not result.metadata["refine"]["accepted"]
+    # Later images skip the endpoint for that cooldown, and still keep the same caption.
+    skipped = engine.caption(_IMG)
+    assert skipped.metadata["refine"]["skipped"] == "unavailable"
+    assert skipped.final_caption == deterministic.final_caption
+    assert "error" not in skipped.metadata["refine"]
+    assert fake.calls == []
 
 
 def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
