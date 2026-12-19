@@ -290,6 +290,23 @@ def test_immich_pull_requires_source_root(immich_env) -> None:
     assert "source root" in resp.json()["detail"]
 
 
+def test_immich_pull_refuses_a_dotdot_filename(immich_env, monkeypatch, tmp_path: Path) -> None:
+    """``Path("..").name`` is ``..``, and ``dest / ".."`` is the folder above the pull destination."""
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: [{"id": "a1", "name": ".."}])
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+
+    resp = _client(root).post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
+    events = _events(resp)
+    assert events[0]["error"].startswith("filename refused")
+    assert events[-1]["failed"] == 1 and events[-1]["downloaded"] == 0
+    assert not (root / "trip" / "..").resolve().joinpath("escaped").exists()
+    assert list(outside.iterdir()) == []
+
+
 def test_immich_pull_rejects_path_traversal(immich_env, tmp_path: Path) -> None:
     """A dest_folder escaping the source root is rejected with 400."""
     root = tmp_path / "root"

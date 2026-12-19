@@ -133,8 +133,9 @@ exporter.write(result_to_rows(dataclasses.replace(asset, thumbnail_key=key), res
 
 `AsyncSupabaseThumbnailStore` has the same methods, awaited.
 
-- **The key is the sha256 of the thumbnail's bytes**, the content key cortex's blob store uses. Equal thumbnails
-  share one object, and an object never changes.
+- **The key is the sha256 of the bytes that are stored**, the content key cortex's blob store uses. `put` re-encodes
+  a readable image without EXIF, XMP or other metadata, so a geotagged source does not leave GPS in the bucket.
+  Equal stored thumbnails share one object, and an object never changes.
 - **An upload is safe to repeat.** Bytes that are already stored are answered with a 409, which `put` treats as
   success; nothing is overwritten. Transport failures are retried as for writes.
 - **Upload first, then write the row**, so a row never names a missing object.

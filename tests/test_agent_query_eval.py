@@ -615,6 +615,24 @@ def _install_runs_rewrite_guard(monkeypatch: pytest.MonkeyPatch, cut_at: int) ->
     monkeypatch.setattr(os, "truncate", _cut_only)
     if hasattr(os, "ftruncate"):
         monkeypatch.setattr(os, "ftruncate", _no_ftruncate)
+    # os.open is not builtins.open: O_TRUNC or O_CREAT on runs.jsonl would wipe it without the guard seeing it.
+    real_os_open = os.open
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+
+    def _guarded_os_open(path, flags, *args, **kwargs):
+        if flags & write_flags and Path(path).name == "runs.jsonl":
+            raise AssertionError(f"{path} was opened for rewriting (flags={flags!r})")
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _guarded_os_open)
+    real_fdopen = os.fdopen
+
+    def _guarded_fdopen(fd, mode="r", *args, **kwargs):
+        if _open_mode_rewrites(mode):
+            raise AssertionError(f"fd {fd} was opened for rewriting ({mode!r})")
+        return real_fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", _guarded_fdopen)
 
 
 def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path, monkeypatch) -> None:
@@ -657,6 +675,10 @@ def test_rewrite_guard_blocks_update_modes_so_inplace_overwrites_fail(tmp_path: 
     if hasattr(os, "ftruncate"):
         with pytest.raises(AssertionError, match="ftruncated for rewriting"):
             os.ftruncate(0, cut_at)
+    with pytest.raises(AssertionError, match="opened for rewriting"):
+        os.open(runs, os.O_WRONLY | os.O_TRUNC)
+    with pytest.raises(AssertionError, match="opened for rewriting"):
+        os.fdopen(0, "w")
     with open(runs, "rb") as handle, pytest.raises(AssertionError, match="file object truncate"):
         handle.truncate(cut_at)
     assert not _open_mode_rewrites("rb")
