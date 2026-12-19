@@ -48,26 +48,64 @@ def _leads_inside(path: Path, root: Path) -> bool:
     folder it may not enter, a name too long) is not.
     """
     real_root = os.path.realpath(root, strict=True)
-    # ``..`` through a missing directory is where a write would land once that directory exists.
-    # Walking lexical parents stops on the root and would call the climb inside.
-    probe = Path(os.path.abspath(path))
-    for _ in range(_MAX_LINK_HOPS):
+    # ``abspath`` runs ``normpath``, which drops ``..`` before a symlink is followed.
+    # ``root/out/../x`` then looks like ``root/x`` while the OS lands beside the link's target.
+    pending = Path(path)
+    if not pending.is_absolute():
+        pending = Path.cwd() / pending
+    try:
+        landed = os.path.realpath(pending, strict=True)
+    except (FileNotFoundError, NotADirectoryError):
         try:
-            real = os.path.realpath(probe, strict=True)
-        except (FileNotFoundError, NotADirectoryError):  # a missing part, or a file where a folder would be
-            if probe.is_symlink():
-                # A write follows the link and creates its target, wherever that is.
-                target = Path(os.readlink(probe))
-                probe = target if target.is_absolute() else probe.parent / target
-                continue
-            if probe.parent == probe:
-                return False
-            probe = probe.parent
-            continue
+            landed = _landed(pending)
         except OSError:
-            return False  # the OS never confirmed the path is under the root
-        return real == real_root or real.startswith(real_root + os.sep)
-    return False  # dangling links that lead to each other: a loop the OS would refuse
+            return False
+    except OSError:
+        return False  # the OS never confirmed the path is under the root
+    return landed == real_root or landed.startswith(real_root + os.sep)
+
+
+def _landed(path: Path) -> str:
+    """Where a write through *path* would land, following each link before any later ``..``.
+
+    The path is made absolute without ``normpath``. Each component is applied to the
+    path resolved so far, so ``..`` climbs from the link target, not from the link's name.
+    A missing component stays in the result: creating it and continuing is where the write lands.
+    """
+    pending = Path(path)
+    if not pending.is_absolute():
+        pending = Path.cwd() / pending
+    parts = pending.parts
+    current = Path(parts[0])
+    rest = list(parts[1:])
+    hops = 0
+    while rest:
+        part = rest.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        hops += 1
+        if hops > _MAX_LINK_HOPS:
+            raise OSError("too many links")
+        candidate = current / part
+        seen: set[str] = set()
+        while candidate.is_symlink():
+            key = str(candidate)
+            if key in seen:
+                raise OSError("symlink loop")
+            seen.add(key)
+            hops += 1
+            if hops > _MAX_LINK_HOPS:
+                raise OSError("too many links")
+            target = Path(os.readlink(candidate))
+            candidate = target if target.is_absolute() else candidate.parent / target
+            if ".." in candidate.parts or not candidate.is_absolute():
+                # Resolve the target itself so a relative link with ``..`` follows links too.
+                candidate = Path(_landed(candidate if candidate.is_absolute() else Path.cwd() / candidate))
+        current = candidate
+    return os.path.normpath(current)
 
 
 def test_a_dangling_link_is_judged_by_its_target(tmp_path: Path) -> None:
@@ -216,6 +254,18 @@ def test_a_glob_finds_no_image_outside_its_directory(tmp_path: Path, pattern: st
     root, _ = _tree(tmp_path)
     for found in _find_images(root, pattern, recursive=recursive):
         assert _leads_inside(found, root), f"{pattern!r} found {found}"
+
+
+def test_a_dotdot_after_a_symlink_is_judged_where_the_os_lands(tmp_path: Path) -> None:
+    """``root/out/../a/x.png`` follows ``out`` first, so ``..`` leaves the root (pack 9e59099962).
+
+    ``abspath`` would collapse that to ``root/a/x.png`` and call the escape inside.
+    """
+    root, _ = _tree(tmp_path)
+    escaped = root / "out" / ".." / "a" / "x.png"
+    assert os.path.realpath(escaped) != os.path.abspath(escaped)
+    assert not _leads_inside(escaped, root)
+    assert _leads_inside(root / "in" / ".." / "a" / "x.png", root)
 
 
 def test_a_missing_directory_does_not_hide_a_climb_out(tmp_path: Path) -> None:

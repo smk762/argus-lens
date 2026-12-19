@@ -24,6 +24,8 @@ for ref in source.list_assets(since="2026-07-01T00:00:00Z"):
         continue
     result = engine.caption(source.fetch_image(ref))
     keywords = [t.strip() for t in result.raw_tags.split(",") if t.strip()]
+    # training_prose is the sentence caption. A tagger-only backend has no prose, and
+    # training_prose then falls back to the shuffled training list: use identity instead.
     description = result.caption_variants["training_prose"]
     # The tag marks the description as lens's, so the next run may replace it.
     marker = [LENS_TAG] if description else []

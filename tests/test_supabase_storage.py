@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -71,6 +72,26 @@ class _Store:
 # --- everywhere ---
 
 
+def test_put_drops_gps_from_a_geotagged_thumbnail() -> None:
+    """A JPEG thumbnail can carry the source photo's GPS. The store re-encodes it before the key and the upload."""
+    from PIL import Image
+    from PIL.ExifTags import GPS
+
+    raw = io.BytesIO()
+    image = Image.new("RGB", (8, 8), "red")
+    exif = image.getexif()
+    exif[0x8825] = {GPS.GPSLatitude: (51, 30, 0), GPS.GPSLatitudeRef: "N"}
+    image.save(raw, format="JPEG", exif=exif)
+    tagged = raw.getvalue()
+    assert b"GPS" in tagged or Image.open(io.BytesIO(tagged)).getexif().get(0x8825)
+
+    store, storage = _fake("sync")
+    key = store.put(tagged, "image/jpeg")
+    assert key == thumbnail_key(storage.uploaded)
+    assert not Image.open(io.BytesIO(storage.uploaded)).getexif().get(0x8825)
+    assert storage.uploaded != tagged
+
+
 def test_key_is_the_sha256_of_the_bytes() -> None:
     """The key is the content hash, as in cortex's blob store, so equal bytes share one object."""
     assert thumbnail_key(THUMB) == hashlib.sha256(THUMB).hexdigest()
@@ -85,6 +106,8 @@ class _FakeFiles:
 
     def _call(self, name: str, *args: Any) -> Any:
         self.storage.sent.append((name, *args[:1]))
+        if name == "upload" and len(args) > 1:
+            self.storage.uploaded = args[1]
         if len(self.storage.sent) <= self.storage.fail:
             raise httpx.ReadTimeout("the response never arrived")
         if self.storage.error:
@@ -107,6 +130,7 @@ class _FakeStorage:
     def __init__(self, *, is_async: bool, fail: int = 0, error: Exception | None = None) -> None:
         self.is_async, self.fail, self.error = is_async, fail, error
         self.sent: list[tuple[Any, ...]] = []
+        self.uploaded = b""
         self.storage = self
 
     def from_(self, bucket: str) -> _FakeFiles:

@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -31,7 +32,7 @@ except ImportError as exc:
 
 import httpx
 import structlog
-from argus_cortex.fs import is_within
+from argus_cortex.fs import PathRefused, is_within, safe_name
 from argus_cortex.gpu import aregistered
 from argus_cortex.net import FetchFailed, UrlRefused
 from argus_cortex.xmp import XmpError
@@ -63,6 +64,8 @@ SUPPORTED_EXTS = IMAGE_SUFFIXES
 _XMP_SINK = XmpSink()  # stateless; shared by every endpoint that writes XMP sidecars
 _COUNT_CAP = 5000  # per-folder recursive image-count ceiling (keeps browsing snappy)
 _PULL_CONCURRENCY = 4  # parallel Immich downloads per /immich/pull request
+# One filename segment. ``Path.name`` leaves ``..`` unchanged, and ``dest / ".."`` is dest's parent.
+_PULL_NAME = re.compile(r"[^/\\]+")
 # The dev frontend (argus-studio) that bare --cors trusts, matching argus-curator.
 _LOCALHOST_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 # Per-file cap on uploaded images and manifests, in MB (LENS_MAX_UPLOAD_MB).
@@ -1635,8 +1638,14 @@ def create_app(
             # Inside the try: a planning error (a filesystem fault on exists()) must still cancel what started.
             try:
                 for asset in assets:
-                    # basename only: an Immich filename can never climb out of dest
-                    name = Path(asset["name"]).name
+                    # basename only: an Immich filename can never climb out of dest.
+                    # ``Path("..").name`` is ``..``, which ``safe_name`` refuses.
+                    raw_name = Path(asset["name"]).name
+                    try:
+                        name = safe_name(raw_name, pattern=_PULL_NAME, max_len=255, label="filename")
+                    except PathRefused:
+                        plans.append((raw_name or "filename", "refused", None))
+                        continue
                     if name in seen_names:
                         # Two assets in this request share a basename: skipping would
                         # silently drop the second one, so report it as a failure
@@ -1656,6 +1665,9 @@ def create_app(
                         line["error"] = (
                             f"filename collision: {name} was already written for another asset in this request"
                         )
+                    elif action == "refused":
+                        failed += 1
+                        line["error"] = f"filename refused: {name} is not a single safe name"
                     elif action == "skip":
                         skipped += 1
                     else:
