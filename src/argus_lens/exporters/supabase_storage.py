@@ -65,6 +65,11 @@ def without_metadata(data: bytes, content_type: str) -> bytes:
     GPS tags of the source photo, so :meth:`SupabaseThumbnailStore.put` stores these bytes and keys them.
     Bytes Pillow cannot open are left alone: the bucket tests use a short stand-in, and a later reader
     that cannot decode them learns nothing about where the photo was taken.
+
+    An image Pillow refuses as a decompression bomb is rejected, not stored as sent.
+    :class:`~PIL.Image.DecompressionBombError` is not an :class:`OSError`, so the guard below catches
+    it on its own: decoding the image would exhaust memory, and leaving the bytes unchanged would keep
+    the source photo's GPS.
     """
     try:
         with Image.open(io.BytesIO(data)) as image:
@@ -75,6 +80,10 @@ def without_metadata(data: bytes, content_type: str) -> bytes:
             out = io.BytesIO()
             image.save(out, format=fmt)
             return out.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise ValueError(
+            "thumbnail exceeds Pillow's pixel limit (possible decompression bomb) and was refused"
+        ) from exc
     except OSError:
         return data
 
