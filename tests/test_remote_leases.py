@@ -360,16 +360,23 @@ def test_an_unresolvable_refine_grant_keeps_the_caption_and_starts_the_cooldown(
     _unresolvable(monkeypatch, "node-a")
     prose, prose_remote = _remote_prose(monkeypatch)
     expected_prose = prose_remote.content
-    # The caption _remote_prose's prose assembles into, with no refiner in the path.
-    deterministic = ArgusLens(backend=prose, coordinator=_Broker()).caption(_IMG)
     rewriter = OpenAICompatRewriter(base_url="http://192.168.1.21:11434/v1", model_id="qwen3:8b")
     rewriter._remote = fake = _Remote('{"training_prose": "A woman in a blue dress."}')
     refiner = Refiner(rewriter)
+    # What assembly handed the refiner. Not a second caption() without one: the training variant drops tags at random
+    # (assembly/training.py), so two captions of one image can differ.
+    assembled: list[tuple[str, dict[str, str]]] = []
+    refine = refiner.refine
+
+    def spy(given, *args: Any, **kwargs: Any):  # noqa: ANN001, ANN202
+        assembled.append((given.final_caption, dict(given.caption_variants)))
+        return refine(given, *args, **kwargs)
+
+    monkeypatch.setattr(refiner, "refine", spy)
     engine = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner)
     result = engine.caption(_IMG)
-    # Kept the deterministic caption from that prose, not merely some non-empty string.
-    assert result.final_caption == deterministic.final_caption
-    assert result.caption_variants == deterministic.caption_variants
+    # Kept the deterministic captions from that prose, not merely some non-empty string.
+    assert result.final_caption and (result.final_caption, result.caption_variants) == assembled[0]
     assert result.raw_prose == expected_prose
     assert fake.calls == []  # the rewriter never ran, so this cannot be a parse of its reply
     # GrantHostUnresolvable is a ConnectionError: the outage path, not a parse error.
@@ -380,7 +387,7 @@ def test_an_unresolvable_refine_grant_keeps_the_caption_and_starts_the_cooldown(
     # Later images skip the endpoint for that cooldown, and still keep the same caption.
     skipped = engine.caption(_IMG)
     assert skipped.metadata["refine"]["skipped"] == "unavailable"
-    assert skipped.final_caption == deterministic.final_caption
+    assert skipped.final_caption and (skipped.final_caption, skipped.caption_variants) == assembled[1]
     assert "error" not in skipped.metadata["refine"]
     assert fake.calls == []
 
