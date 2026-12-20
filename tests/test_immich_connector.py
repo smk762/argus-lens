@@ -287,14 +287,26 @@ def test_list_library_assets_pages_names_images_and_passes_since():
 # --- ImmichSource.fetch_original ---
 
 
+def _source_with(handler) -> tuple[ImmichSource, list[httpx.Request]]:
+    """An ImmichSource whose client is *handler*; returns it plus the requests the handler saw."""
+    seen: list[httpx.Request] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        """Record *request*, then answer with *handler*."""
+        seen.append(request)
+        return handler(request)
+
+    src = ImmichSource("http://immich.local", "key")
+    src._client = httpx.Client(transport=httpx.MockTransport(record))
+    return src, seen
+
+
 def test_fetch_original_returns_raw_bytes():
     """Returns the undecoded original bytes with a binary Accept header."""
-    with patch("httpx.Client.get", return_value=_FakeResponse(b"raw-bytes")) as mock_get:
-        data = ImmichSource("http://immich.local", "key").fetch_original(AssetRef(id="abc"))
-
-    assert data == b"raw-bytes"
-    assert mock_get.call_args[0][0] == "http://immich.local/api/assets/abc/original"
-    assert mock_get.call_args.kwargs["headers"]["Accept"] == "*/*"
+    src, seen = _source_with(lambda request: httpx.Response(200, content=b"raw-bytes"))
+    assert src.fetch_original(AssetRef(id="abc")) == b"raw-bytes"
+    assert str(seen[0].url) == "http://immich.local/api/assets/abc/original"
+    assert seen[0].headers["Accept"] == "*/*"
 
 
 def _redirecting_source(location: str) -> tuple[ImmichSource, list[httpx.Request]]:
@@ -342,31 +354,54 @@ def test_fetch_original_caps_redirects():
 
 def test_fetch_image_hits_original_endpoint():
     """Fetches the original-asset endpoint with a binary Accept header and decodes the image."""
-    with patch("httpx.Client.get", return_value=_FakeResponse(_png_bytes())) as mock_get:
-        img = ImmichSource("http://immich.local", "key").fetch_image(AssetRef(id="abc123"))
+    src, seen = _source_with(lambda request: httpx.Response(200, content=_png_bytes()))
+    img = src.fetch_image(AssetRef(id="abc123"))
 
     assert img.size == (5, 5)
-    assert mock_get.call_args[0][0] == "http://immich.local/api/assets/abc123/original"
+    assert str(seen[0].url) == "http://immich.local/api/assets/abc123/original"
     # binary fetch must not request a JSON response
-    assert mock_get.call_args.kwargs["headers"]["Accept"] == "*/*"
+    assert seen[0].headers["Accept"] == "*/*"
 
 
 def test_fetch_image_percent_encodes_asset_id():
     """Percent-encodes asset IDs when building the original-asset URL."""
-    with patch("httpx.Client.get", return_value=_FakeResponse(_png_bytes())) as mock_get:
-        ImmichSource("http://immich.local", "key").fetch_image(AssetRef(id="x?a=1/../y"))
+    src, seen = _source_with(lambda request: httpx.Response(200, content=_png_bytes()))
+    src.fetch_image(AssetRef(id="x?a=1/../y"))
 
     # The id is encoded into a single safe path segment (no raw ? or / leaking).
-    assert mock_get.call_args[0][0] == "http://immich.local/api/assets/x%3Fa%3D1%2F..%2Fy/original"
+    assert str(seen[0].url) == "http://immich.local/api/assets/x%3Fa%3D1%2F..%2Fy/original"
 
 
 def test_fetch_image_raises_on_http_error():
     """Propagates httpx.HTTPStatusError when the asset fetch returns an error status."""
-    with (
-        patch("httpx.Client.get", return_value=_FakeResponse(status_code=404)),
-        pytest.raises(httpx.HTTPStatusError),
-    ):
-        ImmichSource("http://immich.local", "key").fetch_image(AssetRef(id="missing"))
+    src, _seen = _source_with(lambda request: httpx.Response(404))
+    with pytest.raises(httpx.HTTPStatusError):
+        src.fetch_image(AssetRef(id="missing"))
+
+
+def test_fetch_original_stops_once_body_exceeds_configured_max(monkeypatch):
+    """A streamed original over IMMICH_MAX_ORIGINAL_BYTES is refused without reading the rest.
+
+    ``/immich/pull`` and ``/immich/caption/stream`` call ``fetch_original`` once per asset.
+    The bytes come from Immich's ``/api/assets/{id}/original`` (or a redirect target);
+    an uncapped ``resp.content`` would hold the whole body in memory.
+    """
+    monkeypatch.setenv("IMMICH_MAX_ORIGINAL_BYTES", "12")
+    read = 0
+
+    def body():
+        """Yield five 10-byte chunks (50 bytes), past the 12-byte cap."""
+        nonlocal read
+        for _ in range(5):
+            read += 1
+            yield b"0123456789"
+
+    src, _seen = _source_with(lambda request: httpx.Response(200, content=body()))
+    with pytest.raises(ValueError, match="exceeds") as exc_info:
+        src.fetch_original(AssetRef(id="abc"))
+    assert "abc" in str(exc_info.value)
+    # Stopped once the cap was crossed, instead of buffering every chunk.
+    assert read < 5
 
 
 # --- ImmichSink.write ---
