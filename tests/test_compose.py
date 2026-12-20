@@ -209,3 +209,28 @@ def test_the_gpu_lock_directory_defaults_to_run() -> None:
     volumes = _service("docker-compose.yaml")["volumes"]
     assert "${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu" in volumes
     assert re.search(r"^ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)
+
+
+def test_changelog_superseded_notes_do_not_quote_a_world_writable_gpu_lock() -> None:
+    """Copying the 0.18.0 or 0.11.0 note must not recreate a 1777 directory or a 0666 lock.
+
+    Those notes are historical, but a backtick command is what an operator pastes. Each one says do not
+    use a world-writable lock and names ``/run/argus-gpu`` ``root:argus`` ``2770`` beside that warning.
+    """
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert not re.search(r"install\s+-d\s+-m\s+1777", text)
+    assert "0666" not in text
+
+    def section(heading: str) -> str:
+        start = text.index(heading)
+        rest = text[start + len(heading):]
+        nxt = rest.find("\n## [")
+        return rest if nxt == -1 else rest[:nxt]
+
+    for heading in ("## [0.18.0]", "## [0.11.0]"):
+        note = section(heading)
+        assert "Do not use" in note, heading
+        assert "/run/argus-gpu" in note, heading
+        assert "root:argus" in note, heading
+        assert "2770" in note, heading
+        assert "d /run/argus-gpu 2770 root argus -" in note, heading
