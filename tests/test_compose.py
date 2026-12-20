@@ -118,18 +118,75 @@ def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> 
     assert "EXTRAS=" not in release  # the release takes the default; overriding it would bypass this check
 
 
-def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
-    """The port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
-    ports = _service("docker-compose.yaml")["ports"]
-    assert ports == ["${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"]
-
-
 def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None:
     """Binding past localhost exposes GET /folders and the Immich reads; the example has to say so."""
     text = (ROOT / ".env.example").read_text()
     assert "GET /folders" in text
     assert "GET /immich/albums" in text
     assert "without a token" in text
+    assert "network layer" in text
+
+
+def test_docker_docs_distinguish_the_standalone_source_path_from_compose() -> None:
+    """The standalone image mounts and defaults to /data; compose's default is /data/images."""
+    assert "ENV LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
+    doc = (ROOT / "docs/docker.md").read_text()
+    assert "standalone image's default is `/data`" in doc
+    assert "compose default `/data/images`" in doc
+
+
+def test_server_docs_name_the_unauthenticated_reads_on_a_lan_bind() -> None:
+    """GET /folders and GET /immich/albums stay open; the server doc says a LAN bind exposes them."""
+    text = (ROOT / "docs/server.md").read_text()
+    assert "GET /folders" in text and "GET /immich/albums" in text
+    assert "without a token" in text
+
+
+def test_admin_unload_adr_says_loopback_is_not_the_current_decision() -> None:
+    """ADR 0016 is superseded: a loopback bind is not treated as proof the admin route is unreachable."""
+    text = (ROOT / "docs/adr/0016-close-admin-unload-without-a-token-unless-bound-to-loopback.md").read_text()
+    assert "Unsafe, and not the current decision" in text
+    assert "ADR 0019" in text
+    assert "status: superseded" in text
+
+
+def test_env_example_sets_cortex_pg_url_once() -> None:
+    """A second blank CORTEX_PG_URL wins in a dotenv file and hides the value set above it."""
+    text = (ROOT / ".env.example").read_text()
+    assert len(re.findall(r"(?m)^CORTEX_PG_URL=", text)) == 1
+
+
+def test_env_example_says_the_broker_token_should_not_cross_a_lan_in_clear_text() -> None:
+    """The example's broker URL is plain http; the token it carries needs https or a trusted hop."""
+    text = (ROOT / ".env.example").read_text()
+    assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in text
+    assert "clear text" in text
+
+
+def test_ci_workflow_defaults_to_a_read_only_token() -> None:
+    """The workflow token starts at contents: read; a job asks for more only when it writes."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert workflow["permissions"] == {"contents": "read"}
+
+
+def test_gpu_sharing_docs_separate_the_fallback_default_from_the_coordinator_default() -> None:
+    """Docker does not pass ARGUS_GPU_BROKER_FALLBACK from .env, so the container keeps lease."""
+    text = (ROOT / "docs/gpu-sharing.md").read_text()
+    assert "fallback default `lease`" in text
+    assert "coordinator default `none`" in text
+
+
+def test_immich_example_names_the_tagger_only_description() -> None:
+    """The library example writes training_prose; a tagger-only backend must use identity instead."""
+    text = (ROOT / "docs/immich.md").read_text()
+    assert "tagger-only" in text
+    assert "use identity instead" in text
+
+
+def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
+    """The port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
+    ports = _service("docker-compose.yaml")["ports"]
+    assert ports == ["${LENS_BIND_ADDRESS:-127.0.0.1}:${ARGUS_PORT:-8080}:8080"]
 
 
 def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -32,8 +33,10 @@ def broker(monkeypatch):
 
     def with_transport():
         coord = real()
-        if getattr(coord, "name", None) == "broker":
-            # Fail loudly if cortex renames them: skipping the swap would send these tests to a real broker.
+        # A URL is set only by the tests that mean to talk to the broker. A coordinator that is not the broker
+        # must fail here: skipping the swap would send those tests at a real broker, or at nothing.
+        if os.environ.get("ARGUS_GPU_BROKER_URL", "").strip():
+            assert getattr(coord, "name", None) == "broker", coord
             assert hasattr(coord, "_async_transport") and hasattr(coord, "_transport"), "broker transports moved"
             coord._async_transport = httpx.MockTransport(handler)
             coord._transport = httpx.MockTransport(handler)

@@ -767,8 +767,6 @@ def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
 
-    from argus_cortex.fs import PathRefused, safe_join, safe_name
-
     run = Path(args.run_dir)
     # Absolute, so symlink targets do not resolve against the link's own directory.
     root = Path(json.loads((run / "inventory.json").read_text())["source_root"]).expanduser().resolve()
@@ -803,6 +801,8 @@ def cmd_export(args: argparse.Namespace) -> None:
             raise SystemExit(
                 f"unknown variant {args.variant!r} for {row['rel_path']!r}; it has {sorted(row['variants'])}"
             )
+    from argus_cortex.fs import PathRefused, safe_join, safe_name
+
     written = missing = outside = 0
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
@@ -821,8 +821,8 @@ def cmd_export(args: argparse.Namespace) -> None:
             missing += 1
             continue
         try:
-            # safe_name, not safe_join: the export file is a symlink to the source, and resolving it would
-            # follow that link out of dest. Each segment is one name, so it cannot climb out.
+            # safe_name, not safe_join, for the file: the export image is a symlink to the source, and resolving
+            # it would follow that link out of dest. Each segment is one name, so it cannot climb out.
             person = safe_name(str(row["name"]), pattern=_EXPORT_PART, max_len=255, label="person")
             stem = safe_name(
                 f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}",
@@ -833,7 +833,6 @@ def cmd_export(args: argparse.Namespace) -> None:
             image_name = safe_name(f"{stem}{src.suffix.lower()}", pattern=_EXPORT_PART, max_len=255, label="export")
             caption_name = safe_name(f"{stem}.txt", pattern=_EXPORT_PART, max_len=255, label="caption")
             # The directory is resolved, so a person folder that is a symlink out of dest is refused.
-            # The image name is not: that file is itself a symlink to the source, which lives outside dest.
             out_dir = safe_join(dest, person, label="person")
         except PathRefused:
             print(
@@ -874,8 +873,7 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 # The stem export gives a file: <shoot_id>_<file stem>_<first 8 hex of the image_id>.
 _EXPORT_STEM = re.compile(r"_[0-9a-f]{8}$")
-# One export path segment: letters (Unicode included), digits, and the punctuation a filename uses.
-# No separator, so safe_name can refuse a segment that would leave the destination.
+# One export path segment. No separator, so safe_name refuses a segment that would leave the destination.
 _EXPORT_PART = re.compile(r"[^\W_][\w .()+,=@~-]*")
 
 
@@ -886,9 +884,17 @@ def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int
     ``--ids``) leaves out must go, not linger from the earlier run. Only files named the way export names them are
     touched; anything else in the folder is left alone.
     """
+    from argus_cortex.fs import PathRefused, safe_join, safe_name
+
     removed = 0
     for name in names:
-        out_dir = dest / name
+        try:
+            # A person directory that is a symlink out of dest is not walked: pruning would delete files there.
+            out_dir = safe_join(
+                dest, safe_name(name, pattern=_EXPORT_PART, max_len=255, label="person"), label="person"
+            )
+        except PathRefused:
+            continue
         if not out_dir.is_dir():
             continue
         for path in out_dir.iterdir():

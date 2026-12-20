@@ -48,24 +48,80 @@ def _leads_inside(path: Path, root: Path) -> bool:
     folder it may not enter, a name too long) is not.
     """
     real_root = os.path.realpath(root, strict=True)
-    probe = path
-    for _ in range(_MAX_LINK_HOPS):
+    # ``abspath`` runs ``normpath``, which drops ``..`` before a symlink is followed.
+    # ``root/out/../x`` then looks like ``root/x`` while the OS lands beside the link's target.
+    pending = Path(path)
+    if not pending.is_absolute():
+        pending = Path.cwd() / pending
+    try:
+        landed = os.path.realpath(pending, strict=True)
+    except (FileNotFoundError, NotADirectoryError):
         try:
-            real = os.path.realpath(probe, strict=True)
-        except (FileNotFoundError, NotADirectoryError):  # a missing part, or a file where a folder would be
-            if probe.is_symlink():
-                # A write follows the link and creates its target, wherever that is.
-                target = Path(os.readlink(probe))
-                probe = target if target.is_absolute() else probe.parent / target
-                continue
-            if probe.parent == probe:
-                return False
-            probe = probe.parent
-            continue
+            landed = _landed(pending)
         except OSError:
-            return False  # the OS never confirmed the path is under the root
-        return real == real_root or real.startswith(real_root + os.sep)
-    return False  # dangling links that lead to each other: a loop the OS would refuse
+            return False
+    except OSError:
+        return False  # the OS never confirmed the path is under the root
+    return landed == real_root or landed.startswith(real_root + os.sep)
+
+
+def _landed(path: Path) -> str:
+    """Where a write through *path* would land, following each link before any later ``..``.
+
+    The path is made absolute without ``normpath``. Each component is applied to the
+    path resolved so far, so ``..`` climbs from the link target, not from the link's name.
+    A missing component stays in the result: creating it and continuing is where the write lands.
+    """
+    hops = 0
+
+    def resolve(path: Path, seen: set[str] | None = None) -> str:
+        nonlocal hops
+        pending = Path(path)
+        if not pending.is_absolute():
+            pending = Path.cwd() / pending
+        parts = pending.parts
+        current = Path(parts[0])
+        rest = list(parts[1:])
+        while rest:
+            part = rest.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                current = current.parent
+                continue
+            hops += 1
+            if hops > _MAX_LINK_HOPS:
+                raise OSError("too many links")
+            candidate = current / part
+            # Links already being followed stay visible across a ``..`` target. This component's
+            # own follows are not kept for later components, so naming a finished link again is not a loop.
+            chain = set(seen) if seen is not None else set()
+            while candidate.is_symlink():
+                key = str(candidate)
+                if key in chain:
+                    raise OSError("symlink loop")
+                chain.add(key)
+                hops += 1
+                if hops > _MAX_LINK_HOPS:
+                    raise OSError("too many links")
+                target = Path(os.readlink(candidate))
+                candidate = target if target.is_absolute() else candidate.parent / target
+                # Always walk the target component by component, so a link in the middle of it is
+                # followed before any later ``..``. Same hop count and in-progress links: a cycle is a loop.
+                candidate = Path(resolve(candidate, chain))
+            current = candidate
+        return os.path.normpath(current)
+
+    return resolve(path)
+
+
+def test_a_link_in_the_middle_of_a_link_target_is_followed(tmp_path: Path) -> None:
+    """``root/link -> root/dirlink/x`` with ``dirlink -> outside`` lands in ``outside/x``, not ``root/dirlink/x``."""
+    root, outside = _tree(tmp_path)
+    (root / "dirlink").symlink_to(outside)
+    (root / "link").symlink_to(root / "dirlink" / "x")
+    assert _landed(root / "link") == os.path.normpath(os.path.realpath(outside) + "/x")
+    assert not _leads_inside(root / "link", root)
 
 
 def test_a_dangling_link_is_judged_by_its_target(tmp_path: Path) -> None:
@@ -94,6 +150,22 @@ def test_an_error_other_than_a_missing_part_is_not_inside(tmp_path: Path, monkey
 
     monkeypatch.setattr(os.path, "realpath", refuse)
     assert not _leads_inside(root / "a" / "x.png", root)
+
+
+def test_a_symlink_loop_through_dotdot_is_an_oserror(tmp_path: Path) -> None:
+    """A link ``x/l -> ../x/l`` is ``OSError('symlink loop')``, not a ``RecursionError``.
+
+    Following a target that contains ``..`` recurses. That walk must keep the hop count and the
+    links already seen, or the same link is re-entered until Python's stack overflows (pack 813cf8dac0).
+    """
+    nest = tmp_path / "x"
+    nest.mkdir()
+    link = nest / "l"
+    link.symlink_to(Path("..") / "x" / "l")
+    with pytest.raises(OSError, match="symlink loop"):
+        _landed(link)
+    # realpath stops at the missing component; the oracle then has to follow the loop itself.
+    assert not _leads_inside(nest / "missing" / ".." / "l", nest)
 
 
 def test_the_oracle_follows_a_dangling_link_to_where_a_write_would_land(tmp_path: Path) -> None:
@@ -214,6 +286,26 @@ def test_a_glob_finds_no_image_outside_its_directory(tmp_path: Path, pattern: st
     root, _ = _tree(tmp_path)
     for found in _find_images(root, pattern, recursive=recursive):
         assert _leads_inside(found, root), f"{pattern!r} found {found}"
+
+
+def test_a_dotdot_after_a_symlink_is_judged_where_the_os_lands(tmp_path: Path) -> None:
+    """``root/out/../a/x.png`` follows ``out`` first, so ``..`` leaves the root (pack 9e59099962).
+
+    ``abspath`` would collapse that to ``root/a/x.png`` and call the escape inside.
+    """
+    root, _ = _tree(tmp_path)
+    escaped = root / "out" / ".." / "a" / "x.png"
+    assert os.path.realpath(escaped) != os.path.abspath(escaped)
+    assert not _leads_inside(escaped, root)
+    assert _leads_inside(root / "in" / ".." / "a" / "x.png", root)
+
+
+def test_a_missing_directory_does_not_hide_a_climb_out(tmp_path: Path) -> None:
+    """``root/missing/../../outside`` is outside: creating the missing directory and then climbing lands there."""
+    root, outside = _tree(tmp_path)
+    climbed = root / "missing" / ".." / ".." / outside.name / "secret.png"
+    assert not _leads_inside(climbed, root)
+    assert _leads_inside(root / "missing" / ".." / "a" / "x.png", root)
 
 
 def test_the_tree_these_properties_use_can_fail_them(tmp_path: Path) -> None:

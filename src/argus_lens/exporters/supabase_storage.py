@@ -22,12 +22,14 @@ There are two classes with the same methods: :class:`SupabaseThumbnailStore` for
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from argus_cortex.hashing import sha256_hex
+from PIL import Image
 
 from argus_lens.exporters.supabase import _delay
 
@@ -51,6 +53,39 @@ _KEY = re.compile(r"[0-9a-f]{64}")
 def thumbnail_key(data: bytes) -> str:
     """The storage key for *data*: the sha256 hex digest of the bytes."""
     return sha256_hex(data)
+
+
+_FORMAT = {"image/webp": "WEBP", "image/jpeg": "JPEG", "image/png": "PNG"}
+
+
+def without_metadata(data: bytes, content_type: str) -> bytes:
+    """*data* re-encoded with no EXIF, XMP or other metadata, or *data* unchanged if it is not an image.
+
+    The dataset drops location from the row. A thumbnail stored as the caller sent it can still carry the
+    GPS tags of the source photo, so :meth:`SupabaseThumbnailStore.put` stores these bytes and keys them.
+    Bytes Pillow cannot open are left alone: the bucket tests use a short stand-in, and a later reader
+    that cannot decode them learns nothing about where the photo was taken.
+
+    An image Pillow refuses as a decompression bomb is rejected, not stored as sent.
+    :class:`~PIL.Image.DecompressionBombError` is not an :class:`OSError`, so the guard below catches
+    it on its own: decoding the image would exhaust memory, and leaving the bytes unchanged would keep
+    the source photo's GPS.
+    """
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            fmt = _FORMAT[content_type]
+            if fmt == "JPEG" and image.mode not in ("RGB", "L"):
+                image = image.convert("RGB")
+            out = io.BytesIO()
+            image.save(out, format=fmt)
+            return out.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise ValueError(
+            "thumbnail exceeds Pillow's pixel limit (possible decompression bomb) and was refused"
+        ) from exc
+    except OSError:
+        return data
 
 
 def _checked_key(key: str) -> str:
@@ -122,8 +157,13 @@ class SupabaseThumbnailStore:
                 raise
 
     def put(self, data: bytes, content_type: str = "image/webp") -> str:
-        """Store *data* and return its key. Bytes that are already stored are left alone."""
-        key, content_type = thumbnail_key(data), _checked_type(content_type)
+        """Store *data* and return its key. Bytes that are already stored are left alone.
+
+        The stored bytes are re-encoded without metadata, and the key is the sha256 of those bytes.
+        """
+        content_type = _checked_type(content_type)
+        data = without_metadata(data, content_type)
+        key = thumbnail_key(data)
         files = self._client.storage.from_(self.bucket)
         try:
             self._send(lambda: files.upload(key, data, {"content-type": content_type}))
@@ -183,8 +223,13 @@ class AsyncSupabaseThumbnailStore:
                 raise
 
     async def put(self, data: bytes, content_type: str = "image/webp") -> str:
-        """Store *data* and return its key. Bytes that are already stored are left alone."""
-        key, content_type = thumbnail_key(data), _checked_type(content_type)
+        """Store *data* and return its key. Bytes that are already stored are left alone.
+
+        The stored bytes are re-encoded without metadata, and the key is the sha256 of those bytes.
+        """
+        content_type = _checked_type(content_type)
+        data = without_metadata(data, content_type)
+        key = thumbnail_key(data)
         files = self._client.storage.from_(self.bucket)
         try:
             await self._send(lambda: files.upload(key, data, {"content-type": content_type}))

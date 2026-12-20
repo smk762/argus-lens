@@ -95,6 +95,22 @@ async def _no_sleep_async(_seconds: float) -> None:
 # --- everywhere: the payload, the migration, retries against a fake client ---
 
 
+def test_cleanup_refuses_a_hosted_project_and_names_only_local_hashes() -> None:
+    """The stack fixture must not delete every asset, and must not run against a hosted project."""
+    with pytest.raises(RuntimeError, match="local stack"):
+        _require_local_stack("https://abc.supabase.co")
+    _require_local_stack("http://127.0.0.1:54321")
+    assert [asset.sha256 for asset, _ in _dataset()]
+
+
+def test_a_plain_create_function_is_still_required_to_be_revoked() -> None:
+    """``CREATE FUNCTION`` without ``OR REPLACE`` is still a function the migration must revoke."""
+    sql = "CREATE FUNCTION lens.example(datasets jsonb) LANGUAGE sql AS $$ SELECT 1 $$;"
+    created = re.findall(r"CREATE (?:OR REPLACE )?FUNCTION (lens\.\w+)\(([^)]*)\)", sql)
+    assert created == [("lens.example", "datasets jsonb")]
+    assert re.findall(r"CREATE OR REPLACE FUNCTION (lens\.\w+)\(([^)]*)\)", sql) == []
+
+
 def test_columns_are_the_keys_of_the_rows_a_caption_becomes() -> None:
     """The column lists the function's SQL is built from are exactly what ``result_to_rows`` produces."""
     for table, rows in _all_rows()[0].as_dict().items():
@@ -142,7 +158,7 @@ def test_checked_in_migration_is_the_generated_one() -> None:
     assert "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;" in sql
     assert "ALTER TABLE lens.caption_embedding ENABLE ROW LEVEL SECURITY;" in sql
     # Every function the migration creates, found in the SQL itself, is revoked from the API roles.
-    created = re.findall(r"CREATE OR REPLACE FUNCTION (lens\.\w+)\(([^)]*)\)", sql)
+    created = re.findall(r"CREATE (?:OR REPLACE )?FUNCTION (lens\.\w+)\(([^)]*)\)", sql)
     assert len(created) >= 4, created
     for name, args in created:
         types = ", ".join(arg.split()[1] for arg in args.split(",") if arg.strip())
@@ -427,10 +443,27 @@ def stack(request):
     exporter.close()
 
 
+def _require_local_stack(url: str | None) -> None:
+    """Refuse a cleanup that is not aimed at a loopback Supabase. A hosted project is never this test's to empty."""
+    from urllib.parse import urlparse
+
+    host = urlparse(url or "").hostname
+    if host not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError(
+            f"refusing to delete lens.asset unless LENS_TEST_SUPABASE_URL is a local stack, not {host!r}"
+        )
+
+
 def _empty(exporter: _Exporter) -> None:
-    """Delete every asset; captions, variants and fragments go with them (ON DELETE CASCADE)."""
+    """Delete the assets this file's dataset writes; captions, variants and fragments go with them.
+
+    Only those hashes, and only on a local stack. A ``neq`` on every non-empty sha256 would wipe whatever else
+    the target database held.
+    """
+    _require_local_stack(URL)
     client = exporter._exporter._client
-    exporter.run(client.schema("lens").table("asset").delete(returning="minimal").neq("sha256", "").execute())
+    hashes = [asset.sha256 for asset, _ in _dataset()]
+    exporter.run(client.schema("lens").table("asset").delete(returning="minimal").in_("sha256", hashes).execute())
 
 
 @needs_stack

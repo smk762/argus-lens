@@ -39,6 +39,11 @@ This ADR replaces the `/admin/unload` line of ADR 0009's decision; the rest of 0
 
 ## Decision
 
+Unsafe, and not the current decision. A loopback bind is not proof that nothing off the machine can reach the
+route: a reverse proxy, tunnel or port forwarder on the same host arrives as loopback. [ADR 0019](0019-always-require-the-admin-token-for-admin-unload.md)
+requires `ARGUS_ADMIN_TOKEN` on every bind, including loopback, and supersedes this one. The text below records
+the decision it replaced.
+
 - `create_app(admin_open_without_token=False)` builds `/admin/unload` on `argus_cortex.auth.bearer` with
   `open_when_unset=admin_open_without_token`. With `ARGUS_ADMIN_TOKEN` unset the route answers `503` (cortex's
   "not configured, so this route is closed"); with it set, a missing or wrong token is a `401`, as before.

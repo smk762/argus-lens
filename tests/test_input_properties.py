@@ -134,23 +134,29 @@ def test_an_inline_image_round_trips_through_a_data_uri(before: list[dict], payl
 
 @given(payload=st.binary(min_size=1, max_size=120), data=st.data())
 def test_an_inline_image_over_the_cap_is_413(payload: bytes, data: Any) -> None:
-    """Bytes up to the cap round-trip; past it (rounded up to a whole base64 group) the answer is 413, undecoded."""
+    """Bytes up to the decoded cap round-trip; past it the answer is 413.
+
+    The character budget rounds the cap up to a whole base64 group, so a payload in ``(cap, whole_groups]``
+    still fits that budget. It is refused on the decoded size. Only a payload past the character budget is
+    refused before a decoded copy is allocated.
+    """
     compat = _compat()
     cap = data.draw(st.integers(1, len(payload) + 6), label="cap")
     part = {"type": "image_url", "image_url": {"url": data.draw(data_uris(payload))}}
-    whole_groups = 3 * ((cap + 2) // 3)  # the cap is checked on the base64 text, which counts in groups of 3 bytes
+    whole_groups = 3 * ((cap + 2) // 3)  # the character budget, which counts in groups of 3 bytes
     with (
         mock.patch.object(compat, "MAX_IMAGE_BYTES", cap),
         mock.patch.object(compat, "_MAX_B64_CHARS", 4 * ((cap + 2) // 3)),
         mock.patch.object(compat.base64, "b64decode", wraps=base64.b64decode) as decode,
     ):
-        if len(payload) <= whole_groups:
+        if len(payload) <= cap:
             assert compat._extract_image_bytes([part]) == payload
             return
         with pytest.raises(Exception) as refused:  # noqa: B017 - _refusal checks the type and the envelope
             compat._extract_image_bytes([part])
         assert _refusal(refused.value) == (413, "image_too_large")
-        assert not decode.called, "an oversized image is refused before its decoded copy is allocated"
+        if len(payload) > whole_groups:
+            assert not decode.called, "an oversized image is refused before its decoded copy is allocated"
 
 
 @given(before=image_free_parts, url=remote_urls, after=content_lists)

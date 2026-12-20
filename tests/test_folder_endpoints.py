@@ -301,6 +301,16 @@ def test_folders_browse(tmp_path: Path) -> None:
     assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
 
 
+def test_folders_browse_answers_with_the_confined_relative_path(tmp_path: Path) -> None:
+    """The path in the answer is the directory under the root, not the raw query (``..`` included)."""
+    _png(tmp_path / "personA" / "01.jpg")
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
+    body = client.get("/folders", params={"path": "personA/../personA"}).json()
+    assert body["path"] == "personA"
+    assert body["parent"] == ""
+    assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
+
+
 def test_folders_browse_discloses_no_absolute_server_path(tmp_path: Path) -> None:
     """GET /folders answers with root-relative paths only: neither the root nor any folder's absolute path."""
     _png(tmp_path / "personA" / "sub" / "01.jpg")

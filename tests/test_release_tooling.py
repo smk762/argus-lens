@@ -160,6 +160,7 @@ def test_publish_all_needs_a_named_acknowledgement_and_warns(target: str) -> Non
     assert "secret (service-role) key" in acked.stderr
     assert "stock postgres login" in acked.stderr
     pinned = _make(target, "SUPABASE_NETWORK=lens-local")
+    assert pinned.returncode == 0, pinned.stderr
     assert "WARNING" not in pinned.stderr
 
 

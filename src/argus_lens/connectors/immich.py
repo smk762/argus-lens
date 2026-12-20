@@ -140,7 +140,9 @@ class ImmichSource(_ImmichClient):
 
         Immich 2 lists them in ``GET /api/albums/{id}``. Immich 3 dropped
         ``assets`` from that answer, so there they are read by searching for
-        the album (:meth:`_search_album_assets`).
+        the album (:meth:`_search_album_assets`). That search is bounded by
+        ``assetCount``; a missing or null count raises ``KeyError`` rather
+        than being read as an empty album.
         """
         resp = self._http.get(
             self._url(f"/api/albums/{quote(album_id, safe='')}"),
@@ -150,7 +152,13 @@ class ImmichSource(_ImmichClient):
         album = resp.json()
         assets = album.get("assets")
         if assets is None:
-            assets = self._search_album_assets(album_id, int(album.get("assetCount") or 0))
+            # Coercing a missing count to 0 skips the search and returns [], so a caption run processes nothing
+            # and reports success, and the bound that refuses an unbounded search never runs.
+            if album.get("assetCount") is None:
+                raise KeyError(
+                    f"album {album_id!r} has no assetCount; refusing to treat a missing count as an empty album"
+                )
+            assets = self._search_album_assets(album_id, int(album["assetCount"]))
         return [
             {"id": asset["id"], "name": asset.get("originalFileName") or asset["id"]}
             for asset in assets
