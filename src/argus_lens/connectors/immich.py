@@ -9,6 +9,7 @@ push keywords/description back (or fall back to ``XmpSink``).
 from __future__ import annotations
 
 import io
+import os
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
@@ -21,6 +22,10 @@ from argus_lens.connectors.base import AssetRef
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
 MAX_REDIRECTS = 5
+# A batch run holds one original per in-flight fetch. This bounds that buffer (same order as the upload and
+# URL-fetch caps). Override with IMMICH_MAX_ORIGINAL_BYTES for larger legitimate originals.
+DEFAULT_MAX_ORIGINAL_BYTES = 50 * 1024 * 1024
+_READ_CHUNK = 64 * 1024
 # The Immich tag lens attaches to every asset it writes a description to. It is how a later run tells its own
 # caption from one a person wrote, and how a person filters lens's captions in Immich.
 LENS_TAG = "argus-lens"
@@ -28,6 +33,51 @@ LENS_TAG = "argus-lens"
 
 class AlbumListingMismatch(ValueError):
     """Immich answered an album's asset listing with more assets than the album holds."""
+
+
+class OriginalTooLarge(ValueError):
+    """An Immich original is larger than the configured download cap."""
+
+
+def _max_original_bytes() -> int:
+    """The original-download cap: ``IMMICH_MAX_ORIGINAL_BYTES``, else :data:`DEFAULT_MAX_ORIGINAL_BYTES`."""
+    raw = os.environ.get("IMMICH_MAX_ORIGINAL_BYTES", "").strip()
+    if not raw:
+        return DEFAULT_MAX_ORIGINAL_BYTES
+    try:
+        limit = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"IMMICH_MAX_ORIGINAL_BYTES must be a positive integer, got {raw!r}") from exc
+    if limit <= 0:
+        raise ValueError(f"IMMICH_MAX_ORIGINAL_BYTES must be a positive integer, got {raw!r}")
+    return limit
+
+
+def _read_capped(resp: httpx.Response, limit: int, asset_id: str) -> bytes:
+    """Stream *resp*'s body and stop once it exceeds *limit* bytes.
+
+    A declared ``Content-Length`` over the cap is refused before any body bytes
+    are kept. A missing or understated length is still enforced while reading,
+    so a chunked or lying body cannot grow without bound. The read size is at
+    most one chunk past the cap; the overflow is not retained.
+    """
+    raw_length = resp.headers.get("content-length")
+    if raw_length is not None and raw_length.strip():
+        try:
+            announced = int(raw_length)
+        except ValueError:
+            announced = None
+        if announced is not None and announced > limit:
+            raise OriginalTooLarge(f"asset {asset_id!r} original is {announced} bytes, over the {limit} byte limit")
+    parts: list[bytes] = []
+    total = 0
+    # Chunk no larger than the cap, so a small limit still stops before the next transport read fills a big buffer.
+    for chunk in resp.iter_bytes(chunk_size=min(_READ_CHUNK, limit)):
+        if total + len(chunk) > limit:
+            raise OriginalTooLarge(f"asset {asset_id!r} original exceeds the {limit} byte limit")
+        parts.append(chunk)
+        total += len(chunk)
+    return b"".join(parts)
 
 
 class _ImmichClient:
@@ -241,18 +291,25 @@ class ImmichSource(_ImmichClient):
         httpx strips only ``Authorization`` on a cross-origin hop and would
         forward the custom ``x-api-key`` header, so the key is sent only while
         the target keeps the base URL's scheme, host and port.
+
+        The body is streamed and refused (:class:`OriginalTooLarge`) once it
+        exceeds the configured maximum (:func:`_max_original_bytes`), so one
+        huge original — or a misbehaving redirect target — cannot exhaust
+        memory in a batch run.
         """
         base = httpx.URL(self._base_url)
         url = httpx.URL(self._url(self._asset_path(ref.id, "/original")))
         headers = self._headers(accept="*/*")
+        limit = _max_original_bytes()
         for _ in range(MAX_REDIRECTS + 1):
-            resp = self._http.get(url, headers=headers, follow_redirects=False)
-            if not resp.is_redirect:
+            with self._http.stream("GET", url, headers=headers, follow_redirects=False) as resp:
+                if resp.is_redirect:
+                    url = url.join(resp.headers["location"])
+                    if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+                        headers = {"Accept": "*/*"}
+                    continue
                 resp.raise_for_status()
-                return resp.content
-            url = url.join(resp.headers["location"])
-            if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
-                headers = {"Accept": "*/*"}
+                return _read_capped(resp, limit, ref.id)
         raise httpx.TooManyRedirects(f"more than {MAX_REDIRECTS} redirects fetching asset {ref.id!r}")
 
     def fetch_image(self, ref: AssetRef) -> Image.Image:
