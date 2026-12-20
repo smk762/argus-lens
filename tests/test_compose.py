@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from argus_lens.gpu.lock_dir import world_writable_setup
+
 yaml = pytest.importorskip("yaml")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -198,10 +200,51 @@ def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:
 
 @pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example", "docs/gpu-sharing.md"])
 def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> None:
-    """The setup steps create /run/argus-gpu for the argus group (2770) by tmpfiles.d, never 1777 (cortex ADR-0014)."""
+    """The setup steps create /run/argus-gpu for the argus group (2770) by tmpfiles.d, never world-writable (ADR-0014)."""
     text = (ROOT / name).read_text()
-    assert not re.search(r"install\s+-d\s+-m\s+1777", text), f"{name} still says to create it 1777"
+    offending = world_writable_setup(text)
+    assert offending is None, f"{name} still says to create it world-writable: {offending}"
     assert "d /run/argus-gpu 2770 root argus -" in text
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "install -d -m 1777 /run/argus-gpu",
+        "install -d -m 0777 /run/argus-gpu",
+        "install -d -m 777 /run/argus-gpu",
+        "install -d -m1777 /run/argus-gpu",
+        "install -d --mode=1777 /run/argus-gpu",
+        "sudo install -d -m 1777 /tmp/argus-gpu",
+        "mkdir -m 1777 /run/argus-gpu",
+        "mkdir -p --mode=0777 /run/argus-gpu",
+        "chmod 1777 /run/argus-gpu",
+        "chmod 0777 /run/argus-gpu",
+        "chmod 777 /run/argus-gpu",
+        "chmod -R 666 /run/argus-gpu",
+        "chmod 707 /run/argus-gpu",
+    ],
+)
+def test_world_writable_setup_spellings_are_caught(snippet: str) -> None:
+    """Other spellings of 1777, and any mode with the other-write bit, are the same violation."""
+    assert world_writable_setup(snippet), snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "d /run/argus-gpu 2770 root argus -",
+        "install -d -m 2770 /run/argus-gpu",
+        "chmod 2770 /run/argus-gpu",
+        "chmod 755 /run/argus-gpu",
+        "chmod 640 /run/argus-gpu/argus-gpu.lock",
+        "A world-writable directory (the old `/tmp/argus-gpu`, mode `1777`) is refused",
+        "Not 1777: in a world-writable directory any local account could plant the lock",
+    ],
+)
+def test_group_only_modes_and_prose_are_not_flagged_world_writable(snippet: str) -> None:
+    """2770 and a prose mention of 1777 are not a world-writable setup command."""
+    assert world_writable_setup(snippet) is None
 
 
 def test_the_gpu_lock_directory_defaults_to_run() -> None:
