@@ -89,9 +89,6 @@ def _landed(path: Path) -> str:
             if part == "..":
                 current = current.parent
                 continue
-            hops += 1
-            if hops > _MAX_LINK_HOPS:
-                raise OSError("too many links")
             candidate = current / part
             # Links already being followed stay visible across a ``..`` target. This component's
             # own follows are not kept for later components, so naming a finished link again is not a loop.
@@ -166,6 +163,32 @@ def test_a_symlink_loop_through_dotdot_is_an_oserror(tmp_path: Path) -> None:
         _landed(link)
     # realpath stops at the missing component; the oracle then has to follow the loop itself.
     assert not _leads_inside(nest / "missing" / ".." / "l", nest)
+
+
+def test_ordinary_components_are_not_counted_as_link_hops(tmp_path: Path) -> None:
+    """A deep path, or a ``..`` link that re-walks it, is not ``too many links``.
+
+    ELOOP counts symlink follows only. Counting every component raised that error for a
+    legitimate path once the prefix was deep, or a relative link was followed and the
+    absolute prefix walked again (pack 4fa253b693).
+    """
+    root = tmp_path / "root"
+    deep = root
+    for i in range(_MAX_LINK_HOPS + 1):
+        deep = deep / f"d{i}"
+    deep.mkdir(parents=True)
+    missing = deep / "new.png"
+    assert Path(_landed(missing)) == Path(os.path.realpath(deep)) / "new.png"
+    assert _leads_inside(missing, root)
+
+    # One relative link: resolving ``..`` re-walks the absolute prefix component by component.
+    nest = root / "nest"
+    for i in range(_MAX_LINK_HOPS // 2 + 2):
+        nest = nest / f"n{i}"
+    nest.mkdir(parents=True)
+    (nest / "via").symlink_to(Path("..") / "landed.txt")
+    assert Path(_landed(nest / "via")) == Path(os.path.realpath(nest.parent)) / "landed.txt"
+    assert _leads_inside(nest / "via", root)
 
 
 def test_the_oracle_follows_a_dangling_link_to_where_a_write_would_land(tmp_path: Path) -> None:
