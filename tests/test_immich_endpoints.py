@@ -567,6 +567,52 @@ def test_immich_caption_stream_unknown_asset_ids_is_404(immich_env, album_assets
     assert "ghost" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("album", [{"id": "al1"}, {"id": "al1", "assetCount": None}], ids=["missing", "null"])
+def test_immich_caption_stream_missing_asset_count_is_not_an_empty_success(immich_env, monkeypatch, album) -> None:
+    """A caption run must fail when Immich lists the album without an assetCount.
+
+    The failing input is ``GET /api/albums/{id}`` (no ``assets``, missing or null ``assetCount``).
+    ``list_album_assets`` used to coerce that to 0 and return [], so ``POST /immich/caption/stream`` completed
+    with nothing captioned and reported success.
+    """
+
+    class _Resp:
+        """Canned album JSON from the fake Immich client."""
+
+        status_code = 200
+        is_redirect = False
+
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def json(self) -> dict:
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _Client:
+        """Immich HTTP client that answers the album GET and must not be searched."""
+
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def get(self, url: str, headers: dict | None = None, **kwargs: object) -> _Resp:
+            return _Resp(album)
+
+        def post(self, *args: object, **kwargs: object) -> _Resp:
+            raise AssertionError("search must not run without an assetCount")
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("argus_lens.connectors.immich.httpx.Client", _Client)
+    resp = _client().post("/immich/caption/stream", json={"album_id": "al1"})
+    assert resp.status_code == 502
+    assert "KeyError" in resp.json()["detail"]
+    assert "complete" not in resp.text
+
+
 def test_immich_caption_stream_closes_the_clients_when_listing_fails_unexpectedly(immich_env, monkeypatch) -> None:
     """An album listing that fails with something outside _IMMICH_UPSTREAM_ERRORS (a TypeError on a payload of the
     wrong shape) still closes the source and the sink, not only an HTTPException (audit pack-argus-lens-b0c3091447)."""
