@@ -8,7 +8,7 @@ For fresh hosts or isolated deployment with GPU passthrough. No pip install need
 docker compose up
 ```
 
-This builds a CUDA 12.6 base image (Ubuntu 24.04, Python 3.12), installs all extras into it, and runs `argus-lens serve` on port 8080. The image distrusts emSign ECC Root CA - G3 and the Comodo AAA cross-sign in the system trust store, and installs hash-pinned pip 26.2.2 before project dependencies. Rebuild without layer cache after pulling these Dockerfiles (`docker build --no-cache`, or `docker compose build --no-cache`).
+This builds a CUDA 12.6 base image (Ubuntu 24.04, Python 3.13 from uv), installs all extras into it, and runs `argus-lens serve` on port 8080. The image distrusts emSign ECC Root CA - G3 and the Comodo AAA cross-sign in the system trust store, and installs hash-pinned pip 26.2.2 before project dependencies. Rebuild without layer cache after pulling these Dockerfiles (`docker build --no-cache`, or `docker compose build --no-cache`).
 
 ## Standalone image (GHCR)
 
