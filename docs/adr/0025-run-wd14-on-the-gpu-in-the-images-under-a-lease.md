@@ -51,4 +51,4 @@ standalone image, which has no system CUDA, ran WD14 on the CPU.
   `estimate_footprint_mb("wd14")` is 1500, which a hybrid that leases WD14 alone asks for, and the default hybrid's
   4000 includes it.
 - A `wd14`-only request now waits for the GPU like any other local backend.
-- The images are about 270 MB larger.
+- The images are about 0.7 GB larger (the standalone image went from 10.2 GB to 10.9 GB).
