@@ -59,6 +59,8 @@ you pick ([ADR 0024](adr/0024-write-prose-as-the-immich-description.md)).
 
 Lens tells its own descriptions apart by the Immich tag `argus-lens`, which it attaches with every description it writes (you can also filter on it in Immich). An asset that is left alone comes back as a `skipped` line with the reason, before any captioning, and the final line counts them. If lens can't read an asset's current description, it writes nothing to that asset.
 
+A caption takes a while, so lens reads the description again just before writing (except under `overwrite`). One that appeared meanwhile, or lost its `argus-lens` tag, is kept: the line is `skipped` and still carries the computed caption. A failed second read writes nothing.
+
 Two things to know:
 
 - Descriptions written by lens 0.18 or earlier carry no `argus-lens` tag, so they count as a person's, and lens can't tell the two apart: `overwrite` replaces both. Run once with `overwrite` only over an album where lens wrote every description. Where a person wrote some of them, add the `argus-lens` tag in Immich to the assets lens captioned and run with the default `refresh`, which re-captions the tagged assets and leaves the rest alone.

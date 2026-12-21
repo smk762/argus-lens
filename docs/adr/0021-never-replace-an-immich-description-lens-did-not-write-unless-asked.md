@@ -65,10 +65,6 @@ How new uploads get captioned (#256 asked whether this belongs in the server or 
   kept asset is a `{skipped: <why>}` progress line and costs no caption; the `complete` line gains `skipped`.
   An answer without `exifInfo`, or a failed read, is an error line and nothing is written. `overwrite` reads
   nothing.
-- That read is stale by the time the caption is ready, so the same rule is applied again immediately before
-  `PUT /api/assets/{id}`. A description that appeared, or a lens tag that was removed, during the caption is
-  not written; the line is `skipped` and still carries the caption that was computed. A failed re-read writes
-  nothing. `overwrite` still reads nothing.
 - With `write_back` off nothing is written, so the mode does not apply and every asset is captioned.
 - The scope is one of `album_id` or `library: true`, never inferred: a missing or empty album is a `400`, not the
   whole library. `since` (ISO 8601) limits a library run to assets updated after it.

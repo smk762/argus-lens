@@ -12,6 +12,5 @@ concurrency:
 
 jobs:
   import-contracts:
-    # lint-imports over .importlinter. Same caller shape as ci.yml / suite.yml, and the same pin:
-    # argus-ci v1.0.0 (commit 9e68932e) ships this reusable workflow.
+    # lint-imports over .importlinter. Same caller shape as ci.yml / suite.yml, and the same pin.
     uses: smk762/argus-ci/.github/workflows/import-contracts.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0

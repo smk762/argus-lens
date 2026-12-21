@@ -52,8 +52,7 @@ into ADR 0017.
   deterministic captions, and a connection failure starts the unavailable cooldown (default 60s) so later images
   skip the endpoint. Verify (`Reconciler.reconcile`) logs `reconcile_verify_failed`, counts the error and leaves the
   prose; the caption does not fail. A folder walk and an Immich album record that image's error and continue;
-  `/caption/batch` does not catch it, so one dead grant aborts the batch. Captions already produced in that
-  request are discarded: the handler returns them only after every image has been captioned.
+  `/caption/batch` does not catch it, so one dead grant aborts the batch.
 - ADR 0017's unleased call while iris is unreachable stays, as a chosen exception to the suite rule that every GPU
   job goes through iris. Each such call logs a warning (`test_remote_leases`).
 - Checked by `test_adr_0022::test_adr_0022_documents_services_cache_staleness_and_unreachable_grant`, which holds this
