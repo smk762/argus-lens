@@ -63,5 +63,7 @@ USER lens
 
 EXPOSE 8100
 # Folder browsing/captioning is confined to this root — mount your images here.
-ENV ARGUS_LENS_SOURCE_PATH=/data
+# The old name on purpose: ARGUS_LENS_SOURCE_PATH is read first, so an image default under that name would
+# override a `-e LENS_SOURCE_PATH=...` from before the rename.
+ENV LENS_SOURCE_PATH=/data
 CMD ["argus-lens", "serve", "--host", "0.0.0.0", "--port", "8100", "--cors"]

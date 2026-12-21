@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from argus_cortex.hashing import sha256_hex
-from PIL import Image
+from PIL import Image, ImageOps
 
 from argus_lens.exporters.supabase import _delay
 
@@ -59,12 +59,16 @@ _FORMAT = {"image/webp": "WEBP", "image/jpeg": "JPEG", "image/png": "PNG"}
 
 
 def without_metadata(data: bytes, content_type: str) -> bytes:
-    """*data* re-encoded with no EXIF, XMP or other metadata, or *data* unchanged if it is not an image.
+    """*data* re-encoded with no EXIF, XMP, comment or other metadata, or *data* unchanged if it is not an image.
+
+    An EXIF orientation is applied to the pixels first, so dropping the tag does not turn the thumbnail on its
+    side. The colour profile and transparency are kept: they say how to draw the image, not where it was taken.
 
     The dataset drops location from the row. A thumbnail stored as the caller sent it can still carry the
     GPS tags of the source photo, so :meth:`SupabaseThumbnailStore.put` stores these bytes and keys them.
-    Bytes Pillow cannot open are left alone: the bucket tests use a short stand-in, and a later reader
-    that cannot decode them learns nothing about where the photo was taken.
+    Bytes Pillow cannot open are left alone: the bucket tests use a short stand-in. An image it opens but
+    cannot decode (a truncated file, say) is refused with :class:`ValueError`, because its header can still
+    hold the GPS tags.
 
     A *content_type* with no format mapping is refused with :class:`ValueError` before the bytes are
     opened. Looking it up only after a decode would raise :class:`KeyError`, which this function does
@@ -79,19 +83,26 @@ def without_metadata(data: bytes, content_type: str) -> bytes:
     if fmt is None:
         raise ValueError(f"Unsupported thumbnail type: {content_type!r}. Choose from: {', '.join(THUMBNAIL_TYPES)}")
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-            if fmt == "JPEG" and image.mode not in ("RGB", "L"):
-                image = image.convert("RGB")
-            out = io.BytesIO()
-            image.save(out, format=fmt)
-            return out.getvalue()
+        opened = Image.open(io.BytesIO(data))
     except Image.DecompressionBombError as exc:
         raise ValueError(
             "thumbnail exceeds Pillow's pixel limit (possible decompression bomb) and was refused"
         ) from exc
     except OSError:
         return data
+    try:
+        with opened:
+            opened.load()
+            image = ImageOps.exif_transpose(opened)
+            if fmt == "JPEG" and image.mode not in ("RGB", "L"):
+                image = image.convert("RGB")
+            # Pillow's writers copy some of ``info`` into the file (the JPEG comment, for one).
+            image.info = {k: v for k, v in image.info.items() if k in ("icc_profile", "transparency")}
+            out = io.BytesIO()
+            image.save(out, format=fmt)
+            return out.getvalue()
+    except (OSError, SyntaxError) as exc:
+        raise ValueError("thumbnail could not be decoded, so its metadata cannot be stripped") from exc
 
 
 def _checked_key(key: str) -> str:

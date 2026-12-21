@@ -117,6 +117,33 @@ def test_a_decompression_bomb_is_refused_before_upload() -> None:
     assert storage.uploaded == b""
 
 
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_stripped_thumbnail_is_upright_and_carries_no_metadata(fmt: str) -> None:
+    """The orientation tag is applied to the pixels before it is dropped, and a comment does not survive."""
+    from PIL import Image
+
+    raw = io.BytesIO()
+    image = Image.new("RGB", (40, 20), "red")
+    exif = image.getexif()
+    exif[0x0112] = 6  # rotate 90 degrees to view
+    image.save(raw, format=fmt, exif=exif, comment=b"home address")
+    stored = without_metadata(raw.getvalue(), f"image/{fmt.lower()}")
+    with Image.open(io.BytesIO(stored)) as out:
+        assert out.size == (20, 40)
+        assert not out.getexif()
+        assert "comment" not in out.info
+
+
+def test_a_truncated_thumbnail_is_refused_not_stored_with_its_tags() -> None:
+    """An image Pillow identifies but cannot decode may still hold GPS tags in its header."""
+    from PIL import Image
+
+    raw = io.BytesIO()
+    Image.effect_noise((200, 200), 90).save(raw, format="JPEG")
+    with pytest.raises(ValueError, match="could not be decoded"):
+        without_metadata(raw.getvalue()[: len(raw.getvalue()) // 2], "image/jpeg")
+
+
 def test_unmapped_content_type_is_refused_before_decode() -> None:
     """A content type missing from the format map is a ValueError, not a KeyError after the image is decoded."""
     from PIL import Image

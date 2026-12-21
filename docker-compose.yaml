@@ -35,7 +35,7 @@ services:
       # A ARGUS_LENS_WD14_MODEL_REPO outside the five pinned v3 repos is refused without both digests.
       - ARGUS_LENS_WD14_MODEL_SHA256=${ARGUS_LENS_WD14_MODEL_SHA256:-${WD14_MODEL_SHA256:-}}
       - ARGUS_LENS_WD14_TAGS_SHA256=${ARGUS_LENS_WD14_TAGS_SHA256:-${WD14_TAGS_SHA256:-}}
-      # LLM refinement of assembled captions (unset ARGUS_LENS_REFINE_MODEL = off).
+      # LLM refinement of assembled captions (on by default; ARGUS_LENS_REFINE=off turns it off).
       - ARGUS_LENS_REFINE_MODEL=${ARGUS_LENS_REFINE_MODEL:-${ARGUS_REFINE_MODEL:-}}
       - ARGUS_LENS_REFINE_BASE_URL=${ARGUS_LENS_REFINE_BASE_URL:-${ARGUS_REFINE_BASE_URL:-}}
       - ARGUS_LENS_REFINE_API_KEY=${ARGUS_LENS_REFINE_API_KEY:-${ARGUS_REFINE_API_KEY:-}}

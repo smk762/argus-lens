@@ -385,7 +385,7 @@ IMMICH_URL = Setting(
 )
 IMMICH_API_KEY = Setting("IMMICH_API_KEY", "An Immich API key.", secret=True, section=_IMMICH)
 IMMICH_MAX_ORIGINAL_BYTES = Setting(
-    "IMMICH_MAX_ORIGINAL_BYTES", "Cap on one downloaded original, in bytes. Unset: 100 MiB.", section=_IMMICH
+    "IMMICH_MAX_ORIGINAL_BYTES", "Cap on one downloaded original, in bytes. Unset: 50 MiB.", section=_IMMICH
 )
 
 SETTINGS = (
