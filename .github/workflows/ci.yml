@@ -27,6 +27,10 @@ jobs:
     # existing ones are in .suite-rules-baseline.json, which may only shrink.
     uses: smk762/argus-ci/.github/workflows/suite-rules.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
 
+  branch-rules:
+    # CLAUDE.md "Branches": PRs into main only from dev, main never ahead of dev, no main-only commits.
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
+
   torch:
     # The RAM++ port's checkpoint layout and the vocabulary-pack tensor shapes are only testable
     # with torch, which the shared job doesn't install (#130). CPU wheels keep this to ~200 MB;

@@ -97,6 +97,15 @@ def test_make_helper_drops_an_outer_makes_flags(monkeypatch, name: str) -> None:
     assert "Entering directory" not in ran.stdout + ran.stderr
 
 
+def test_ci_workflow_checks_branch_rules() -> None:
+    """CI invokes the pinned argus-ci branch-rules reusable workflow."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    uses = workflow["jobs"]["branch-rules"]["uses"]
+    prefix = "smk762/argus-ci/.github/workflows/branch-rules.yml@"
+    assert uses.startswith(prefix), uses
+    assert re.fullmatch(r"[0-9a-f]{40}", uses.removeprefix(prefix)), uses
+
+
 # A publish command, not the bare word "supabase": the target name contains it, and make echoes recipe
 # lines, so that substring both false-fails on a banner and misses a docker command (pack 412f719d50).
 _PUBLISH_INVOCATION = re.compile(
