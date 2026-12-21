@@ -4,7 +4,7 @@ Lens can write captions to Postgres as a small relational dataset, so they can b
 (issue [#161](https://github.com/smk762/argus-lens/issues/161)). The file exporters (txt, JSON/JSONL, CSV) are
 unchanged.
 
-This is not the cortex lineage store. Lineage (`LENS_RECORD_LINEAGE=1`) is the replay tape: one `caption` row with
+This is not the cortex lineage store. Lineage (`ARGUS_LENS_RECORD_LINEAGE=1`) is the replay tape: one `caption` row with
 its variants in a JSON column, in `public`. The dataset export is normalised for querying and lives in its own
 `lens` schema, so both can share a database.
 
@@ -52,10 +52,12 @@ Notes:
 - **`subject_count`, `refine_model`, `camera` and `taken_at` are copies** of `metadata.subjects.count`,
   `metadata.refine.model` and the EXIF fields, lifted into columns for filters and aggregates. They are `NULL` when
   the source has no value.
-- **Location is never written.** EXIF keys containing `gps`, `latitude`, `longitude`, `altitude`, `location` or
-  `geotag`, and keys whose field name is `lat`, `lon`, `lng`, `alt`, `city`, `state`, `country`, `sublocation`,
-  `countryname`, `countrycode`, `provincestate` or `province`, bare or namespaced (`IPTC:City`,
-  `Xmp.photoshop.City`), are dropped at any depth before a row is built.
+- **Location is never written.** EXIF keys containing `gps`, `latitude`, `longitude`, `altitude`, `location`,
+  `geotag`, `address`, `postal` or `coordinate`, and keys whose field name is `lat`, `lon`, `lng`, `alt`, `city`,
+  `state`, `country`, `sublocation`, `countryname`, `countrycode`, `provincestate`, `province`, `zip`, `zipcode`
+  or `timezone`, bare or namespaced (`IPTC:City`, `Xmp.photoshop.City`, `IPTC:PostalCode`, `XMP:Address`), are
+  dropped at any depth before a row is built. That scrub is `asset.exif` only. `caption.metadata` is the caption
+  result (subjects, refine, buckets), not a copy of the EXIF, and is stored as the caption produced it.
 - **`asset.name` is not unique.** Two different images can share a file name; `sha256` is the identity.
 - **Every table and column carries a `COMMENT ON`** saying what it holds and how to filter it (which version
   is the first caption, which rows are tags and which prose). `psql`'s `\d+` shows them, and so does Supabase's

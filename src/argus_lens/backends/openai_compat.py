@@ -17,13 +17,19 @@ from __future__ import annotations
 
 import base64
 import io
-import os
 from typing import Any
 
 from argus_cortex.backends import RemoteBackend, RemoteProvider
 from PIL import Image
 
 from argus_lens.backends.base import CloudBackend
+from argus_lens.declared import (
+    OPENAI_COMPAT_API_KEY,
+    OPENAI_COMPAT_BASE_URL,
+    OPENAI_COMPAT_MAX_SIDE,
+    OPENAI_COMPAT_MODEL,
+    OPENAI_COMPAT_PROMPT,
+)
 
 _DEFAULT_BASE_URL = "http://localhost:11434/v1"  # Ollama default
 _DEFAULT_MODEL = "llava"
@@ -122,12 +128,12 @@ class OpenAICompatBackend(CloudBackend):
     The endpoint and model are resolved from (in order) constructor arguments,
     environment variables, then defaults:
 
-    * ``base_url`` / ``ARGUS_OPENAI_COMPAT_BASE_URL`` (default Ollama localhost)
-    * ``model_id`` / ``ARGUS_OPENAI_COMPAT_MODEL`` (default ``llava``)
-    * ``api_key`` / ``ARGUS_OPENAI_COMPAT_API_KEY`` (optional)
-    * ``prompt`` / ``ARGUS_OPENAI_COMPAT_PROMPT`` — a ``PROMPT_PRESETS`` name
+    * ``base_url`` / ``ARGUS_LENS_OPENAI_COMPAT_BASE_URL`` (default Ollama localhost)
+    * ``model_id`` / ``ARGUS_LENS_OPENAI_COMPAT_MODEL`` (default ``llava``)
+    * ``api_key`` / ``ARGUS_LENS_OPENAI_COMPAT_API_KEY`` (optional)
+    * ``prompt`` / ``ARGUS_LENS_OPENAI_COMPAT_PROMPT`` — a ``PROMPT_PRESETS`` name
       or literal user-prompt text (default ``straightforward``)
-    * ``max_image_side`` / ``ARGUS_OPENAI_COMPAT_MAX_SIDE`` — long edge the
+    * ``max_image_side`` / ``ARGUS_LENS_OPENAI_COMPAT_MAX_SIDE`` — long edge the
       image is downscaled to before sending (default 1024; 0 = full size)
 
     Prefer non-thinking model variants (``qwen3-vl:8b-instruct`` rather than
@@ -137,7 +143,7 @@ class OpenAICompatBackend(CloudBackend):
 
     name = "openai-compat"
     style = "photo"
-    env_var = "ARGUS_OPENAI_COMPAT_API_KEY"
+    env_var = OPENAI_COMPAT_API_KEY.name
     remote_model = True  # a model served elsewhere: its calls lease from iris, never under lens's own lease (#200)
     estimated_cost_per_image = 0.0
 
@@ -156,11 +162,11 @@ class OpenAICompatBackend(CloudBackend):
     ) -> None:
         """Resolve the endpoint from argument, env var, or the Ollama localhost default."""
         super().__init__(api_key=api_key, model_id=model_id, system_prompt=system_prompt, **kwargs)
-        self._base_url = base_url or os.environ.get("ARGUS_OPENAI_COMPAT_BASE_URL") or _DEFAULT_BASE_URL
-        self._prompt = prompt or os.environ.get("ARGUS_OPENAI_COMPAT_PROMPT") or _DEFAULT_PROMPT
+        self._base_url = base_url or OPENAI_COMPAT_BASE_URL.get() or _DEFAULT_BASE_URL
+        self._prompt = prompt or OPENAI_COMPAT_PROMPT.get() or _DEFAULT_PROMPT
         self._temperature = temperature
         if max_image_side is None:
-            max_image_side = int(os.environ.get("ARGUS_OPENAI_COMPAT_MAX_SIDE") or _DEFAULT_MAX_SIDE)
+            max_image_side = int(OPENAI_COMPAT_MAX_SIDE.get() or _DEFAULT_MAX_SIDE)
         self._max_image_side = max_image_side
         self._max_tokens = max_tokens
         self._timeout = timeout
@@ -168,8 +174,8 @@ class OpenAICompatBackend(CloudBackend):
 
     @property
     def model_id(self) -> str:
-        """Model to query: constructor, ``ARGUS_OPENAI_COMPAT_MODEL``, or ``llava``."""
-        return self._model_id or os.environ.get("ARGUS_OPENAI_COMPAT_MODEL") or _DEFAULT_MODEL
+        """Model to query: constructor, ``ARGUS_LENS_OPENAI_COMPAT_MODEL``, or ``llava``."""
+        return self._model_id or OPENAI_COMPAT_MODEL.get() or _DEFAULT_MODEL
 
     @property
     def prompt_preset(self) -> str:
@@ -181,6 +187,9 @@ class OpenAICompatBackend(CloudBackend):
         """The user-turn text sent with each image (preset name resolved)."""
         return PROMPT_PRESETS.get(self._prompt, self._prompt)
 
+    def _env_key(self) -> str:
+        return OPENAI_COMPAT_API_KEY.get() or ""
+
     def _optional_api_key(self) -> str | None:
         """Like ``resolve_api_key`` but returns ``None`` instead of raising.
 
@@ -188,7 +197,7 @@ class OpenAICompatBackend(CloudBackend):
         """
         if self._api_key:
             return self._api_key
-        return os.environ.get(self.env_var) or None
+        return OPENAI_COMPAT_API_KEY.get()
 
     def load(self, device: str = "auto") -> None:
         """Address the endpoint through cortex's ``RemoteBackend``, with a bearer token only if one is set."""

@@ -235,9 +235,6 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
     whether it writes into dest depends on whether the response has closed the clients yet, and its error is never
     retrieved. An orphan is caught on reaching the worker, before it could write.
     """
-    import threading
-    import time
-
     from argus_lens import server
 
     ran: list[str] = []
@@ -260,11 +257,19 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
     with TestClient(
         create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path))
     ) as client:
+        created: list = []
+        real_create = __import__("asyncio").create_task
+
+        def _create(coro, *args, **kwargs):
+            task = real_create(coro, *args, **kwargs)
+            created.append(task)
+            return task
+
+        monkeypatch.setattr("asyncio.create_task", _create)
         with contextlib.suppress(OSError):
             client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
-        deadline = time.monotonic() + 0.5  # give an orphaned download time to run on the still-open loop
-        while time.monotonic() < deadline and not ran:
-            threading.Event().wait(0.02)
+    assert created, "the first asset's download was scheduled"
+    assert all(task.done() for task in created)
     assert ran == []  # the cancelled download never ran
     assert not (tmp_path / "trip" / "01.jpg").exists()
 

@@ -410,9 +410,9 @@ def test_fetch_original_stops_once_body_exceeds_configured_max(monkeypatch):
 def test_write_sets_description_and_upserts_and_assigns_tags():
     """Sets the description, upserts keywords as tags, and bulk-assigns them to the asset."""
     responses = [
-        _FakeResponse(json_data={"id": "x"}),  # PUT /api/assets/x
         _FakeResponse(json_data=[{"id": "t1", "name": "beach"}, {"id": "t2", "name": "sunset"}]),  # PUT /api/tags
         _FakeResponse(json_data={"count": 1}),  # PUT /api/tags/assets
+        _FakeResponse(json_data={"id": "x"}),  # PUT /api/assets/x, after the tag is on
     ]
     with patch("httpx.Client.put", side_effect=responses) as mock_put:
         ImmichSink("http://immich.local", "key").write(
@@ -421,11 +421,11 @@ def test_write_sets_description_and_upserts_and_assigns_tags():
 
     urls = [c[0][0] for c in mock_put.call_args_list]
     assert urls == [
-        "http://immich.local/api/assets/x",
         "http://immich.local/api/tags",
         "http://immich.local/api/tags/assets",
+        "http://immich.local/api/assets/x",
     ]
-    desc_call, upsert_call, assign_call = mock_put.call_args_list
+    upsert_call, assign_call, desc_call = mock_put.call_args_list
     assert desc_call.kwargs["json"] == {"description": "A sunset at the beach"}
     assert upsert_call.kwargs["json"] == {"tags": ["beach", "sunset"]}
     assert assign_call.kwargs["json"] == {"tagIds": ["t1", "t2"], "assetIds": ["x"]}
@@ -468,4 +468,18 @@ def test_write_raises_on_http_error_and_stops():
     ):
         ImmichSink("http://immich.local", "key").write(AssetRef(id="x"), keywords=["a"], description="d")
 
-    mock_put.assert_called_once()  # failed on description update; no tag calls followed
+    mock_put.assert_called_once()  # failed on the tag upsert; the description was not written
+    assert mock_put.call_args[0][0] == "http://immich.local/api/tags"
+
+
+def test_write_does_not_set_the_description_when_the_tag_write_fails():
+    """A description without the argus-lens tag is later skipped as a person's; the tag has to land first."""
+    with (
+        patch("httpx.Client.put", return_value=_FakeResponse(status_code=503)) as mock_put,
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        ImmichSink("http://immich.local", "key").write(
+            AssetRef(id="x"), keywords=["argus-lens"], description="A woman by a lake"
+        )
+
+    assert [call[0][0] for call in mock_put.call_args_list] == ["http://immich.local/api/tags"]

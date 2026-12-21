@@ -27,6 +27,7 @@ source_modules =
     argus_lens.backends
     argus_lens.connectors
     argus_lens.contradiction
+    argus_lens.declared
     argus_lens.engine
     argus_lens.eval
     argus_lens.exporters

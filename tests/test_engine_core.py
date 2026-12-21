@@ -100,6 +100,37 @@ def test_model_cannot_be_unloaded_between_residency_check_and_lease() -> None:
     assert backend.loads == 1
 
 
+def test_eviction_before_the_lease_is_held_asks_for_the_footprint() -> None:
+    """A model evicted after the residency read and before the lock must not load on a 0 MB lease."""
+
+    class _Evictable(_Local):
+        def __init__(self) -> None:
+            super().__init__()
+            self._gone = False
+
+        @property
+        def models_evicted(self) -> bool:
+            return self._gone
+
+    backend = _Evictable()
+    leases: list[int] = []
+
+    class _Coordinator:
+        name = "rec"
+
+        def lease(self, *, caller: str, min_vram_mb: int, **_):
+            leases.append(min_vram_mb)
+            if min_vram_mb == 0:
+                backend._gone = True  # another tenant evicts the shared cache as the lock is taken
+            return contextlib.nullcontext()
+
+    engine = ArgusLens(backend=backend, coordinator=_Coordinator())
+    image = Image.new("RGB", (4, 4))
+    engine.caption(image)
+    engine.caption(image)
+    assert leases == [2500, 0, 2500]
+
+
 # --------------------------------------------------------------------------- #
 # caption_directory discovery
 # --------------------------------------------------------------------------- #

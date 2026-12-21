@@ -9,7 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
+- **Settings are declared and named `ARGUS_LENS_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).
+  Every lens variable is declared in `argus_lens.declared` and read through `Setting.get()`, so the suite file
+  works for all of them, and `.env.example` is generated from the declarations (CI checks it). Renamed:
+  `ARGUS_BACKEND`, `ARGUS_ALLOWED_BACKENDS`, `ARGUS_REFINE_*`, `ARGUS_OPENAI_COMPAT_*`, `ARGUS_IDLE_UNLOAD_S`,
+  `WD14_*`, `RAM_*` and the `LENS_*` settings now start `ARGUS_LENS_`. **The old names still work** as aliases and
+  log a deprecation once; compose files fall back to them on the host too. Vendor keys, `IMMICH_*`, `HF_*`,
+  `CORTEX_*` and the shared GPU/admin names are unchanged.
+- **Python 3.12 is the floor** (was 3.11), because argus-cortex 0.23 needs it. The GPU image moves to
+  `nvidia/cuda:12.6.3-runtime-ubuntu24.04` with Python 3.12; the standalone image to `python:3.13-slim`.
+  Build and smoke-test the GPU image before releasing.
+- Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
   the server at start, naming the variable, where it used to leave the server writable. A world-writable GPU lock
   directory (the old `/tmp/argus-gpu`) is refused.
 
@@ -107,7 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking: an Immich write-back no longer replaces a description lens did not write** (#256, ADR 0021).
+- **Breaking: an Immich write-back no longer replaces a description lens did not write. A hand edit of a caption lens wrote keeps the `argus-lens` tag, so the default `refresh` replaces that edit unless the tag is removed** (#256, ADR 0021).
   `POST /immich/caption/stream` takes `write_back_mode`: `missing` writes only to assets with no
   description, `refresh` (the default) also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
   each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
@@ -246,9 +256,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `up`, give uid 1000 back what the root container wrote:
   `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
-  must be writable by uid 1000. (Superseded: this note used to say `sudo install -d -m 1777 /tmp/argus-gpu`, which
-  leaves the lock open to every local account. Create it for the argus group instead, as the Unreleased "Upgrading"
-  note says: `/run/argus-gpu`, `root:argus` `2770`, made by the tmpfiles.d line `d /run/argus-gpu 2770 root argus -`.)
+  must be writable by uid 1000. Do not use a world-writable `/tmp` directory for it: any local account could plant
+  the lock or hold it and stall every GPU job. Create `/run/argus-gpu`, `root:argus` mode `2770`, with the
+  tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in `/etc/tmpfiles.d/argus-gpu.conf`, then
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`.
   For another uid, set compose's `user:` and make those paths writable by it. The suite settings file
   `/etc/argus/suite.env` stays owned by root, group `argus` (gid 8120), mode 640: the container joins group 8120
   (`group_add`), which is how uid 1000 reads it. The 0.16.0 note that it must be root-owned because the image ran
@@ -838,10 +849,10 @@ Breaking changes, most likely to bite first:
 - **The GPU coordinator is now the suite's shared `argus_cortex.gpu`** (`argus-cortex>=0.4.3,<0.5`).
   `argus_lens.gpu` re-exports it and keeps lens's own per-backend footprint estimates.
   - The `lease` lock defaults to `<tempdir>/argus-gpu.lock` (was `argus-lens-gpu.lock`), the same file
-    argus-curator takes, so the two serialise without configuration on one host. The lock is created
-    `0666` so services running as different container users can share it. *(Superseded: any account
-    that can reach a `0666` lock can hold it and stall every GPU job on the host, so keep it in a
-    `2770` root:argus directory; see [docs/gpu-sharing.md](docs/gpu-sharing.md).)*
+    argus-curator takes, so the two serialise without configuration on one host. Do not use a world-writable
+    lock file to let different container users share it: any account that can reach the file can hold it and
+    stall every GPU job on the host. Keep the lock in `/run/argus-gpu`, `root:argus` mode `2770`, made by the
+    tmpfiles.d line `d /run/argus-gpu 2770 root argus -`; see [docs/gpu-sharing.md](docs/gpu-sharing.md).
   - The lease now honours `min_vram_mb`: after taking the lock it waits until NVML reports that much
     free VRAM, which accounts for ComfyUI/Ollama. Lens asks for its footprint only when the model has
     to load; a resident model takes the lock with no VRAM wait (it would otherwise wait on its own

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
 from argus_cortex import backends as cortex_backends
+from argus_cortex import settings
 from PIL import Image
 
 from argus_lens.backends.output import BackendOutput, Tag
@@ -183,14 +183,17 @@ class LocalBackend(CaptionBackend, cortex_backends.LocalBackend):
         if registry is None:
             return
         for key in list(self.__dict__.get("_registry_keys", ())):
-            if registry.evict(key):
+            # evict is false both when another caller still holds the model and when the idle sweep already
+            # freed it. Only the first stays in the registry; a key that is already gone is forgotten, or the
+            # next unload would keep reporting it.
+            if registry.evict(key) or not registry.is_cached(key):
                 self._registry_keys.discard(key)
 
     @property
     def models_evicted(self) -> bool:
         """Whether a model this instance loaded has since been freed from the registry behind its back.
 
-        The registry's idle sweep (``ARGUS_MODEL_IDLE_SECONDS``) and another engine's :meth:`unload` free models
+        The registry's idle sweep (``ARGUS_LENS_MODEL_IDLE_SECONDS``) and another engine's :meth:`unload` free models
         without telling the engine that loaded them; the next caption then loads them again. Before the first
         caption nothing was loaded, so nothing was evicted.
         """
@@ -252,12 +255,16 @@ class CloudBackend(CaptionBackend):
         self._system_prompt = system_prompt
         self._extra = kwargs
 
+    def _env_key(self) -> str:
+        """The key from the environment or the suite file: ``env_var``, and the old names a subclass declares."""
+        return settings.get(self.env_var, "") or ""
+
     def resolve_api_key(self) -> str:
         """Resolve API key from constructor, env var, or raise."""
         if self._api_key:
             return self._api_key
         if self.env_var:
-            key = os.environ.get(self.env_var, "")
+            key = self._env_key()
             if key:
                 return key
         raise ValueError(

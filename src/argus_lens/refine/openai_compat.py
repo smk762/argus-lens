@@ -18,6 +18,7 @@ import httpx
 from argus_cortex.backends import BackendError, RemoteBackend, RemoteProvider
 
 from argus_lens.backends.openai_compat import _DEFAULT_MAX_SIDE, _extract_content, prepare_image
+from argus_lens.declared import REFINE_API_KEY, REFINE_BASE_URL, REFINE_MODEL, REFINE_REASONING_EFFORT
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -83,10 +84,10 @@ class OpenAICompatRewriter:
     """:class:`~argus_lens.refine.CaptionRewriter` backed by ``/chat/completions``.
 
     Endpoint, model and key resolve from arguments, then
-    ``ARGUS_REFINE_BASE_URL`` / ``ARGUS_REFINE_MODEL`` / ``ARGUS_REFINE_API_KEY``,
+    ``ARGUS_LENS_REFINE_BASE_URL`` / ``ARGUS_LENS_REFINE_MODEL`` / ``ARGUS_LENS_REFINE_API_KEY``,
     then defaults (Ollama on localhost, ``qwen3:8b``).
 
-    *reasoning_effort* (``ARGUS_REFINE_REASONING_EFFORT``, default ``"none"``)
+    *reasoning_effort* (``ARGUS_LENS_REFINE_REASONING_EFFORT``, default ``"none"``)
     turns off "thinking" on hybrid reasoning models such as Qwen3: left on,
     they spend the token budget reasoning and return empty content. A server
     that rejects the parameter (HTTP 400) is retried once without it; if
@@ -109,15 +110,22 @@ class OpenAICompatRewriter:
         client: httpx.Client | None = None,
     ) -> None:
         """Resolve endpoint settings; the HTTP client is created lazily."""
-        self.base_url = (base_url or os.environ.get("ARGUS_REFINE_BASE_URL") or _DEFAULT_BASE_URL).rstrip("/")
-        self.model_id = model_id or os.environ.get("ARGUS_REFINE_MODEL") or _DEFAULT_MODEL
-        self.api_key = api_key or os.environ.get("ARGUS_REFINE_API_KEY") or None
+        self.base_url = (base_url or REFINE_BASE_URL.get() or _DEFAULT_BASE_URL).rstrip("/")
+        self.model_id = model_id or REFINE_MODEL.get() or _DEFAULT_MODEL
+        self.api_key = api_key or REFINE_API_KEY.get() or None
         self.temperature = temperature
         self.seed = seed
         self.max_tokens = max_tokens
         self.timeout = timeout
         if reasoning_effort is None:
-            reasoning_effort = os.environ.get("ARGUS_REFINE_REASONING_EFFORT", "none")
+            # A blank value switches the parameter off, so it is read from the environment, where Setting.get()
+            # would treat blank as unset and fall back to "none".
+            blank = any(
+                os.environ.get(n) == "" for n in (REFINE_REASONING_EFFORT.name, *REFINE_REASONING_EFFORT.aliases)
+            )
+            reasoning_effort = (
+                "" if blank and not REFINE_REASONING_EFFORT.get() else REFINE_REASONING_EFFORT.get() or "none"
+            )
         self.reasoning_effort = reasoning_effort or None
         # Short connect timeout: an absent endpoint should fail fast, not stall captioning.
         # httpx takes a Timeout wherever cortex passes its float through.

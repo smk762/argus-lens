@@ -13,7 +13,6 @@ LLM writes reaches a caption unchecked.
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -26,6 +25,7 @@ from argus_cortex.backends import BackendError
 from argus_lens.assembly import tag_reconcile
 from argus_lens.assembly.coherence import check_caption, repair_caption
 from argus_lens.assembly.token_budget import MAX_CLIP_SENTENCES, is_t5_backend
+from argus_lens.declared import REFINE, REFINE_IMAGE, REFINE_VARIANTS
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -538,19 +538,19 @@ class Refiner:
 
 
 def refine_opted_out() -> bool:
-    """True when ``ARGUS_REFINE`` is ``off``/``0``/``false``/``no``/``none``."""
-    return os.environ.get("ARGUS_REFINE", "").strip().lower() in ("0", "false", "no", "off", "none")
+    """True when ``ARGUS_LENS_REFINE`` is ``off``/``0``/``false``/``no``/``none``."""
+    return (REFINE.get() or "").lower() in ("0", "false", "no", "off", "none")
 
 
 def refiner_from_env() -> Refiner | None:
     """Build a :class:`Refiner` from ``ARGUS_REFINE_*`` env vars; on unless opted out.
 
-    Refinement is on by default: ``ARGUS_REFINE=off`` (or ``0``/``false``/``no``)
-    disables it. ``ARGUS_REFINE_MODEL`` (default ``qwen3:8b``),
-    ``ARGUS_REFINE_BASE_URL`` (default Ollama on localhost) and
-    ``ARGUS_REFINE_API_KEY`` locate the model; ``ARGUS_REFINE_VARIANTS``
+    Refinement is on by default: ``ARGUS_LENS_REFINE=off`` (or ``0``/``false``/``no``)
+    disables it. ``ARGUS_LENS_REFINE_MODEL`` (default ``qwen3:8b``),
+    ``ARGUS_LENS_REFINE_BASE_URL`` (default Ollama on localhost) and
+    ``ARGUS_LENS_REFINE_API_KEY`` locate the model; ``ARGUS_LENS_REFINE_VARIANTS``
     (comma-separated, default ``all``) picks what to rewrite, and
-    ``ARGUS_REFINE_IMAGE`` (``true`` sends the image to a vision model) tunes it.
+    ``ARGUS_LENS_REFINE_IMAGE`` (``true`` sends the image to a vision model) tunes it.
     An unreachable endpoint leaves the deterministic captions in place.
     Used by ``argus-lens serve`` so the server and its UIs get refinement
     without code changes.
@@ -561,8 +561,8 @@ def refiner_from_env() -> Refiner | None:
 
     return Refiner(
         OpenAICompatRewriter(),
-        variants=parse_variants(os.environ.get("ARGUS_REFINE_VARIANTS") or "all"),
-        send_image=os.environ.get("ARGUS_REFINE_IMAGE", "").strip().lower() in ("1", "true", "yes"),
+        variants=parse_variants(REFINE_VARIANTS.get() or "all"),
+        send_image=(REFINE_IMAGE.get() or "").lower() in ("1", "true", "yes"),
     )
 
 

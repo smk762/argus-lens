@@ -686,7 +686,7 @@ async def _cleanup(*steps: Callable[[], Awaitable[Any]]) -> None:
     for step in steps:
         try:
             await step()
-        except Exception as error:  # noqa: BLE001 - one cleanup failure must not skip the steps after it
+        except BaseException as error:  # noqa: BLE001 - CancelledError is a BaseException; it must not skip the rest
             errors.append(error)
     if len(errors) == 1:
         raise errors[0]
@@ -726,6 +726,24 @@ def test_a_failing_cleanup_step_does_not_skip_the_rest() -> None:
             )
         assert ran == ["stop", "close", "delete", "proxy"]
         assert [error.args[0] for error in raised.value.exceptions] == ["stop", "close", "proxy"]
+
+    asyncio.run(scenario())
+
+
+def test_a_cancelled_cleanup_step_does_not_skip_the_rest() -> None:
+    """CancelledError is a BaseException: it must not skip the proxy close or the row delete."""
+
+    async def scenario() -> None:
+        ran: list[str] = []
+
+        async def record(name: str, *, cancel: bool = False) -> None:
+            ran.append(name)
+            if cancel:
+                raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await _cleanup(lambda: record("stop", cancel=True), lambda: record("proxy"))
+        assert ran == ["stop", "proxy"]
 
     asyncio.run(scenario())
 

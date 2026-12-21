@@ -7,10 +7,9 @@ that likely won't fit.
 
 from __future__ import annotations
 
-import os
-
 import structlog
 
+from argus_lens.declared import GPU_MIN_VRAM_MB
 from argus_lens.retry import cuda_free_vram_mb
 
 logger = structlog.get_logger()
@@ -54,7 +53,7 @@ def resolve_min_vram_mb(backend_name: str) -> int:
     (for models whose real footprint differs from the table, e.g. Florence-2-large
     or a non-default hybrid). A non-integer/negative override is ignored.
     """
-    override = os.environ.get("ARGUS_GPU_MIN_VRAM_MB")
+    override = GPU_MIN_VRAM_MB.get()
     if override:
         try:
             value = int(override)
