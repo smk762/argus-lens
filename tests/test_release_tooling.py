@@ -132,7 +132,15 @@ def test_supabase_targets_refuse_to_publish_on_every_interface_by_default(target
     command = pinned.stdout.replace(" --network-id lens-local", "").strip()
     assert command.startswith("npx -y supabase@")
     assert published.stdout.strip() == command
-    assert _make(target, "SUPABASE_PUBLISH_ALL=0").returncode != 0
+    # 0 is not the opt-in. With the ACK set and no network, the refusal must name that gate: the unset-network
+    # error is what a missing PUBLISH_ALL already hits, so it cannot see a 0 treated as truthy.
+    refused_zero = _make(target, "SUPABASE_PUBLISH_ALL=0", "SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan")
+    assert refused_zero.returncode != 0
+    assert "SUPABASE_PUBLISH_ALL=0 is not the opt-in" in refused_zero.stderr
+    assert "supabase" not in refused_zero.stdout
+    bare = _make(target, "SUPABASE_PUBLISH_ALL=1")
+    assert bare.returncode != 0
+    assert "SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan" in bare.stderr
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")

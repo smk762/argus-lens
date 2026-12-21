@@ -25,6 +25,7 @@ from PIL import Image
 
 from argus_lens.backends.base import LocalBackend
 from argus_lens.backends.output import BackendOutput, Tag
+from argus_lens.declared import RAM_MODEL_DIR, RAM_VOCAB_PACKS
 from argus_lens.registry import ModelRegistry, get_default_registry
 
 DEFAULT_MODEL_ID = "xinyu1205/recognize-anything-plus-model"
@@ -55,13 +56,13 @@ class RamBackend(LocalBackend):
     Search order for the checkpoint (for a non-default repo, each directory's
     ``<org>--<name>/`` subdir, so repos sharing a directory never load each other's weights):
     1. *model_dir* constructor argument
-    2. ``RAM_MODEL_DIR`` environment variable
+    2. ``ARGUS_LENS_RAM_MODEL_DIR`` environment variable
     3. ``~/.cache/ram_plus/`` for the default repo, ``~/.cache/ram_plus/<org>--<name>/``
        for any other
 
     When none has it, it is downloaded into the first of these.
 
-    *vocab_packs* (or ``RAM_VOCAB_PACKS``, ``os.pathsep``-separated) adds custom tags from
+    *vocab_packs* (or ``ARGUS_LENS_RAM_VOCAB_PACKS``, ``os.pathsep``-separated) adds custom tags from
     vocabulary packs built with ``argus-lens ram-vocab build`` (#62). Pack tags extend the
     built-in 4585; a pack tag that duplicates a built-in one replaces it, and a tag in two
     packs is an error. ``builtin_vocab=False`` tags with the packs alone (upstream's
@@ -88,7 +89,7 @@ class RamBackend(LocalBackend):
         self._model_dir = Path(model_dir) if model_dir else None
         self._registry = registry or get_default_registry()
         if vocab_packs is None:
-            vocab_packs = [p for p in os.environ.get("RAM_VOCAB_PACKS", "").split(os.pathsep) if p.strip()]
+            vocab_packs = [p for p in (RAM_VOCAB_PACKS.get() or "").split(os.pathsep) if p.strip()]
         self._vocab_packs = [Path(p).expanduser().resolve() for p in vocab_packs]
         self._builtin_vocab = builtin_vocab
 
@@ -125,7 +126,7 @@ class RamBackend(LocalBackend):
     def _search_dirs(self) -> list[Path]:
         """Candidate checkpoint directories in priority order, namespaced per repo like the default cache."""
         roots = [self._model_dir] if self._model_dir else []
-        if env_dir := os.environ.get("RAM_MODEL_DIR"):
+        if env_dir := RAM_MODEL_DIR.get():
             roots.append(Path(env_dir))
         roots.append(_DEFAULT_CACHE_DIR)
         sub = self._repo_subdir()
@@ -150,7 +151,7 @@ class RamBackend(LocalBackend):
 
     def _cache_key(self, device: str) -> str:
         """Registry key: device + checkpoint source, so differently-configured backends never share a model."""
-        model_dir = self._model_dir or os.environ.get("RAM_MODEL_DIR")
+        model_dir = self._model_dir or RAM_MODEL_DIR.get()
         if not model_dir:
             source = self._repo_id
         elif self._repo_subdir():

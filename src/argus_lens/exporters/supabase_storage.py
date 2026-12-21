@@ -66,15 +66,21 @@ def without_metadata(data: bytes, content_type: str) -> bytes:
     Bytes Pillow cannot open are left alone: the bucket tests use a short stand-in, and a later reader
     that cannot decode them learns nothing about where the photo was taken.
 
+    A *content_type* with no format mapping is refused with :class:`ValueError` before the bytes are
+    opened. Looking it up only after a decode would raise :class:`KeyError`, which this function does
+    not catch, and would still spend the decode.
+
     An image Pillow refuses as a decompression bomb is rejected, not stored as sent.
     :class:`~PIL.Image.DecompressionBombError` is not an :class:`OSError`, so the guard below catches
     it on its own: decoding the image would exhaust memory, and leaving the bytes unchanged would keep
     the source photo's GPS.
     """
+    fmt = _FORMAT.get(content_type)
+    if fmt is None:
+        raise ValueError(f"Unsupported thumbnail type: {content_type!r}. Choose from: {', '.join(THUMBNAIL_TYPES)}")
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
-            fmt = _FORMAT[content_type]
             if fmt == "JPEG" and image.mode not in ("RGB", "L"):
                 image = image.convert("RGB")
             out = io.BytesIO()

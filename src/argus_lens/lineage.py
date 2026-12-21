@@ -10,7 +10,7 @@ same sha256, so a GPU-free host can show the image as well as its caption.
 
 Opt-in and separate from ``CORTEX_PG_URL``: the replay backend reads that same
 URL, and a replay host must never write into the tape it serves. Recording
-needs ``LENS_RECORD_LINEAGE=1`` *and* ``CORTEX_PG_URL`` (``[lineage]`` extra).
+needs ``ARGUS_LENS_RECORD_LINEAGE=1`` *and* ``CORTEX_PG_URL`` (``[lineage]`` extra).
 
 Recording is best-effort per caption: a failed write is logged and the caption
 is still returned, so a database blip never fails a captioning run. An image
@@ -20,11 +20,12 @@ because without a sha256 replay could never find it.
 
 from __future__ import annotations
 
-import os
 from dataclasses import asdict, is_dataclass
 from typing import TYPE_CHECKING, Any
 
 import structlog
+
+from argus_lens.declared import CORTEX_PG_URL, RECORD_LINEAGE
 
 if TYPE_CHECKING:
     from argus_lens.engine import ImageAsset
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-ENV_RECORD = "LENS_RECORD_LINEAGE"
+ENV_RECORD = RECORD_LINEAGE.name
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off", ""})
 
@@ -93,19 +94,19 @@ class LineageRecorder:
 
 
 def recorder_from_env() -> LineageRecorder | None:
-    """Build a recorder when ``LENS_RECORD_LINEAGE`` is on; ``None`` otherwise.
+    """Build a recorder when ``ARGUS_LENS_RECORD_LINEAGE`` is on; ``None`` otherwise.
 
     Raises ``ValueError`` when the flag is on but ``CORTEX_PG_URL`` is unset, or
     the flag is set to something that is neither true nor false: an explicit
     opt-in that silently records nothing would leave a gap in the tape that is
     only noticed GPU-hours later.
     """
-    raw = os.environ.get(ENV_RECORD, "").strip().lower()
+    raw = (RECORD_LINEAGE.get() or "").lower()
     if raw in _FALSY:
         return None
     if raw not in _TRUTHY:
         raise ValueError(f"{ENV_RECORD}={raw!r} is neither true nor false")
-    if not os.environ.get("CORTEX_PG_URL", "").strip():
+    if not CORTEX_PG_URL.get():
         raise ValueError(f"{ENV_RECORD} is on but CORTEX_PG_URL is unset")
     try:
         from argus_cortex.store import open_blob_store, open_lineage_store  # noqa: PLC0415

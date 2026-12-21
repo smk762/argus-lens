@@ -113,9 +113,18 @@ class GrantHostUnresolvable(ConnectionError):
     """
 
 
+def _urlsplit(url: str):
+    """``urlsplit`` of *url*, treating a scheme-less ``host:port`` as an authority.
+
+    ``urlsplit`` only yields a hostname when the text has a scheme and ``//``. A bare ``gpu-box:8188`` would
+    otherwise be parsed as scheme ``gpu-box`` and no host, and then classed as routable.
+    """
+    return urlsplit(url if "://" in url else f"//{url}")
+
+
 def _host_class(url: str) -> str:
     """``'self_hosted'``, ``'routable'`` or ``'unresolvable'`` for *url*'s host (a URL without one is routable)."""
-    host = (urlsplit(url).hostname or "").lower()
+    host = (_urlsplit(url).hostname or "").lower()
     if not host:
         return "routable"
     if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
@@ -136,7 +145,7 @@ def is_self_hosted(url: str) -> bool:
 
 def _endpoint(url: str) -> tuple[set[str], str, int | None] | None:
     """``(addresses, lower-cased host, port)`` of *url*, or None for a URL without a host."""
-    parts = urlsplit(url)
+    parts = _urlsplit(url)
     host = (parts.hostname or "").lower()
     if not host:
         return None

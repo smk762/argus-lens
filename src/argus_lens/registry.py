@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import os
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -18,9 +17,11 @@ from typing import Any
 
 import structlog
 
+from argus_lens.declared import MODEL_IDLE_SECONDS
+
 logger = structlog.get_logger()
 
-_DEFAULT_IDLE_SECONDS = float(os.environ.get("ARGUS_MODEL_IDLE_SECONDS", "300"))
+_DEFAULT_IDLE_SECONDS = float(MODEL_IDLE_SECONDS.get() or "300")
 
 
 def _move_to_cpu(obj: Any) -> None:
@@ -114,7 +115,7 @@ class ModelRegistry:
     """
 
     def __init__(self, idle_seconds: float | None = None) -> None:
-        """Initialise an empty cache; *idle_seconds* defaults to ``ARGUS_MODEL_IDLE_SECONDS``."""
+        """Initialise an empty cache; *idle_seconds* defaults to ``ARGUS_LENS_MODEL_IDLE_SECONDS``."""
         self._models: dict[str, _Entry] = {}
         self._loading: dict[str, _Load] = {}
         self._lock = threading.Lock()

@@ -39,8 +39,8 @@ def test_caption_output_writes_the_named_file(tmp_path, monkeypatch):
     assert f"Exported to {out}" in res.output
 
 
-def test_caption_output_with_a_directory_is_refused_not_ignored(tmp_path, monkeypatch):
-    """-o on a directory was dropped while the command reported success: it is a usage error before any model."""
+def test_caption_directory_input_with_output_is_refused_not_ignored(tmp_path, monkeypatch):
+    """-o with a directory as the input was dropped while the command reported success: it is a usage error before any model."""
 
     def _no_engine(**_kwargs):
         raise AssertionError("no engine should be built")
@@ -54,6 +54,24 @@ def test_caption_output_with_a_directory_is_refused_not_ignored(tmp_path, monkey
     plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())  # CI renders rich colour
     assert "single image" in plain
     assert not out.exists()
+
+
+def test_caption_output_naming_a_directory_is_refused(tmp_path, monkeypatch):
+    """-o that names an existing directory is a usage error before any model, not a crash after one."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    outdir = tmp_path / "outdir"
+    outdir.mkdir()
+    res = CliRunner().invoke(app, ["caption", str(image), "-f", "jsonl", "-o", str(outdir), "--no-refine"])
+    assert res.exit_code == 2  # click's usage error
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())
+    assert "names a directory" in plain
 
 
 def _capture_serve(monkeypatch, args):

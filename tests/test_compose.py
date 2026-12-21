@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from argus_lens.gpu.lock_dir import world_writable_setup
+
 yaml = pytest.importorskip("yaml")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -129,7 +131,7 @@ def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None
 
 def test_docker_docs_distinguish_the_standalone_source_path_from_compose() -> None:
     """The standalone image mounts and defaults to /data; compose's default is /data/images."""
-    assert "ENV LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
+    assert "ENV ARGUS_LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
     doc = (ROOT / "docs/docker.md").read_text()
     assert "standalone image's default is `/data`" in doc
     assert "compose default `/data/images`" in doc
@@ -153,7 +155,7 @@ def test_admin_unload_adr_says_loopback_is_not_the_current_decision() -> None:
 def test_env_example_sets_cortex_pg_url_once() -> None:
     """A second blank CORTEX_PG_URL wins in a dotenv file and hides the value set above it."""
     text = (ROOT / ".env.example").read_text()
-    assert len(re.findall(r"(?m)^CORTEX_PG_URL=", text)) == 1
+    assert len(re.findall(r"(?m)^#? ?CORTEX_PG_URL=", text)) == 1
 
 
 def test_env_example_says_the_broker_token_should_not_cross_a_lan_in_clear_text() -> None:
@@ -193,22 +195,63 @@ def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:
     """A WD14_MODEL_REPO outside the pinned set is refused without WD14_MODEL_SHA256 and WD14_TAGS_SHA256, which
     .env.example and docs/docker.md say to set: compose must hand them to the container, as it does the repo."""
     keys = _compose_env_keys({"services": {"argus-lens": _service("docker-compose.yaml")}})
-    assert {"WD14_MODEL_REPO", "WD14_MODEL_SHA256", "WD14_TAGS_SHA256"} <= keys
+    assert {"ARGUS_LENS_WD14_MODEL_REPO", "ARGUS_LENS_WD14_MODEL_SHA256", "ARGUS_LENS_WD14_TAGS_SHA256"} <= keys
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example", "docs/gpu-sharing.md"])
 def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> None:
-    """The setup steps create /run/argus-gpu for the argus group (2770) by tmpfiles.d, never 1777 (cortex ADR-0014)."""
+    """The setup steps create /run/argus-gpu for the argus group (2770) by tmpfiles.d, never world-writable (ADR-0014)."""
     text = (ROOT / name).read_text()
-    assert not re.search(r"install\s+-d\s+-m\s+1777", text), f"{name} still says to create it 1777"
+    offending = world_writable_setup(text)
+    assert offending is None, f"{name} still says to create it world-writable: {offending}"
     assert "d /run/argus-gpu 2770 root argus -" in text
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "install -d -m 1777 /run/argus-gpu",
+        "install -d -m 0777 /run/argus-gpu",
+        "install -d -m 777 /run/argus-gpu",
+        "install -d -m1777 /run/argus-gpu",
+        "install -d --mode=1777 /run/argus-gpu",
+        "sudo install -d -m 1777 /tmp/argus-gpu",
+        "mkdir -m 1777 /run/argus-gpu",
+        "mkdir -p --mode=0777 /run/argus-gpu",
+        "chmod 1777 /run/argus-gpu",
+        "chmod 0777 /run/argus-gpu",
+        "chmod 777 /run/argus-gpu",
+        "chmod -R 666 /run/argus-gpu",
+        "chmod 707 /run/argus-gpu",
+    ],
+)
+def test_world_writable_setup_spellings_are_caught(snippet: str) -> None:
+    """Other spellings of 1777, and any mode with the other-write bit, are the same violation."""
+    assert world_writable_setup(snippet), snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "d /run/argus-gpu 2770 root argus -",
+        "install -d -m 2770 /run/argus-gpu",
+        "chmod 2770 /run/argus-gpu",
+        "chmod 755 /run/argus-gpu",
+        "chmod 640 /run/argus-gpu/argus-gpu.lock",
+        "A world-writable directory (the old `/tmp/argus-gpu`, mode `1777`) is refused",
+        "Not 1777: in a world-writable directory any local account could plant the lock",
+    ],
+)
+def test_group_only_modes_and_prose_are_not_flagged_world_writable(snippet: str) -> None:
+    """2770 and a prose mention of 1777 are not a world-writable setup command."""
+    assert world_writable_setup(snippet) is None
 
 
 def test_the_gpu_lock_directory_defaults_to_run() -> None:
     """Compose and .env.example name /run/argus-gpu, the directory argus-cortex keeps the lock in (ADR-0014)."""
     volumes = _service("docker-compose.yaml")["volumes"]
     assert "${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu" in volumes
-    assert re.search(r"^ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)
+    assert re.search(r"^# ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)
 
 
 def test_changelog_superseded_notes_do_not_quote_a_world_writable_gpu_lock() -> None:

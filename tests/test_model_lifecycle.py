@@ -443,6 +443,33 @@ def test_unload_after_the_idle_sweep_reports_nothing_freed():
     assert engine.unload() is True
 
 
+def test_unload_forgets_keys_the_idle_sweep_already_freed():
+    """A key the sweep freed is dropped, so a later unload does not keep treating it as this engine's model."""
+    registry = ModelRegistry(idle_seconds=0)
+    backend = _RegistryTagger(registry)
+    engine = ArgusLens(backend=backend, device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    registry._evict_idle()
+    assert engine.unload() is False
+    assert backend.models_evicted is False
+    assert not backend._registry_keys
+
+
+def test_unload_reports_nothing_freed_while_another_caller_holds_the_model():
+    """evict refuses a model another engine still holds; this unload must not say the VRAM was freed."""
+    registry = ModelRegistry(idle_seconds=3600)
+    backend = _RegistryTagger(registry)
+    engine = ArgusLens(backend=backend, device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    key = next(iter(backend._registry_keys))
+    with registry.acquire(key, lambda: object()):
+        assert engine.unload() is False
+        assert registry.is_cached(key)
+        assert engine.loaded
+    assert engine.unload() is True
+    assert not registry.is_cached(key)
+
+
 def test_admin_unload_says_false_for_an_idle_swept_model(monkeypatch):
     """#261: /admin/unload answers unloaded: false when the sweep had already freed the model."""
     import io

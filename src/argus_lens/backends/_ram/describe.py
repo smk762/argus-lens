@@ -10,7 +10,6 @@ lens's caption refinement uses, so one text-LLM configuration serves both.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -18,6 +17,7 @@ import httpx
 from argus_cortex.backends import RemoteBackend, RemoteProvider
 
 from argus_lens.backends._ram.vocab import DESCRIPTIONS_PER_TAG
+from argus_lens.declared import REFINE_API_KEY, REFINE_BASE_URL, REFINE_MODEL
 
 UPSTREAM_PROMPTS: tuple[str, ...] = (
     "Describe concisely what a(n) {tag} looks like:",
@@ -70,12 +70,12 @@ class DescriptionWriter:
         timeout: float = 120.0,
         client: httpx.Client | None = None,
     ) -> None:
-        """Resolve the endpoint (defaults: ``ARGUS_REFINE_BASE_URL`` / ``_MODEL`` / ``_API_KEY``)."""
+        """Resolve the endpoint (defaults: ``ARGUS_LENS_REFINE_BASE_URL`` / ``_MODEL`` / ``_API_KEY``)."""
         from argus_lens.refine.openai_compat import _DEFAULT_BASE_URL, _DEFAULT_MODEL
 
-        self.base_url = (base_url or os.environ.get("ARGUS_REFINE_BASE_URL") or _DEFAULT_BASE_URL).rstrip("/")
-        self.model_id = model_id or os.environ.get("ARGUS_REFINE_MODEL") or _DEFAULT_MODEL
-        self.api_key = api_key or os.environ.get("ARGUS_REFINE_API_KEY") or None
+        self.base_url = (base_url or REFINE_BASE_URL.get() or _DEFAULT_BASE_URL).rstrip("/")
+        self.model_id = model_id or REFINE_MODEL.get() or _DEFAULT_MODEL
+        self.api_key = api_key or REFINE_API_KEY.get() or None
         self.prompts = tuple(prompts)
         self.samples_per_prompt = samples_per_prompt
         self.temperature = temperature

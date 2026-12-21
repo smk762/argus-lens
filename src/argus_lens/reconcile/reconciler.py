@@ -65,7 +65,7 @@ class Reconciler:
         """Return the (possibly rewritten) prose plus the list of changes made."""
         disputes = detect_disputes(tags, prose) + detect_claims(tags, prose)
         if not getattr(self.verifier, "reads_pose", False):
-            # A posture claim is checked against argus-puppet's measured pose only (LENS_POSE_URL): no other
+            # A posture claim is checked against argus-puppet's measured pose only (ARGUS_LENS_POSE_URL): no other
             # verifier is asked to drop a posture word no tag disputes.
             disputes = [d for d in disputes if d.kind != "posture"]
         changes: list[ReconcileChange] = []
