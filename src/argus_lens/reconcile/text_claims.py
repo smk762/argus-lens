@@ -170,7 +170,17 @@ def _fold(text: str) -> str:
 
 
 def _tokens(text: str) -> list[str]:
-    """Lower-cased alphanumeric tokens ("N.Y." -> "ny")."""
+    """Lower-cased alphanumeric tokens ("N.Y." -> "ny").
+
+    Words are split on whitespace only. Punctuation inside a word is removed, not split on, so a hyphen or an
+    apostrophe joins its halves: "Coca-Cola" is ``cocacola``, "72801-H" is ``72801h`` and "Joe's" is ``joes``.
+    That is on purpose. A claim spelled the other way still matches, because :func:`is_confirmed` also reads a
+    word across whole tokens ("cocacola" over ``coca``, ``cola``) and a claim of several words whole ("coca
+    cola" in "COCA-COLA"). Splitting on the hyphen instead would turn the misread "72801-H" into a ``72801``
+    close enough to confirm "72804 H". The one spelling this leaves unread is a compound of three letters or
+    fewer against its spaced form ("A-Z" against "A Z"): a short token must match exactly, so that claim is
+    neither confirmed nor contradicted.
+    """
     return [t for t in (re.sub(r"[^\w]", "", w).lower() for w in text.split()) if t]
 
 

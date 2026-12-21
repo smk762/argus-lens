@@ -144,12 +144,16 @@ def is_self_hosted(url: str) -> bool:
 
 
 def _endpoint(url: str) -> tuple[set[str], str, int | None] | None:
-    """``(addresses, lower-cased host, port)`` of *url*, or None for a URL without a host."""
-    parts = _urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if not host:
-        return None
+    """``(addresses, lower-cased host, port)`` of *url*, or None for a URL without a host or one that won't parse.
+
+    ``urlsplit`` itself raises ``ValueError`` for some malformed URLs (an unclosed IPv6 bracket,
+    ``http://[::1``), as reading the port does for a port that is no number.
+    """
     try:
+        parts = _urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if not host:
+            return None
         port = parts.port or _DEFAULT_PORTS.get(parts.scheme)
     except ValueError:
         return None
@@ -294,12 +298,26 @@ def granted_url(grant: str | None, configured: str) -> str | None:
 
     iris names an Ollama by its root (``http://node:11434``); lens's clients address the OpenAI-compatible ``/v1``
     under it. A grant that carries a path of its own is used as given.
+
+    A grant with no scheme (``node:11434``) is read as ``http://node:11434``: ``urlsplit`` alone takes ``node``
+    for the scheme and ``11434`` for a path, and the grant would come back unchanged, as no URL at all. A grant
+    that is still not an http(s) URL with a host is logged and answers None, so the call goes to the configured
+    URL rather than to an address that can't be called.
     """
-    if not grant:
+    if not grant or not grant.strip():
         return None
-    parts = urlsplit(grant.strip())
+    given = grant.strip()
+    absolute = given if "://" in given else f"http://{given}"
+    try:
+        parts = urlsplit(absolute)
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        usable = False
+    if not usable:
+        logger.warning("remote_grant_unusable", reason="the granted base_url is not an http(s) URL with a host")
+        return None
     if parts.path not in ("", "/"):
-        return grant.strip().rstrip("/")
+        return absolute.rstrip("/")
     return f"{parts.scheme}://{parts.netloc}{urlsplit(configured).path}".rstrip("/")
 
 
