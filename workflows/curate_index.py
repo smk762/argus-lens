@@ -827,10 +827,12 @@ def cmd_export(args: argparse.Namespace) -> None:
             stem = safe_name(
                 f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}",
                 pattern=_EXPORT_PART,
-                max_len=200,
+                max_len=250,
                 label="stem",
             )
-            image_name = safe_name(f"{stem}{src.suffix.lower()}", pattern=_EXPORT_PART, max_len=255, label="export")
+            # The suffix of the inventoried name, not of src: src is resolved, and a symlink's target may have none.
+            suffix = Path(row["rel_path"]).suffix.lower()
+            image_name = safe_name(f"{stem}{suffix}", pattern=_EXPORT_PART, max_len=255, label="export")
             caption_name = safe_name(f"{stem}.txt", pattern=_EXPORT_PART, max_len=255, label="caption")
             # The directory is resolved, so a person folder that is a symlink out of dest is refused.
             out_dir = safe_join(dest, person, label="person")
@@ -873,8 +875,10 @@ def cmd_export(args: argparse.Namespace) -> None:
 
 # The stem export gives a file: <shoot_id>_<file stem>_<first 8 hex of the image_id>.
 _EXPORT_STEM = re.compile(r"_[0-9a-f]{8}$")
-# One export path segment. No separator, so safe_name refuses a segment that would leave the destination.
-_EXPORT_PART = re.compile(r"[^\W_][\w .()+,=@~-]*")
+# One export path segment. No separator, so safe_name refuses a segment that would leave the destination (it
+# refuses "." and ".." itself). Anything else a file name may hold is allowed: brackets, apostrophes, accents
+# stored as combining marks.
+_EXPORT_PART = re.compile(r"[^/\\\x00]+")
 
 
 def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int:

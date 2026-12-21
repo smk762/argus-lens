@@ -362,6 +362,31 @@ def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, cap
     assert "skipped 1 whose path is outside the source root" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("stem", ["portrait [1]", "Mum's 60th", "cat & dog #2", "cafe\u0301", "_DSC0001"])
+def test_export_takes_an_ordinary_file_name(tmp_path, stem: str) -> None:
+    """Brackets, apostrophes and accents stored as combining marks are file names, not paths."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    image.rename(image.with_name(f"{stem}.jpg"))
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace("IMG_1.jpg", json.dumps(f"{stem}.jpg")[1:-1]))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert (dest / "alice" / f"s1_{stem}_abcdef01.jpg").is_symlink()
+    assert (dest / "alice" / f"s1_{stem}_abcdef01.txt").read_text() == "sks, woman"
+
+
+def test_export_keeps_the_suffix_of_a_symlinked_source(tmp_path) -> None:
+    """A source that links to a suffix-less file under the root still exports as an image kohya will pick up."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    blob = tmp_path / "src" / "blobs" / "0a1b2c"
+    blob.parent.mkdir()
+    image.rename(blob)
+    image.symlink_to(blob)
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert (dest / "alice" / "s1_IMG_1_abcdef01.jpg").resolve() == blob.resolve()
+
+
 def test_a_copy_export_refreshes_a_copy_whose_source_changed(tmp_path) -> None:
     """--copy must re-copy an earlier copy that no longer matches its source, not keep it because it exists."""
     run, image = _export_run(tmp_path, str(tmp_path / "src"))

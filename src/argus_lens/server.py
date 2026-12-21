@@ -1840,8 +1840,8 @@ def create_app(
             ``{"asset_id", "name", "error"}`` when fetching or captioning
             fails. A write-back failure keeps ``final_caption`` and adds
             ``error``: the caption was computed (don't discard GPU work), and
-            Immich may already hold part of the write (the description is set
-            before the tag upsert), so the line must not read as a no-op.
+            Immich may already hold part of the write (the tags are attached
+            before the description is set), so the line must not read as a no-op.
             """
             ref = AssetRef(id=asset["id"])
             if sink is not None:
@@ -1896,7 +1896,7 @@ def create_app(
                     marker = [LENS_TAG] if caption else []
                     sink.write(ref, keywords=[*_parse_keywords(result.raw_tags), *marker], description=caption)
                 except Exception as exc:  # noqa: BLE001 - report per-asset, keep going
-                    outcome["error"] = f"write_back failed (caption computed; description may already be set): {exc}"
+                    outcome["error"] = f"write_back failed (caption computed; tags may already be attached): {exc}"
             return outcome
 
         clients = _SharedClients(source, sink)

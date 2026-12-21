@@ -141,7 +141,7 @@ def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None
 
 def test_docker_docs_distinguish_the_standalone_source_path_from_compose() -> None:
     """The standalone image mounts and defaults to /data; compose's default is /data/images."""
-    assert "ENV ARGUS_LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
+    assert "ENV LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
     doc = (ROOT / "docs/docker.md").read_text()
     assert "standalone image's default is `/data`" in doc
     assert "compose default `/data/images`" in doc

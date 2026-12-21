@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-21
+
 ### Changed
 
 - **Settings are declared and named `ARGUS_LENS_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).
@@ -19,10 +21,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Python 3.12 is the floor** (was 3.11), because argus-cortex 0.23 needs it. Images run on 3.13:
   the standalone image is `python:3.13-slim`, and the GPU image stays on
   `nvidia/cuda:12.6.3-runtime-ubuntu24.04` with uv's CPython 3.13 (Ubuntu 24.04's apt Python is 3.12).
-  Build and smoke-test the GPU image before releasing.
+  The base image's uid 1000 `ubuntu` user is removed so that `lens` keeps that uid.
 - Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
   the server at start, naming the variable, where it used to leave the server writable. A world-writable GPU lock
   directory (the old `/tmp/argus-gpu`) is refused.
+- An Immich original over 50 MiB is now refused, per asset, on pull and on captioning.
+  `IMMICH_MAX_ORIGINAL_BYTES` raises the cap.
+- An Immich write-back reads the description again just before writing, and attaches the tags before the
+  description.
+- The Supabase thumbnail stores re-encode an image without its metadata (the orientation is applied to the
+  pixels), so the key is the sha256 of the stored bytes, not of the bytes passed in. An image that cannot be
+  decoded is refused.
+- The dataset export also drops address, postal code, coordinate, ZIP and time zone fields from `exif`.
+- `workflows/curate_index.py export` skips a source that resolves outside the source root, a symlink included.
+- `caption --output` refuses a directory before the model runs.
+
+### Security
+
+- Folder browsing, the Immich pull, `caption_fixture` and `curate_index.py export` refuse a name or symlink that
+  leads out of their root or destination folder.
+- The Supabase thumbnail stores refuse a decompression bomb and an unsupported content type with a `ValueError`.
+- An inline `/v1/chat/completions` image one or two bytes over the size cap is now a `413`.
+
+### Fixed
+
+- An Immich album that reports neither its assets nor a count is an error, not an empty run that reports success.
+- A short OCR token no longer confirms a longer name (`pau` does not confirm `Paul`), and a word that is part of a
+  longer token is not reported as a near miss.
+- A model evicted by another tenant between the residency check and the GPU lease is loaded under a lease that asks
+  for its footprint, not one that asks for none.
+- Unloading leaves an engine marked loaded while its model is still held, and does not report the VRAM as freed.
+- The Postgres exporter writes the empty object or array for a missing JSON column instead of failing the row.
+- A failed write of `descriptions.partial.json` no longer destroys the descriptions it already held.
 
 ## [0.19.1] - 2026-12-14
 
@@ -1344,7 +1374,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/smk762/argus-lens/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/smk762/argus-lens/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/smk762/argus-lens/compare/v0.17.0...v0.18.0
