@@ -588,15 +588,33 @@ def test_manifest_requires_a_source_root(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 @pytest.mark.parametrize("path", ["/caption/manifest", "/caption/manifest/stream"])
-def test_manifest_row_outside_source_root_is_neither_read_nor_written(tmp_path: Path, path: str) -> None:
-    """A row pointing outside the root is a per-row error; no sidecar lands beside it."""
+def test_manifest_row_outside_source_root_is_neither_read_nor_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A row pointing outside the root is a per-row error; the outside file is never read or written."""
     root = tmp_path / "root"
     inside = root / "01.jpg"
     outside = tmp_path / "elsewhere" / "02.jpg"
     _png(inside)
     _png(outside)
     (outside.with_suffix(".txt")).write_text("existing caption")
-    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
+
+    read_paths: list[Path] = []
+    real_read_bytes = Path.read_bytes
+
+    def _spy_read_bytes(self: Path) -> bytes:
+        read_paths.append(self.resolve())
+        return real_read_bytes(self)
+
+    captioned: list[str] = []
+
+    class _CountingStub(_StubBackend):
+        def caption_image(self, image: Image.Image) -> str:
+            captioned.append("1")
+            return super().caption_image(image)
+
+    monkeypatch.setattr(Path, "read_bytes", _spy_read_bytes)
+    client = TestClient(create_app(open_without_token=True, default_backend=_CountingStub(), source_root=str(root)))
     rows = [
         {"rel_path": "01.jpg", "abs_path": str(inside), "target_profile": {}},
         {"rel_path": "02.jpg", "abs_path": str(outside), "target_profile": {}},
@@ -613,6 +631,8 @@ def test_manifest_row_outside_source_root_is_neither_read_nor_written(tmp_path: 
         assert resp.json()["captioned"] == 1
     assert len(errors) == 2
     assert all("outside the configured source root" in e["error"] for e in errors)
+    assert len(captioned) == 1
+    assert outside.resolve() not in read_paths
     assert inside.with_suffix(".txt").exists()
     assert outside.with_suffix(".txt").read_text() == "existing caption"  # not clobbered
 

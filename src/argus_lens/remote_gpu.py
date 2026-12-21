@@ -210,7 +210,10 @@ def remote_model_urls(engine: Any) -> dict[str, str]:
 
 def _redacted(url: str) -> str:
     """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
     return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
 
 

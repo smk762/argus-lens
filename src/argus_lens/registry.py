@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import math
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -21,7 +22,23 @@ from argus_lens.declared import MODEL_IDLE_SECONDS
 
 logger = structlog.get_logger()
 
-_DEFAULT_IDLE_SECONDS = float(MODEL_IDLE_SECONDS.get() or "300")
+
+def _parse_idle_seconds(raw: str | None, default: float = 300.0) -> float:
+    """Parse ``ARGUS_LENS_MODEL_IDLE_SECONDS``, falling back to *default* on invalid, non-finite, or negative values."""
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("invalid_model_idle_seconds", value=raw, fallback=default)
+        return default
+    if not math.isfinite(value) or value < 0:
+        logger.warning("invalid_model_idle_seconds", value=raw, fallback=default)
+        return default
+    return value
+
+
+_DEFAULT_IDLE_SECONDS = _parse_idle_seconds(MODEL_IDLE_SECONDS.get())
 
 
 def _move_to_cpu(obj: Any) -> None:

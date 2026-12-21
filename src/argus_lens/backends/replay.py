@@ -168,6 +168,18 @@ class ReplayBackend(CaptionBackend):
             return None
         return self._row_to_result(row, sha256=sha256, uri=uri)
 
+    @staticmethod
+    def _is_connection_error(exc: Exception) -> bool:
+        """True only for transport/connection failures where reconnecting can recover."""
+        conn_errors: tuple[type[BaseException], ...] = (ConnectionError, TimeoutError)
+        try:
+            import psycopg
+
+            conn_errors = (*conn_errors, psycopg.OperationalError, psycopg.InterfaceError)
+        except ImportError:
+            pass
+        return isinstance(exc, conn_errors)
+
     def _query(self, key: str, value: str) -> tuple[Any, ...] | None:
         """Run the lookup for a single key column, reconnecting once on a dropped conn."""
         sql = _LOOKUP_SQL.format(key=key)
@@ -179,11 +191,10 @@ class ReplayBackend(CaptionBackend):
                     with self._conn.cursor() as cur:
                         cur.execute(sql, (value,))
                         return cur.fetchone()
-                except Exception:  # noqa: BLE001 - retry once on a stale pooled connection
-                    # Only an owned connection can be reopened; an injected one
-                    # can't, so retrying it just re-runs on the dead handle and
-                    # masks the original error — re-raise immediately instead.
-                    if not self._owns_conn or attempt == 2:
+                except Exception as exc:
+                    # Only reconnect once on a dropped connection we own; SQL/data
+                    # errors and injected handles must propagate without closing.
+                    if not self._owns_conn or attempt == 2 or not self._is_connection_error(exc):
                         raise
                     self._close_locked()  # drop the stale connection; attempt 2 reconnects
         return None

@@ -38,12 +38,12 @@ clean:  ## Remove build artifacts
 	rm -rf $(DIST) build src/*.egg-info src/argus_lens/*.egg-info
 
 smoke: build  ## Build wheel, install in throwaway venv, smoke-test import
-	$(eval TMPVENV := $(shell mktemp -d))
-	$(UV) venv $(TMPVENV)/venv
-	$(UV) pip install --python $(TMPVENV)/venv $(DIST)/*.whl
-	$(TMPVENV)/venv/bin/python -c \
+	@tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	$(UV) venv "$$tmp/venv" && \
+	$(UV) pip install --python "$$tmp/venv" $(DIST)/*.whl && \
+	"$$tmp/venv/bin/python" -c \
 		"from argus_lens import ArgusLens, __version__; print(f'argus-lens {__version__} OK')"
-	rm -rf $(TMPVENV)
 
 docs-cli:  ## Regenerate docs/cli.md with the locked Typer (its output format varies by version)
 	$(UV) run --frozen --extra cli typer argus_lens.cli utils docs --name argus-lens --output docs/cli.md

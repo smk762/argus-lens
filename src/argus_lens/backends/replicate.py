@@ -102,18 +102,27 @@ def _output_text(output: Any) -> str:
     if output is None:
         raise ValueError("replicate prediction returned no output")
     if isinstance(output, str):
-        return output.strip()
-    if isinstance(output, dict):
+        text = output.strip()
+    elif isinstance(output, dict):
+        text = ""
+        found = False
         for field in ("text", "caption", "output"):
             if isinstance(output.get(field), str):
-                return output[field].strip()
-        raise ValueError(f"replicate output has no text field (keys: {sorted(output)})")
-    if isinstance(output, (bytes, bytearray, memoryview)):
+                text = output[field].strip()
+                found = True
+                break
+        if not found:
+            raise ValueError(f"replicate output has no text field (keys: {sorted(output)})")
+    elif isinstance(output, (bytes, bytearray, memoryview)):
         raise ValueError(f"replicate output is binary ({type(output).__name__}), not text")
-    if isinstance(output, Iterable):
+    elif isinstance(output, Iterable):
         parts = list(output)
         wrong = next((type(p).__name__ for p in parts if not isinstance(p, str)), None)
         if wrong is not None:
             raise ValueError(f"replicate output streamed a {wrong}, not text")
-        return "".join(parts).strip()
-    return str(output).strip()
+        text = "".join(parts).strip()
+    else:
+        text = str(output).strip()
+    if not text:
+        raise ValueError("replicate prediction returned empty output")
+    return text

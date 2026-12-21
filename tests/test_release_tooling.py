@@ -97,6 +97,15 @@ def test_make_helper_drops_an_outer_makes_flags(monkeypatch, name: str) -> None:
     assert "Entering directory" not in ran.stdout + ran.stderr
 
 
+def test_smoke_target_cleans_up_temp_venv_on_failure() -> None:
+    """The smoke target uses a shell EXIT trap so a failed install or import check cannot leak the temp venv."""
+    text = (ROOT / "Makefile").read_text(encoding="utf-8")
+    start = text.index("\nsmoke:")
+    recipe = text[start:].split("\n\n", 1)[0]
+    assert "$(eval TMPVENV" not in recipe
+    assert "trap 'rm -rf" in recipe and "EXIT" in recipe
+
+
 # A publish command, not the bare word "supabase": the target name contains it, and make echoes recipe
 # lines, so that substring both false-fails on a banner and misses a docker command (pack 412f719d50).
 _PUBLISH_INVOCATION = re.compile(

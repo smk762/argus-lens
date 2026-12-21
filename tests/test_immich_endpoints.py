@@ -248,7 +248,9 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
 
     async def _run(self, fn, *args):
         """Record each download that got as far as the worker thread."""
-        ran.append(args[1].name)
+        paths = [a for a in args if isinstance(a, Path)]
+        assert paths, f"expected a destination Path in {args!r}"
+        ran.append(paths[0].name)
         return await real_run(self, fn, *args)
 
     monkeypatch.setattr(Path, "exists", _exists)

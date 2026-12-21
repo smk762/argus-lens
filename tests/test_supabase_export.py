@@ -639,8 +639,9 @@ def test_stack_write_function_is_closed_to_the_publishable_key(stack) -> None:
     with pytest.raises(APIError) as caught:
         SupabaseDatasetExporter(client).write(_all_rows()[1])
     assert caught.value.code == "42501"  # insufficient_privilege
-    with pytest.raises(APIError):
+    with pytest.raises(APIError) as read_caught:
         SupabaseDatasetExporter(client).read_rows("caption")
+    assert read_caught.value.code == "42501"  # insufficient_privilege
     assert stack.counts()["caption"] == 1
 
 
