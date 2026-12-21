@@ -362,3 +362,27 @@ def test_folders_browse_skips_unreadable_subfolder(tmp_path: Path, monkeypatch: 
     resp = client.get("/folders")
     assert resp.status_code == 200, resp.text
     assert [f["name"] for f in resp.json()["folders"]] == ["ok"]
+
+
+def test_resolved_inside_does_not_return_a_path_the_check_did_not_see(tmp_path: Path, monkeypatch) -> None:
+    """A second resolve that lands outside the root is not returned: the checked path is the one used."""
+    from argus_lens import server
+
+    root = tmp_path / "root"
+    root.mkdir()
+    inside = root / "photo.jpg"
+    inside.write_bytes(b"y")
+    outside = tmp_path / "secret"
+    outside.write_bytes(b"n")
+    if hasattr(server, "is_within"):
+        # The old check trusts is_within, then resolves again. Force that second path outside.
+        monkeypatch.setattr(server, "is_within", lambda *_args, **_kwargs: True)
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, *args, **kwargs):
+        if self == inside:
+            return outside
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert server._resolved_inside(root, inside) is None

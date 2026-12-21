@@ -147,8 +147,11 @@ def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:
         _TAGS_FILENAME: (f"{base_url}/selected_tags.csv", tags_sha256),
     }
 
+    from argus_cortex.fs import safe_join
+
     for filename, (url, sha256) in remote_files.items():
-        dest = dest_dir / filename
+        # The filename is derived from the repo. safe_join refuses one that leaves dest_dir.
+        dest = safe_join(dest_dir, filename, label="wd14 file")
         if dest.exists():
             _check_digest(dest, sha256)
         else:

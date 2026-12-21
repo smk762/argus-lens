@@ -166,7 +166,39 @@ def test_checked_in_migration_is_the_generated_one() -> None:
         assert revoke in sql, name
     # A rewrite that does not carry the asset's thumbnail keeps the stored one (pack 86602a2199).
     assert "thumbnail_key = COALESCE(EXCLUDED.thumbnail_key, lens.asset.thumbnail_key)" in sql
-    assert "SECURITY DEFINER" not in sql and "SET search_path = ''" in sql
+    _functions_are_locked_down(sql)
+
+
+def _functions_are_locked_down(sql: str) -> None:
+    """Every function is invoker-rights, in any capitalisation, and sets its own search_path.
+
+    PostgreSQL accepts ``security definer``. A check for the uppercase spelling alone lets that through.
+    One ``SET search_path`` anywhere in the file does not cover a function that omits it.
+    """
+    assert "SECURITY DEFINER" not in sql.upper()
+    blocks = re.findall(
+        r"CREATE OR REPLACE FUNCTION\b.*?\bAS\s+\$\$.*?\$\$",
+        sql,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    assert len(blocks) >= 4, blocks
+    for block in blocks:
+        assert "SECURITY DEFINER" not in block.upper()
+        assert re.search(r"\bSET\s+search_path\s*=", block, flags=re.IGNORECASE), block[:160]
+
+
+def test_definer_guard_rejects_any_capitalisation() -> None:
+    """``security definer`` is the same privilege as ``SECURITY DEFINER`` and must fail the guard."""
+    sneaky = "\n".join(
+        [
+            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql security definer SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql AS $$ SELECT 1 $$;",
+        ]
+    )
+    with pytest.raises(AssertionError):
+        _functions_are_locked_down(sneaky)
 
 
 class _FakeQuery:

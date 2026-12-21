@@ -411,3 +411,22 @@ def test_a_model_without_its_tags_csv_in_a_callers_flat_dir_is_refused_untouched
         WD14Backend(model_dir=tmp_path)._ensure_model()
     assert fetched == []
     assert sorted(p.name for p in tmp_path.iterdir()) == [wd14_mod._MODEL_FILENAME]
+
+
+def test_download_refuses_a_filename_that_leaves_the_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repo-derived filename that climbs out of the cache is refused before anything is downloaded."""
+    from argus_cortex.fs import PathRefused
+
+    monkeypatch.setattr(wd14_mod, "_model_filename", lambda repo: "../outside.onnx")
+    monkeypatch.setattr(wd14_mod, "_digests", lambda repo: ("main", "ab" * 32, "cd" * 32))
+    calls: list[Path] = []
+
+    def _download(url, dest, **_):
+        calls.append(dest)
+        raise AssertionError(f"downloaded to {dest}")
+
+    monkeypatch.setattr("argus_lens.backends._download.stream_download", _download)
+    with pytest.raises(PathRefused):
+        wd14_mod._download_model(tmp_path, "org/model")
+    assert calls == []
+    assert not (tmp_path.parent / "outside.onnx").exists()
