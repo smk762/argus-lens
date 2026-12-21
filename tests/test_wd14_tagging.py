@@ -430,3 +430,104 @@ def test_download_refuses_a_filename_that_leaves_the_cache(tmp_path: Path, monke
         wd14_mod._download_model(tmp_path, "org/model")
     assert calls == []
     assert not (tmp_path.parent / "outside.onnx").exists()
+
+
+class _FakeOrt:
+    """Stands in for onnxruntime: which providers the build lists, and which the session ends up with."""
+
+    def __init__(self, listed: tuple[str, ...], actual: tuple[str, ...] | None = None) -> None:
+        """*actual* is what a session reports; ONNX Runtime falls back to the CPU without raising."""
+        self.listed = list(listed)
+        self.actual = list(actual or listed)
+        self.calls: list[str] = []
+        self.providers: list[Any] = []
+
+    def get_available_providers(self) -> list[str]:
+        """The providers the build was compiled with, whether or not the host has a GPU."""
+        return self.listed
+
+    def preload_dlls(self) -> None:
+        """Record that the CUDA libraries were loaded."""
+        self.calls.append("preload")
+
+    def InferenceSession(self, path: str, providers: list[Any]) -> Any:  # noqa: N802 - onnxruntime's name
+        """Record the providers asked for."""
+        self.calls.append("session")
+        self.providers = providers
+        return SimpleNamespace(get_providers=lambda: self.actual)
+
+
+_CUDA = ("CUDAExecutionProvider", "CPUExecutionProvider")
+_CPU = ("CPUExecutionProvider",)
+
+
+def _fake_host(monkeypatch: pytest.MonkeyPatch, ort: _FakeOrt, *, has_gpu: bool | None) -> None:
+    """Install *ort*, and a torch that sees a card or not; ``None`` means torch is not installed."""
+    import sys
+
+    torch = None if has_gpu is None else SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: has_gpu))
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+
+@pytest.mark.parametrize(
+    ("listed", "has_gpu", "device", "expected"),
+    [
+        (_CUDA, True, "auto", True),
+        (_CUDA, None, "auto", True),  # [wd14-gpu]: onnxruntime-gpu without torch
+        (_CUDA, False, "auto", False),  # the GPU image on a host with no card
+        (_CUDA, True, "cpu", False),
+        (_CPU, True, "auto", False),  # CPU onnxruntime beside a GPU: no lease for CPU work
+    ],
+)
+def test_wd14_needs_the_gpu_only_when_it_would_run_on_cuda(
+    monkeypatch: pytest.MonkeyPatch, listed: tuple[str, ...], has_gpu: bool | None, device: str, expected: bool
+) -> None:
+    """``requires_gpu`` is what the engine leases by, so it follows the provider the session would get."""
+    _fake_host(monkeypatch, _FakeOrt(listed), has_gpu=has_gpu)
+    backend = WD14Backend(registry=_FakeRegistry(None))
+    backend.load(device)
+
+    assert backend.requires_gpu is expected
+
+
+def test_wd14_takes_a_lease_through_a_hybrid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``hybrid:wd14+openai-compat`` runs WD14 on the GPU, so the pipeline needs it too, read after ``load``."""
+    from argus_lens.backends.hybrid import HybridPipeline
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=True)
+    remote = SimpleNamespace(requires_gpu=False, load=lambda device: None)
+    hybrid = HybridPipeline(WD14Backend(registry=_FakeRegistry(None)), remote)
+
+    assert hybrid.requires_gpu
+    hybrid.load("cpu")
+    assert not hybrid.requires_gpu
+
+
+def test_wd14_loads_the_cuda_libraries_before_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the preload the CUDA provider fails to load and the session is silently a CPU one."""
+    ort = _FakeOrt(_CUDA)
+    _fake_host(monkeypatch, ort, has_gpu=True)
+
+    WD14Backend(registry=_FakeRegistry(None))._session(Path("model.onnx"), "cuda:1")
+
+    assert ort.calls == ["preload", "session"]
+    assert ort.providers[0] == (
+        "CUDAExecutionProvider",
+        {"arena_extend_strategy": "kSameAsRequested", "device_id": 1},
+    )
+
+
+@pytest.mark.parametrize(("actual", "warned"), [(_CPU, True), (_CUDA, False)])
+def test_wd14_warns_when_a_cuda_session_lands_on_the_cpu(
+    monkeypatch: pytest.MonkeyPatch, actual: tuple[str, ...], warned: bool
+) -> None:
+    """A CPU fallback costs 50x per image and raises nothing, so it is logged."""
+    from structlog.testing import capture_logs
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA, actual), has_gpu=True)
+
+    with capture_logs() as logs:
+        WD14Backend(registry=_FakeRegistry(None))._session(Path("model.onnx"), "auto")
+
+    assert any(entry["event"] == "wd14_cuda_unavailable" for entry in logs) is warned

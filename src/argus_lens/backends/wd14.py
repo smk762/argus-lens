@@ -180,7 +180,6 @@ class WD14Backend(LocalBackend):
     name = "wd14"
     style = "anime"
     emits_tags = True
-    requires_gpu = False
 
     def __init__(
         self,
@@ -195,6 +194,14 @@ class WD14Backend(LocalBackend):
         self._model_filename = _model_filename(self._repo)
         self.threshold = threshold
         self._registry = registry or get_default_registry()
+
+    @property
+    def requires_gpu(self) -> bool:
+        """True when the session would run on CUDA, so the engine takes a GPU lease for it (ADR 0025)."""
+        try:
+            return self._select_providers(self._device)[0] == "CUDAExecutionProvider"
+        except ImportError:
+            return False
 
     @property
     def model_name(self) -> str:
@@ -304,16 +311,26 @@ class WD14Backend(LocalBackend):
 
         ONNX Runtime uses providers rather than torch devices. An explicit CPU
         request is honoured; otherwise CUDA is preferred when the runtime
-        actually exposes it. Deliberately torch-free so the ``[wd14-gpu]``
-        install (onnxruntime-gpu, no torch) still selects CUDA.
+        exposes it. onnxruntime-gpu lists CUDA on a host with no GPU too, so
+        for ``auto`` an installed torch that sees no card also means CPU.
+        Torch stays optional, so the ``[wd14-gpu]`` install (onnxruntime-gpu,
+        no torch) still selects CUDA.
         """
         import onnxruntime as ort
 
         if device.startswith("cpu"):
             return ["CPUExecutionProvider"]
-        if "CUDAExecutionProvider" in ort.get_available_providers():
-            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        return ["CPUExecutionProvider"]
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            return ["CPUExecutionProvider"]
+        if device == "auto":
+            try:
+                import torch
+            except ImportError:
+                pass
+            else:
+                if not torch.cuda.is_available():
+                    return ["CPUExecutionProvider"]
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     @staticmethod
     def _device_key(device: str) -> str:
@@ -342,8 +359,6 @@ class WD14Backend(LocalBackend):
         """Create the ONNX session and load the tag vocabulary from the CSV."""
         import csv
 
-        import onnxruntime as ort
-
         model_path = self._ensure_model()
         tags_path = model_path.parent / _TAGS_FILENAME
         if not tags_path.exists():
@@ -352,9 +367,29 @@ class WD14Backend(LocalBackend):
         with tags_path.open(newline="", encoding="utf-8") as fh:
             tags = [(row["name"], int(row["category"])) for row in csv.DictReader(fh)]
 
-        session = ort.InferenceSession(str(model_path), providers=self._select_providers(device))
+        session = self._session(model_path, device)
         input_name = session.get_inputs()[0].name
         return session, tags, input_name
+
+    def _session(self, model_path: Path, device: str) -> Any:
+        """Open the ONNX session, and say so when a CUDA request ends up on the CPU."""
+        import onnxruntime as ort
+
+        providers = self._select_providers(device)
+        if providers[0] != "CUDAExecutionProvider":
+            return ort.InferenceSession(str(model_path), providers=providers)
+        # The CUDA libraries come from the nvidia-* wheels torch installs, which the loader does not search.
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+        # Allocate what is asked for: the default doubles the arena, to twice the VRAM WD14 needs.
+        options: dict[str, Any] = {"arena_extend_strategy": "kSameAsRequested"}
+        if device.startswith("cuda:"):
+            options["device_id"] = int(device.removeprefix("cuda:"))
+        session = ort.InferenceSession(str(model_path), providers=[("CUDAExecutionProvider", options), providers[1]])
+        # ONNX Runtime falls back to the CPU without raising when the CUDA provider cannot load.
+        if "CUDAExecutionProvider" not in session.get_providers():
+            logger.warning("wd14_cuda_unavailable", device=device, providers=session.get_providers())
+        return session
 
     @staticmethod
     def _input_size(session: Any) -> int:

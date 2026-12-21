@@ -10,6 +10,7 @@ pip install argus-lens
 pip install argus-lens[local]      # WD14 + RAM++ + Florence-2 + BLIP-2
 pip install argus-lens[wd14]       # WD14 only (CPU, no torch)
 pip install argus-lens[wd14-gpu]   # WD14 only, CUDA onnxruntime (no torch)
+pip install argus-lens[local-gpu]  # [local] with CUDA onnxruntime, as the images install; not alongside [local] or [wd14]
 pip install argus-lens[torch]      # RAM++ / Florence-2 / BLIP-2 only
 
 # Cloud backends (no GPU needed)

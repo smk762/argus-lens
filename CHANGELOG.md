@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **WD14 runs on the GPU in the images** ([ADR 0025](docs/adr/0025-run-wd14-on-the-gpu-in-the-images-under-a-lease.md)).
+  They install the new `local-gpu` extra (`onnxruntime-gpu`), where they ran WD14 on the CPU beside an idle GPU:
+  about 12 ms an image instead of 650 ms on an RTX 3090, for about 0.6 GB of VRAM. A `wd14`-only or
+  `hybrid:wd14+openai-compat` request now takes a GPU lease, which those took none of before. `[local]` and
+  `[wd14]` from PyPI keep the CPU build.
 - **Settings are declared and named `ARGUS_LENS_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).
   Every lens variable is declared in `argus_lens.declared` and read through `Setting.get()`, so the suite file
   works for all of them, and `.env.example` is generated from the declarations (CI checks it). Renamed:

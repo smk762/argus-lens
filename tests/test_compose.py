@@ -122,10 +122,12 @@ def test_images_run_on_python_313() -> None:
 
 def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> None:
     """release.yml publishes Dockerfile.standalone; it lacked [lineage], so the GHCR image could not record (#199)."""
-    compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,]+)\]"')
-    standalone = _extras((ROOT / "Dockerfile.standalone").read_text(), r"ARG EXTRAS=([a-z,]+)")
+    compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,-]+)\]"')
+    standalone = _extras((ROOT / "Dockerfile.standalone").read_text(), r"ARG EXTRAS=([a-z,-]+)")
     assert standalone == compose_build
     assert "lineage" in standalone
+    assert "local-gpu" in standalone  # CPU onnxruntime ran WD14 on the CPU beside an idle GPU (ADR 0025)
+    assert "local" not in standalone  # onnxruntime and onnxruntime-gpu ship the same import
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert "EXTRAS=" not in release  # the release takes the default; overriding it would bypass this check
 

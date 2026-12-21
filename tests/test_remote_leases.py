@@ -106,7 +106,7 @@ def test_hybrid_leases_its_tag_stage_then_the_remote_prose_separately(monkeypatc
     """A local tagger + remote prose: the in-process lease covers the tags only, then prose leases ollama:<model>."""
     prose, fake = _remote_prose(monkeypatch)
     pipeline = HybridPipeline(tag_backend=_StubTag("1girl, blue_dress"), prose_backend=prose)
-    pipeline.requires_gpu = True  # a local tag stage
+    pipeline.tag_backend.requires_gpu = True  # a local tag stage
     broker = _Broker()
     result = ArgusLens(backend=pipeline, coordinator=broker).caption(_IMG)
 
@@ -175,7 +175,7 @@ def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves)
     """Reconciling runs after the caption's lease; each VQA question leases ollama:<verifier model>."""
     prose, _ = _remote_prose(monkeypatch, content="A woman in a blue dress.")
     pipeline = HybridPipeline(tag_backend=_StubTag("1girl, red_dress"), prose_backend=prose)
-    pipeline.requires_gpu = True
+    pipeline.tag_backend.requires_gpu = True
     verifier = OpenAICompatVQAVerifier(base_url="http://192.168.1.22:11434/v1", model_id="qwen3-vl:8b-instruct")
     asked: list[str | None] = []
 

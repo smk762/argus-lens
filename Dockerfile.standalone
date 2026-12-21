@@ -42,7 +42,7 @@ PY
 
 WORKDIR /app
 
-ARG EXTRAS=server,local,openai,replicate,lineage
+ARG EXTRAS=server,local-gpu,openai,replicate,lineage
 ARG VERSION=0.0.0
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 

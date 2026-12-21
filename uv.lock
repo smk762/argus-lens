@@ -3,10 +3,10 @@ revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
-    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
-    "python_full_version < '3.14' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy'",
+    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
     "python_full_version == '3.14.*' and platform_python_implementation == 'PyPy'",
+    "python_full_version < '3.14' and platform_python_implementation != 'PyPy'",
     "python_full_version < '3.14' and platform_python_implementation == 'PyPy'",
 ]
 
@@ -194,6 +194,14 @@ local = [
     { name = "torch" },
     { name = "transformers" },
 ]
+local-gpu = [
+    { name = "argus-cortex", extra = ["gpu", "remote", "yaml"] },
+    { name = "numpy" },
+    { name = "onnxruntime-gpu" },
+    { name = "safetensors" },
+    { name = "torch" },
+    { name = "transformers" },
+]
 openai = [
     { name = "openai" },
 ]
@@ -236,6 +244,7 @@ wd14-gpu = [
 requires-dist = [
     { name = "argus-cortex", extras = ["gpu", "remote", "yaml"], marker = "extra == 'all'", specifier = ">=0.23.0,<0.24" },
     { name = "argus-cortex", extras = ["gpu", "remote", "yaml"], marker = "extra == 'local'", specifier = ">=0.23.0,<0.24" },
+    { name = "argus-cortex", extras = ["gpu", "remote", "yaml"], marker = "extra == 'local-gpu'", specifier = ">=0.23.0,<0.24" },
     { name = "argus-cortex", extras = ["gpu", "remote", "yaml"], marker = "extra == 'torch'", specifier = ">=0.23.0,<0.24" },
     { name = "argus-cortex", extras = ["gpu", "remote", "yaml"], marker = "extra == 'wd14-gpu'", specifier = ">=0.23.0,<0.24" },
     { name = "argus-cortex", extras = ["postgres", "s3"], marker = "extra == 'all'", specifier = ">=0.23.0,<0.24" },
@@ -253,11 +262,13 @@ requires-dist = [
     { name = "interrogate", marker = "extra == 'dev'", specifier = ">=1.7" },
     { name = "numpy", marker = "extra == 'all'", specifier = ">=1.24" },
     { name = "numpy", marker = "extra == 'local'", specifier = ">=1.24" },
+    { name = "numpy", marker = "extra == 'local-gpu'", specifier = ">=1.24" },
     { name = "numpy", marker = "extra == 'wd14'", specifier = ">=1.24" },
     { name = "numpy", marker = "extra == 'wd14-gpu'", specifier = ">=1.24" },
     { name = "onnxruntime", marker = "extra == 'all'", specifier = ">=1.16" },
     { name = "onnxruntime", marker = "extra == 'local'", specifier = ">=1.16" },
     { name = "onnxruntime", marker = "extra == 'wd14'", specifier = ">=1.16" },
+    { name = "onnxruntime-gpu", marker = "extra == 'local-gpu'", specifier = ">=1.32" },
     { name = "onnxruntime-gpu", marker = "extra == 'wd14-gpu'", specifier = ">=1.16" },
     { name = "openai", marker = "extra == 'all'", specifier = ">=1.30" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=1.30" },
@@ -278,23 +289,26 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.16" },
     { name = "safetensors", marker = "extra == 'all'", specifier = ">=0.4" },
     { name = "safetensors", marker = "extra == 'local'", specifier = ">=0.4" },
+    { name = "safetensors", marker = "extra == 'local-gpu'", specifier = ">=0.4" },
     { name = "safetensors", marker = "extra == 'torch'", specifier = ">=0.4" },
     { name = "structlog", specifier = ">=24.0" },
     { name = "supabase", marker = "extra == 'supabase'", specifier = ">=2.34,<3" },
     { name = "torch", marker = "extra == 'all'", specifier = ">=2.1" },
     { name = "torch", marker = "extra == 'eval'", specifier = ">=2.1" },
     { name = "torch", marker = "extra == 'local'", specifier = ">=2.1" },
+    { name = "torch", marker = "extra == 'local-gpu'", specifier = ">=2.1" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.1" },
     { name = "transformers", marker = "extra == 'all'", specifier = ">=4.46" },
     { name = "transformers", marker = "extra == 'eval'", specifier = ">=4.46" },
     { name = "transformers", marker = "extra == 'local'", specifier = ">=4.46" },
+    { name = "transformers", marker = "extra == 'local-gpu'", specifier = ">=4.46" },
     { name = "transformers", marker = "extra == 'torch'", specifier = ">=4.46" },
     { name = "typer", marker = "extra == 'all'", specifier = ">=0.12" },
     { name = "typer", marker = "extra == 'cli'", specifier = ">=0.12" },
     { name = "uvicorn", marker = "extra == 'all'", specifier = ">=0.27" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.27" },
 ]
-provides-extras = ["all", "cli", "dev", "eval", "lineage", "local", "openai", "postgres", "replay", "replicate", "server", "supabase", "torch", "wd14", "wd14-gpu"]
+provides-extras = ["all", "cli", "dev", "eval", "lineage", "local", "local-gpu", "openai", "postgres", "replay", "replicate", "server", "supabase", "torch", "wd14", "wd14-gpu"]
 
 [[package]]
 name = "attrs"

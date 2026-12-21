@@ -49,7 +49,8 @@ def test_backend_class_contract(module, class_name):
     assert isinstance(cls.name, str) and cls.name
     assert isinstance(cls.kind, BackendKind)
     assert cls.style in {"photo", "anime"}
-    assert isinstance(cls.requires_gpu, bool)
+    # WD14 and the hybrid answer per instance: it depends on the device and the stages (ADR 0025).
+    assert isinstance(cls.requires_gpu, bool | property)
 
 
 def test_nvidia_nim_calls_through_cortex_remote_backend() -> None:
