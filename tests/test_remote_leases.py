@@ -32,6 +32,7 @@ class _Broker:
         self.grant = grant
         self.held = 0
         self.leases: list[dict[str, Any]] = []
+        self.events: list[tuple[str, str]] = []  # ("acquire" | "release", kind), in the order the engine made them
         self.grants_issued = 0
         self.releases = 0
 
@@ -39,6 +40,8 @@ class _Broker:
     def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
         assert self.held == 0, f"{caller} leased while another lease was held"
         self.leases.append({"caller": caller, "min_vram_mb": min_vram_mb, **kwargs})
+        kind = str(kwargs.get("kind"))
+        self.events.append(("acquire", kind))
         self.held += 1
         try:
             remote = str(kwargs.get("target") or "").startswith("ollama:")
@@ -47,6 +50,7 @@ class _Broker:
         finally:
             self.held -= 1
             self.releases += 1
+            self.events.append(("release", kind))
 
 
 class _Remote:
@@ -153,6 +157,12 @@ def test_the_refiner_leases_its_model_as_refine(monkeypatch, iris_serves) -> Non
     broker = _Broker()
     engine = ArgusLens(backend=prose, coordinator=broker, refiner=Refiner(rewriter))
     engine.caption(_IMG, lease_kind=LEASE_KIND_BATCH)
+    # The caption's own (prose) lease is released before the refine lease is taken, and nothing is left held.
+    # (The refiner makes one rewriter call per lease pair; the order is what matters, not the count.)
+    assert broker.events[:2] == [("acquire", "prose"), ("release", "prose")]
+    refine_events = broker.events[2:]
+    assert refine_events and refine_events == [("acquire", "refine"), ("release", "refine")] * (len(refine_events) // 2)
+    assert len(broker.events) % 2 == 0 and broker.held == 0 and broker.releases == len(broker.leases)
     refines = [lease for lease in broker.leases if lease["kind"] == "refine"]
     assert refines and all(lease["target"] == "ollama:qwen3:8b" for lease in refines)
     assert all(lease["priority"] == "batch" for lease in refines)
