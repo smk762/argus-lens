@@ -223,7 +223,7 @@ def test_changelog_superseded_notes_do_not_quote_a_world_writable_gpu_lock() -> 
 
     def section(heading: str) -> str:
         start = text.index(heading)
-        rest = text[start + len(heading):]
+        rest = text[start + len(heading) :]
         nxt = rest.find("\n## [")
         return rest if nxt == -1 else rest[:nxt]
 
