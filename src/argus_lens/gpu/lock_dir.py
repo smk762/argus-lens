@@ -22,11 +22,16 @@ def _command_tail(rest: str) -> str:
 
 
 def _chmod_mode(rest: str) -> str | None:
-    """The octal mode chmod would apply, ignoring leading options."""
+    """The octal mode chmod would apply, ignoring leading options.
+
+    ``--`` only ends the options: the token after it is the mode (``chmod -- 1777 /path``).
+    """
+    options = True
     for token in _command_tail(rest).split():
-        if token == "--":
-            return None
-        if token.startswith("-"):
+        if options and token == "--":
+            options = False
+            continue
+        if options and token.startswith("-"):
             continue
         mode = token.split(",", 1)[0].strip(_MODE_PUNCT)
         if re.fullmatch(r"[0-7]{3,5}", mode):
