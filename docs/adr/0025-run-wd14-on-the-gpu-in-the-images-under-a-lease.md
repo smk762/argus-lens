@@ -42,6 +42,9 @@ the CPU. Its allocation errors count as OOM. `[local]`, `[wd14]` and `all` keep 
 A hybrid whose prose stage is hosted elsewhere (a remote model or a cloud API) leases its tag stage alone, sized by
 that stage's estimate, so the lease neither asks for room the tagger will not use nor waits on the network.
 
+`local-gpu` asks for `onnxruntime-gpu[cuda,cudnn]`: torch's wheels do not bring `libcurand`, and without it the
+standalone image, which has no system CUDA, ran WD14 on the CPU.
+
 ## Consequences
 
 - WD14 takes about 0.6 GB of VRAM (1.3 GB with the default arena strategy). The lease already asked for it:
