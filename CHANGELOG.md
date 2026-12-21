@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI runs argus-ci v1.4.0 (all four reusable-workflow pins) and its new suite rules; the eval fixture loader and the
+  curate-index workflow hash with `argus_cortex.hashing` instead of local copies.
+
 ## [0.20.0] - 2026-12-21
 
 ### Changed
