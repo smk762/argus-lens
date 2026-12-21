@@ -249,12 +249,16 @@ def test_image_only_in_a_non_user_message_is_422(monkeypatch: pytest.MonkeyPatch
 
 
 def test_image_decode_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The base64 and PIL decode happen in a worker thread, not on the event loop."""
+    """The base64 and PIL decode happen in a worker thread, not on the event loop.
+
+    ``Image.open`` only reads the header. The pixels are decoded by ``Image.load`` (which ``convert`` calls), so
+    that is watched too: a router that opened in a thread and decoded on the loop would otherwise pass.
+    """
     import asyncio
 
     _recording_engine(monkeypatch)
     calls: list[tuple[str, bool]] = []
-    real_open, real_b64 = compat.Image.open, compat.base64.b64decode
+    real_open, real_b64, real_load = compat.Image.open, compat.base64.b64decode, compat.Image.Image.load
 
     def _on_loop() -> bool:
         """True when called from a thread running an event loop."""
@@ -274,12 +278,19 @@ def test_image_decode_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -
         calls.append(("b64decode", _on_loop()))
         return real_b64(*a, **k)
 
+    def _load(self, *a, **k):
+        """Record each pixel decode and whether it ran on the loop."""
+        calls.append(("Image.load", _on_loop()))
+        return real_load(self, *a, **k)
+
     monkeypatch.setattr(compat.Image, "open", _open)
     monkeypatch.setattr(compat.base64, "b64decode", _b64)
+    # The format plugins override load() and call up to this one, so patching the base class sees every decode.
+    monkeypatch.setattr(compat.Image.Image, "load", _load)
     resp = _client().post("/v1/chat/completions", json=_body(_png_data_uri()))
     assert resp.status_code == 200, resp.text
-    # Both decodes were seen (else the patches missed the router's decode path and prove nothing), none on the loop.
-    assert {name for name, _ in calls} == {"Image.open", "b64decode"}, calls
+    # Every decode was seen (else the patches missed the router's decode path and prove nothing), none on the loop.
+    assert {name for name, _ in calls} == {"Image.open", "b64decode", "Image.load"}, calls
     assert [name for name, on_loop in calls if on_loop] == []
 
 

@@ -904,6 +904,8 @@ def create_app(
     # land on the lineage tape.
     engines: dict[str, ArgusLens] = {default_name: engine}
     engines_lock = threading.Lock()
+    # Set under engines_lock when shutdown starts: no engine is built once the pool has been snapshotted for closing.
+    shutting_down = threading.Event()
 
     def _engine_for_sync(backend: str | None) -> ArgusLens:
         """Return the engine for a requested *backend* (``None``/empty = the default).
@@ -923,6 +925,10 @@ def create_app(
         with engines_lock:
             if name in engines:
                 return engines[name]
+            if shutting_down.is_set():
+                # Shutdown closes the engines it found. One built now would never be closed or unloaded, and
+                # would record to the lineage recorder shutdown has already closed.
+                raise HTTPException(status_code=503, detail="server is shutting down")
             try:
                 resolved = _resolve_backend(name, **kwargs)
             except Exception as exc:  # unknown name, bad hybrid spec, constructor failure
@@ -950,8 +956,11 @@ def create_app(
         """At shutdown: let running captions finish, unload every model, then close the shared lineage recorder.
 
         The engines drain side by side, so the wait is one drain timeout, not one per engine; the recorder is
-        closed once, after all of them, as they share it.
+        closed once, after all of them, as they share it. A backend switch still building its engine finishes
+        first and is closed with the rest; a switch that arrives later is refused with a ``503``.
         """
+        with engines_lock:
+            shutting_down.set()
         pool = [eng for _, eng in _all_engines()]
         if pool:
             from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
