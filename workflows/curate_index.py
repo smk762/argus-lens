@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
-import hashlib
 import json
 import os
 import re
@@ -151,15 +150,6 @@ def write_csv(path: Path, header: list[str], rows: Iterable[Iterable[Any]]) -> i
     return count
 
 
-def sha256_file(path: Path) -> str:
-    """Hex SHA-256 of a file's bytes (the stable image id)."""
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def norm_tag(tag: str) -> str:
     """Index form of a tag: lower-case, spaces not underscores (``red_dress`` -> ``red dress``)."""
     return re.sub(r"\s+", " ", tag.replace("_", " ")).strip().lower()
@@ -178,6 +168,8 @@ def layout_regex(layout: str) -> re.Pattern[str]:
 
 def cmd_inventory(args: argparse.Namespace) -> None:
     """Walk the source tree and write manifest.jsonl (one row per file, duplicates marked)."""
+    from argus_cortex.hashing import sha256_file  # the stable image id
+
     root = Path(args.source_root).resolve()
     run = Path(args.run_dir)
     run.mkdir(parents=True, exist_ok=True)
