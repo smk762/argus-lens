@@ -77,9 +77,7 @@ def without_metadata(data: bytes, content_type: str) -> bytes:
     """
     fmt = _FORMAT.get(content_type)
     if fmt is None:
-        raise ValueError(
-            f"Unsupported thumbnail type: {content_type!r}. Choose from: {', '.join(THUMBNAIL_TYPES)}"
-        )
+        raise ValueError(f"Unsupported thumbnail type: {content_type!r}. Choose from: {', '.join(THUMBNAIL_TYPES)}")
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
