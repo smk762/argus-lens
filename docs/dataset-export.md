@@ -4,7 +4,7 @@ Lens can write captions to Postgres as a small relational dataset, so they can b
 (issue [#161](https://github.com/smk762/argus-lens/issues/161)). The file exporters (txt, JSON/JSONL, CSV) are
 unchanged.
 
-This is not the cortex lineage store. Lineage (`LENS_RECORD_LINEAGE=1`) is the replay tape: one `caption` row with
+This is not the cortex lineage store. Lineage (`ARGUS_LENS_RECORD_LINEAGE=1`) is the replay tape: one `caption` row with
 its variants in a JSON column, in `public`. The dataset export is normalised for querying and lives in its own
 `lens` schema, so both can share a database.
 

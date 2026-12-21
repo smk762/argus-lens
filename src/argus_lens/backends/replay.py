@@ -29,13 +29,13 @@ text.
 from __future__ import annotations
 
 import contextlib
-import os
 import threading
 from typing import Any
 
 from PIL import Image
 
 from argus_lens.backends.base import CaptionBackend
+from argus_lens.declared import CORTEX_PG_URL
 from argus_lens.types import BackendKind, CaptionResult
 
 # Latest caption per asset: prefer the highest version, then the most recent row.
@@ -90,7 +90,7 @@ class ReplayBackend(CaptionBackend):
 
         An injected *connection* (tests) bypasses ``psycopg`` and the network.
         """
-        self._dsn = dsn or os.environ.get("CORTEX_PG_URL") or ""
+        self._dsn = dsn or CORTEX_PG_URL.get() or ""
         self._conn = connection
         self._owns_conn = connection is None
         self._lock = threading.Lock()

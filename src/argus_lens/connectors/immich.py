@@ -9,7 +9,6 @@ push keywords/description back (or fall back to ``XmpSink``).
 from __future__ import annotations
 
 import io
-import os
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
@@ -18,6 +17,7 @@ import httpx
 from PIL import Image
 
 from argus_lens.connectors.base import AssetRef
+from argus_lens.declared import IMMICH_MAX_ORIGINAL_BYTES
 
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
@@ -41,7 +41,7 @@ class OriginalTooLarge(ValueError):
 
 def _max_original_bytes() -> int:
     """The original-download cap: ``IMMICH_MAX_ORIGINAL_BYTES``, else :data:`DEFAULT_MAX_ORIGINAL_BYTES`."""
-    raw = os.environ.get("IMMICH_MAX_ORIGINAL_BYTES", "").strip()
+    raw = IMMICH_MAX_ORIGINAL_BYTES.get() or ""
     if not raw:
         return DEFAULT_MAX_ORIGINAL_BYTES
     try:

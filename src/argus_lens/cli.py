@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+from argus_lens.declared import BACKEND, JUDGE_API_KEY, REFINE_IMAGE, REFINE_VARIANTS
+
 try:
     import typer
     from typer import Argument, Option
@@ -90,7 +92,7 @@ def caption(
         None,
         "--reconcile",
         help="Fix prose colour/pose vs tags via a verifier: tag-prior, openai-compat, florence, molmo, ocr, pose "
-        "(with LENS_POSE_URL set, posture also goes to argus-puppet)",
+        "(with ARGUS_LENS_POSE_URL set, posture also goes to argus-puppet)",
     ),
     verifier_url: str | None = Option(None, "--verifier-url", help="Base URL for the openai-compat verifier"),
     verifier_model: str | None = Option(None, "--verifier-model", help="Model id for the verifier"),
@@ -100,23 +102,25 @@ def caption(
         None,
         "--text-verifier",
         help="Reader for names/quotes the prose claims to read: ocr, florence, openai-compat, molmo "
-        "[LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
+        "[ARGUS_LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
     ),
     ocr_url: str | None = Option(
-        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [LENS_OCR_URL]"
+        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [ARGUS_LENS_OCR_URL]"
     ),
     refine: bool = Option(
-        True, "--refine/--no-refine", help="Rewrite captions with an LLM, validated (on unless ARGUS_REFINE=off)"
+        True, "--refine/--no-refine", help="Rewrite captions with an LLM, validated (on unless ARGUS_LENS_REFINE=off)"
     ),
     refine_model: str | None = Option(
-        None, "--refine-model", help="OpenAI-compatible chat model for refinement [ARGUS_REFINE_MODEL, qwen3:8b]"
+        None, "--refine-model", help="OpenAI-compatible chat model for refinement [ARGUS_LENS_REFINE_MODEL, qwen3:8b]"
     ),
     refine_url: str | None = Option(
-        None, "--refine-url", help="Base URL for the refine model [ARGUS_REFINE_BASE_URL, local Ollama]"
+        None, "--refine-url", help="Base URL for the refine model [ARGUS_LENS_REFINE_BASE_URL, local Ollama]"
     ),
     refine_key: str | None = Option(None, "--refine-key", help="API key for the refine model"),
     refine_variants: str | None = Option(
-        None, "--refine-variants", help="Comma-separated variants to rewrite, or 'all' [ARGUS_REFINE_VARIANTS, all]"
+        None,
+        "--refine-variants",
+        help="Comma-separated variants to rewrite, or 'all' [ARGUS_LENS_REFINE_VARIANTS, all]",
     ),
     refine_image: bool = Option(False, "--refine-image", help="Send the image to the refine model (vision models)"),
     verbose: bool = Option(False, "--verbose", "-v", help="Verbose output"),
@@ -161,8 +165,8 @@ def caption(
 
         refiner = Refiner(
             OpenAICompatRewriter(base_url=refine_url, model_id=refine_model, api_key=refine_key),
-            variants=parse_variants(refine_variants or os.environ.get("ARGUS_REFINE_VARIANTS") or "all"),
-            send_image=refine_image or os.environ.get("ARGUS_REFINE_IMAGE", "").strip().lower() in ("1", "true", "yes"),
+            variants=parse_variants(refine_variants or REFINE_VARIANTS.get() or "all"),
+            send_image=refine_image or (REFINE_IMAGE.get() or "").lower() in ("1", "true", "yes"),
         )
     from argus_lens.lineage import recorder_from_env
 
@@ -276,10 +280,10 @@ def ram_vocab_build(
     ),
     license: str | None = Option(None, help="Licence of the tag list / descriptions, recorded in the manifest."),
     base_url: str | None = Option(
-        None, help="OpenAI-compatible endpoint for writing descriptions [ARGUS_REFINE_BASE_URL]."
+        None, help="OpenAI-compatible endpoint for writing descriptions [ARGUS_LENS_REFINE_BASE_URL]."
     ),
-    model: str | None = Option(None, help="LLM that writes the descriptions [ARGUS_REFINE_MODEL]."),
-    api_key: str | None = Option(None, help="API key for the endpoint [ARGUS_REFINE_API_KEY]."),
+    model: str | None = Option(None, help="LLM that writes the descriptions [ARGUS_LENS_REFINE_MODEL]."),
+    api_key: str | None = Option(None, help="API key for the endpoint [ARGUS_LENS_REFINE_API_KEY]."),
     device: str = Option("auto", help="Device for the CLIP text encoder."),
 ) -> None:
     """Build a pack: write 51 descriptions per tag with an LLM (or use supplied ones), embed them with CLIP."""
@@ -400,10 +404,10 @@ def eval_command(
         None,
         "--text-verifier",
         help="Reader for names/quotes the prose claims to read: ocr, florence, openai-compat, molmo "
-        "[LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
+        "[ARGUS_LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
     ),
     ocr_url: str | None = Option(
-        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [LENS_OCR_URL]"
+        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [ARGUS_LENS_OCR_URL]"
     ),
     judge_model: str | None = Option(
         None, "--judge-model", help="Score each caption claim against the image with this vision model"
@@ -412,7 +416,7 @@ def eval_command(
         "http://localhost:11434/v1", "--judge-url", help="OpenAI-compatible endpoint serving --judge-model"
     ),
     judge_key: str | None = Option(
-        None, "--judge-key", envvar="ARGUS_JUDGE_API_KEY", help="API key for the judge endpoint"
+        None, "--judge-key", help="API key for the judge endpoint [ARGUS_LENS_JUDGE_API_KEY]"
     ),
     judge_threshold: float = Option(
         50.0, "--judge-threshold", min=0, max=100, help="Judge scores (0-100) below this mark a claim unsupported"
@@ -490,7 +494,7 @@ def eval_command(
     if judge_model:
         from argus_lens.eval.faithfulness import OpenAICompatJudge
 
-        judge = OpenAICompatJudge(model_id=judge_model, base_url=judge_url, api_key=judge_key)
+        judge = OpenAICompatJudge(model_id=judge_model, base_url=judge_url, api_key=judge_key or JUDGE_API_KEY.get())
 
     scorecard = run_eval(
         engine,
@@ -544,25 +548,25 @@ def serve(
         "--host",
         help="Host to bind to. Every POST needs ARGUS_LENS_API_TOKEN as a bearer token, on any host",
     ),
-    backend: str = Option(
-        "hybrid", "--backend", "-b", envvar="ARGUS_BACKEND", help="Default backend for /caption endpoints"
+    backend: str | None = Option(
+        None, "--backend", "-b", help="Default backend for /caption endpoints [ARGUS_LENS_BACKEND, else hybrid]"
     ),
     cors: bool = Option(False, "--cors", help="Enable CORS for the localhost dev frontend (:3000)"),
     cors_origin: list[str] = Option(
-        [], "--cors-origin", help="Allowed CORS origin (repeatable; implies CORS; or LENS_CORS_ORIGINS)"
+        [], "--cors-origin", help="Allowed CORS origin (repeatable; implies CORS; or ARGUS_LENS_CORS_ORIGINS)"
     ),
     cors_any: bool = Option(
         False, "--cors-any", help="Allow ANY origin to read, credential-less (public demos only; implies CORS)"
     ),
     source_root: str | None = Option(None, "--source-root", help="Root folder for /folders browsing (UI picker)"),
     read_only: bool = Option(
-        False, "--read-only", help="Refuse sidecar/XMP writes, Immich pulls and write-back (or LENS_READ_ONLY=1)"
+        False, "--read-only", help="Refuse sidecar/XMP writes, Immich pulls and write-back (or ARGUS_LENS_READ_ONLY=1)"
     ),
     allow_backend: list[str] = Option(
         [],
         "--allow-backend",
         help="Backend a caption request may pick (repeatable; the default is always allowed; "
-        "or ARGUS_ALLOWED_BACKENDS). Unset: any registered backend",
+        "or ARGUS_LENS_ALLOWED_BACKENDS). Unset: any registered backend",
     ),
 ) -> None:
     """Start the Argus Lens micro-server (FastAPI).
@@ -604,7 +608,7 @@ def serve(
             err=True,
         )
     app = create_app(
-        default_backend=backend,
+        default_backend=backend or BACKEND.get() or "hybrid",
         cors=cors,
         cors_origins=cors_origin or None,
         cors_allow_any=cors_any,

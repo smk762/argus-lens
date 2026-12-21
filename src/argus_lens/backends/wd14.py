@@ -11,6 +11,7 @@ from PIL import Image
 
 from argus_lens.backends.base import LocalBackend
 from argus_lens.backends.output import BackendOutput, Tag
+from argus_lens.declared import WD14_MODEL_DIR, WD14_MODEL_REPO, WD14_MODEL_SHA256, WD14_TAGS_SHA256
 from argus_lens.registry import ModelRegistry, get_default_registry
 
 logger = structlog.get_logger()
@@ -19,7 +20,7 @@ _HF_REPO = "SmilingWolf/wd-vit-tagger-v3"
 _MODEL_FILENAME = "wd-vit-tagger-v3.onnx"
 _TAGS_FILENAME = "selected_tags.csv"
 # Other SmilingWolf v3 taggers share the model.onnx + selected_tags.csv layout
-# and can be selected with ``model_repo`` / ``WD14_MODEL_REPO``. EVA02-Large
+# and can be selected with ``model_repo`` / ``ARGUS_LENS_WD14_MODEL_REPO``. EVA02-Large
 # is the most accurate of the family (and the slowest).
 WD14_V3_REPOS: tuple[str, ...] = (
     "SmilingWolf/wd-vit-tagger-v3",
@@ -33,7 +34,7 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "wd14_tagger"
 # Each known repo is downloaded from a fixed commit, not ``main``, and each file is checked against its SHA-256
 # (from the Hub's LFS pointer for model.onnx; hashed from the pinned file for the CSV, which all five share). An
 # upstream push or a tampered repo then fails the download instead of silently changing the model or its tags.
-# A repo not listed here (a WD14_MODEL_REPO override) is refused unless WD14_MODEL_SHA256 and WD14_TAGS_SHA256
+# A repo not listed here (a ARGUS_LENS_WD14_MODEL_REPO override) is refused unless ARGUS_LENS_WD14_MODEL_SHA256 and ARGUS_LENS_WD14_TAGS_SHA256
 # give its digests: it is then fetched from main and checked against them, so a push upstream fails the download.
 _PINNED: dict[str, tuple[str, str]] = {  # repo -> (commit, model.onnx sha256)
     "SmilingWolf/wd-vit-tagger-v3": (
@@ -78,17 +79,17 @@ class UnpinnedRepo(RuntimeError):
 def _digests(repo: str) -> tuple[str, str, str]:
     """``(revision, model sha256, tags sha256)`` for *repo*: its pin, or the digests the environment gives.
 
-    A repo with no pin needs both ``WD14_MODEL_SHA256`` and ``WD14_TAGS_SHA256``; without them it raises
+    A repo with no pin needs both ``ARGUS_LENS_WD14_MODEL_SHA256`` and ``ARGUS_LENS_WD14_TAGS_SHA256``; without them it raises
     :class:`UnpinnedRepo` rather than run whatever ``main`` holds today.
     """
     pin = _PINNED.get(repo)
     if pin is not None:
         return pin[0], pin[1], _PINNED_TAGS_SHA256
-    model_sha256 = os.environ.get("WD14_MODEL_SHA256", "").strip().lower()
-    tags_sha256 = os.environ.get("WD14_TAGS_SHA256", "").strip().lower()
+    model_sha256 = (WD14_MODEL_SHA256.get() or "").lower()
+    tags_sha256 = (WD14_TAGS_SHA256.get() or "").lower()
     if not (model_sha256 and tags_sha256):
         raise UnpinnedRepo(
-            f"WD14 repo {repo!r} has no bundled pin: set WD14_MODEL_SHA256 and WD14_TAGS_SHA256 to the SHA-256 of "
+            f"WD14 repo {repo!r} has no bundled pin: set ARGUS_LENS_WD14_MODEL_SHA256 and ARGUS_LENS_WD14_TAGS_SHA256 to the SHA-256 of "
             "its model.onnx and selected_tags.csv to use it"
         )
     return "main", model_sha256, tags_sha256
@@ -163,14 +164,14 @@ class WD14Backend(LocalBackend):
 
     Model files (``<repo-name>.onnx`` + ``selected_tags.csv``) are
     auto-downloaded from HuggingFace on first use if not found locally.
-    *model_repo* (or ``WD14_MODEL_REPO``) picks the tagger; the default is
+    *model_repo* (or ``ARGUS_LENS_WD14_MODEL_REPO``) picks the tagger; the default is
     ``SmilingWolf/wd-vit-tagger-v3`` (see ``WD14_V3_REPOS``).
 
     Search order for model directory (each is checked for a ``<repo-name>/``
     subdir first, then flat):
     1. *model_dir* constructor argument (auto-downloads into
        ``<model_dir>/<repo-name>/``, never over files already there)
-    2. ``WD14_MODEL_DIR`` environment variable
+    2. ``ARGUS_LENS_WD14_MODEL_DIR`` environment variable
     3. ``~/.cache/wd14_tagger/`` for the default model, or
        ``~/.cache/wd14_tagger/<repo-name>/`` for any other (auto-downloads
        here if needed; separate dirs keep each model's tag CSV paired)
@@ -190,7 +191,7 @@ class WD14Backend(LocalBackend):
     ) -> None:
         """Configure the model directory, tag confidence threshold, model repo, and model registry."""
         self._model_dir = Path(model_dir) if model_dir else None
-        self._repo = model_repo or os.environ.get("WD14_MODEL_REPO") or _HF_REPO
+        self._repo = model_repo or WD14_MODEL_REPO.get() or _HF_REPO
         self._model_filename = _model_filename(self._repo)
         self.threshold = threshold
         self._registry = registry or get_default_registry()
@@ -205,7 +206,7 @@ class WD14Backend(LocalBackend):
         dirs: list[Path] = []
         if self._model_dir:
             dirs.append(self._model_dir)
-        env_dir = os.environ.get("WD14_MODEL_DIR")
+        env_dir = WD14_MODEL_DIR.get()
         if env_dir:
             dirs.append(Path(env_dir))
         dirs.append(self._default_cache_dir())
@@ -332,7 +333,7 @@ class WD14Backend(LocalBackend):
         directory so two backends pointing at different models never share
         one cached session.
         """
-        model_key = str(self._model_dir) if self._model_dir else os.environ.get("WD14_MODEL_DIR") or "default"
+        model_key = str(self._model_dir) if self._model_dir else WD14_MODEL_DIR.get() or "default"
         if self._repo != _HF_REPO:
             model_key = f"{model_key}:{self._repo}"
         return f"wd14:{self._device_key(device)}:{model_key}"

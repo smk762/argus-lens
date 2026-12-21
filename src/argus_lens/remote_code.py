@@ -9,9 +9,9 @@ quietly turn it on.
 
 from __future__ import annotations
 
-import os
+from argus_lens.declared import TRUST_REMOTE_CODE
 
-ENV_VAR = "HF_TRUST_REMOTE_CODE"
+ENV_VAR = TRUST_REMOTE_CODE.name
 
 
 class RemoteCodeRefused(ValueError):
@@ -20,7 +20,7 @@ class RemoteCodeRefused(ValueError):
 
 def trust_remote_code_from_env() -> bool:
     """Return True only when ``HF_TRUST_REMOTE_CODE`` is set to ``1``, ``true`` or ``yes``."""
-    return os.environ.get(ENV_VAR, "").strip().lower() in ("1", "true", "yes")
+    return (TRUST_REMOTE_CODE.get() or "").lower() in ("1", "true", "yes")
 
 
 def resolve_trust_remote_code(explicit: bool | None) -> bool:

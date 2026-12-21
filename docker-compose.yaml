@@ -5,7 +5,7 @@ services:
     # lens-captioner resident by this name (gpu-tenant.yaml).
     container_name: ${LENS_CONTAINER_NAME:-argus-lens}
     # Published on the host's loopback only by default: the caption endpoints write sidecars into
-    # LENS_SOURCE_PATH, and the bearer token (ARGUS_LENS_API_TOKEN, below) is all that guards them, so only this
+    # ARGUS_LENS_SOURCE_PATH, and the bearer token (ARGUS_LENS_API_TOKEN, below) is all that guards them, so only this
     # host can reach them. To serve the LAN (argus-iris evicting through /admin/unload on this port, Frigate
     # calling /v1, a studio on another machine), set LENS_BIND_ADDRESS to the host's LAN address, or 0.0.0.0 for
     # every interface, behind a firewall you trust.
@@ -19,7 +19,7 @@ services:
       argus.health: /health
       argus.port: "8080"
     environment:
-      - ARGUS_BACKEND=${ARGUS_BACKEND:-hybrid}
+      - ARGUS_LENS_BACKEND=${ARGUS_LENS_BACKEND:-${ARGUS_BACKEND:-hybrid}}
       # The argus.peer label above, repeated for the process: /health reports it as `peer`.
       - ARGUS_PEER=lens
       # Cloud backends each read their own key variable.
@@ -27,19 +27,19 @@ services:
       - REPLICATE_API_TOKEN=${REPLICATE_API_TOKEN:-}
       - HF_TOKEN=${HF_TOKEN:-}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
-      - ARGUS_OPENAI_COMPAT_BASE_URL=${ARGUS_OPENAI_COMPAT_BASE_URL:-}
-      - ARGUS_OPENAI_COMPAT_MODEL=${ARGUS_OPENAI_COMPAT_MODEL:-}
-      - ARGUS_OPENAI_COMPAT_API_KEY=${ARGUS_OPENAI_COMPAT_API_KEY:-}
-      - ARGUS_OPENAI_COMPAT_PROMPT=${ARGUS_OPENAI_COMPAT_PROMPT:-}
-      - WD14_MODEL_REPO=${WD14_MODEL_REPO:-}
-      # A WD14_MODEL_REPO outside the five pinned v3 repos is refused without both digests.
-      - WD14_MODEL_SHA256=${WD14_MODEL_SHA256:-}
-      - WD14_TAGS_SHA256=${WD14_TAGS_SHA256:-}
-      # LLM refinement of assembled captions (unset ARGUS_REFINE_MODEL = off).
-      - ARGUS_REFINE_MODEL=${ARGUS_REFINE_MODEL:-}
-      - ARGUS_REFINE_BASE_URL=${ARGUS_REFINE_BASE_URL:-}
-      - ARGUS_REFINE_API_KEY=${ARGUS_REFINE_API_KEY:-}
-      - ARGUS_REFINE_VARIANTS=${ARGUS_REFINE_VARIANTS:-}
+      - ARGUS_LENS_OPENAI_COMPAT_BASE_URL=${ARGUS_LENS_OPENAI_COMPAT_BASE_URL:-${ARGUS_OPENAI_COMPAT_BASE_URL:-}}
+      - ARGUS_LENS_OPENAI_COMPAT_MODEL=${ARGUS_LENS_OPENAI_COMPAT_MODEL:-${ARGUS_OPENAI_COMPAT_MODEL:-}}
+      - ARGUS_LENS_OPENAI_COMPAT_API_KEY=${ARGUS_LENS_OPENAI_COMPAT_API_KEY:-${ARGUS_OPENAI_COMPAT_API_KEY:-}}
+      - ARGUS_LENS_OPENAI_COMPAT_PROMPT=${ARGUS_LENS_OPENAI_COMPAT_PROMPT:-${ARGUS_OPENAI_COMPAT_PROMPT:-}}
+      - ARGUS_LENS_WD14_MODEL_REPO=${ARGUS_LENS_WD14_MODEL_REPO:-${WD14_MODEL_REPO:-}}
+      # A ARGUS_LENS_WD14_MODEL_REPO outside the five pinned v3 repos is refused without both digests.
+      - ARGUS_LENS_WD14_MODEL_SHA256=${ARGUS_LENS_WD14_MODEL_SHA256:-${WD14_MODEL_SHA256:-}}
+      - ARGUS_LENS_WD14_TAGS_SHA256=${ARGUS_LENS_WD14_TAGS_SHA256:-${WD14_TAGS_SHA256:-}}
+      # LLM refinement of assembled captions (unset ARGUS_LENS_REFINE_MODEL = off).
+      - ARGUS_LENS_REFINE_MODEL=${ARGUS_LENS_REFINE_MODEL:-${ARGUS_REFINE_MODEL:-}}
+      - ARGUS_LENS_REFINE_BASE_URL=${ARGUS_LENS_REFINE_BASE_URL:-${ARGUS_REFINE_BASE_URL:-}}
+      - ARGUS_LENS_REFINE_API_KEY=${ARGUS_LENS_REFINE_API_KEY:-${ARGUS_REFINE_API_KEY:-}}
+      - ARGUS_LENS_REFINE_VARIANTS=${ARGUS_LENS_REFINE_VARIANTS:-${ARGUS_REFINE_VARIANTS:-}}
       # Share the GPU politely with ComfyUI etc. on the same host. Setting
       # ARGUS_GPU_BROKER_URL (and ARGUS_GPU_BROKER_TOKEN), here or in the suite
       # file, selects argus-iris, the broker: lens registers
@@ -51,12 +51,12 @@ services:
       - ARGUS_GPU_BROKER_URL=${ARGUS_GPU_BROKER_URL:-}
       - ARGUS_GPU_BROKER_TOKEN=${ARGUS_GPU_BROKER_TOKEN:-}
       # Leave unset on the broker: iris owns idle eviction.
-      - ARGUS_IDLE_UNLOAD_S=${ARGUS_IDLE_UNLOAD_S:-}
+      - ARGUS_LENS_IDLE_UNLOAD_S=${ARGUS_LENS_IDLE_UNLOAD_S:-${ARGUS_IDLE_UNLOAD_S:-}}
       # Bearer token for POST /admin/unload; lens hands it to the broker when it
       # registers, and the broker calls the route with it to evict.
       - ARGUS_ADMIN_TOKEN=${ARGUS_ADMIN_TOKEN:-}
       # Record live captions into the cortex lineage store (the replay tape).
-      - LENS_RECORD_LINEAGE=${LENS_RECORD_LINEAGE:-}
+      - ARGUS_LENS_RECORD_LINEAGE=${ARGUS_LENS_RECORD_LINEAGE:-${LENS_RECORD_LINEAGE:-}}
       - CORTEX_PG_URL=${CORTEX_PG_URL:-}
       - CORTEX_S3_ENDPOINT=${CORTEX_S3_ENDPOINT:-}
       - CORTEX_S3_BUCKET=${CORTEX_S3_BUCKET:-}
@@ -64,15 +64,15 @@ services:
       - CORTEX_S3_SECRET_KEY=${CORTEX_S3_SECRET_KEY:-}
       # The image runs as uid 1000 with HOME=/home/lens; the model caches below are mounted there.
       - HOME=/home/lens
-      - WD14_MODEL_DIR=/home/lens/.cache/wd14_tagger
+      - ARGUS_LENS_WD14_MODEL_DIR=/home/lens/.cache/wd14_tagger
       - HF_HOME=/home/lens/.cache/huggingface
       - HF_TRUST_REMOTE_CODE=${HF_TRUST_REMOTE_CODE:-false}
       # Folder browsing / folder captioning root inside the container (fixed);
-      # the host side is LENS_SOURCE_PATH, mounted below.
-      - LENS_SOURCE_PATH=/data/images
-      - LENS_CORS_ORIGINS=${LENS_CORS_ORIGINS:-}
-      - LENS_TRUSTED_HOSTS=${LENS_TRUSTED_HOSTS:-}
-      - LENS_MAX_UPLOAD_MB=${LENS_MAX_UPLOAD_MB:-}
+      # the host side is ARGUS_LENS_SOURCE_PATH, mounted below.
+      - ARGUS_LENS_SOURCE_PATH=/data/images
+      - ARGUS_LENS_CORS_ORIGINS=${ARGUS_LENS_CORS_ORIGINS:-${LENS_CORS_ORIGINS:-}}
+      - ARGUS_LENS_TRUSTED_HOSTS=${ARGUS_LENS_TRUSTED_HOSTS:-${LENS_TRUSTED_HOSTS:-}}
+      - ARGUS_LENS_MAX_UPLOAD_MB=${ARGUS_LENS_MAX_UPLOAD_MB:-${LENS_MAX_UPLOAD_MB:-}}
       # Bearer token for every POST endpoint. Required: without it those
       # endpoints answer 503 on every bind address (ADR 0020). Callers (curator,
       # studios, Frigate's api_key) send the same value. ARGUS_LENS_API_TOKEN
@@ -82,11 +82,11 @@ services:
     volumes:
       # Image library for GET /folders and POST /caption/folder. Read-write:
       # .txt (and optional .xmp) sidecars are written next to the images.
-      - ${LENS_SOURCE_PATH:-/data/images}:/data/images
-      # Writable so a new WD14_MODEL_REPO can download into its own subdir.
+      - ${ARGUS_LENS_SOURCE_PATH:-${LENS_SOURCE_PATH:-/data/images}}:/data/images
+      # Writable so a new ARGUS_LENS_WD14_MODEL_REPO can download into its own subdir.
       - ~/.cache/wd14_tagger:/home/lens/.cache/wd14_tagger
       - ~/.cache/huggingface:/home/lens/.cache/huggingface
-      # RAM++ checkpoint (~3 GB) for ARGUS_BACKEND=ram / hybrid:ram+*; persisted so a
+      # RAM++ checkpoint (~3 GB) for ARGUS_LENS_BACKEND=ram / hybrid:ram+*; persisted so a
       # fresh container doesn't re-download it.
       - ~/.cache/ram_plus:/home/lens/.cache/ram_plus
       # The host-wide GPU lease's lock directory, shared by every argus service

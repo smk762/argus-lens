@@ -1,4 +1,4 @@
-FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
 
 # Build base, not a runtime. build-docker.sh tags this `gpu_base`, and Dockerfile starts
 # `FROM gpu_base`, then pip-installs into this root-owned venv (cache at /root/.cache/pip)
@@ -14,14 +14,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # the Comodo AAA cross-sign explicitly. Unaffected emSign roots stay enabled.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    python3.11 python3.11-dev python3.11-venv python3-pip git curl g++ build-essential \
+    python3.12 python3.12-dev python3.12-venv python3-pip git curl g++ build-essential \
     libgl1 libglib2.0-0 libxcb1 libsm6 libxext6 libxrender1 \
     && sed -i \
         -e 's|^mozilla/emSign_ECC_Root_CA_-_G3|!mozilla/emSign_ECC_Root_CA_-_G3|' \
         -e 's|^mozilla/Comodo_AAA|!mozilla/Comodo_AAA|' \
         /etc/ca-certificates.conf \
     && update-ca-certificates --fresh >/dev/null \
-    && python3.11 - <<'PY' && rm -rf /var/lib/apt/lists/*
+    && python3.12 - <<'PY' && rm -rf /var/lib/apt/lists/*
 import base64, pathlib, re, sys
 conf = pathlib.Path("/etc/ca-certificates.conf").read_text().splitlines()
 root = pathlib.Path("/usr/share/ca-certificates")
@@ -40,7 +40,9 @@ for pem in re.findall(b"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE----
             sys.exit(f"compromised root still trusted: {name.decode()}")
 PY
 
-RUN python3.11 -m venv /opt/venv
+# The Ubuntu 24.04 base ships a user `ubuntu` at uid/gid 1000, which `lens` (Dockerfile) takes: free it.
+RUN userdel -r ubuntu \
+    && python3.12 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 # ensurepip seeds a pip that trusts the compromised intermediates even after the
 # OS bundle above is fixed. The hash pins the wheel the old pip downloads.
