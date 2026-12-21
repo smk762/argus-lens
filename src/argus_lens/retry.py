@@ -11,6 +11,9 @@ OOM_ERROR_SUBSTRINGS = (
     "cuda out of memory",
     "cublas_status_alloc_failed",
     "cuda error: out of memory",
+    # ONNX Runtime's arena allocator (WD14): the first at a gpu_mem_limit, the second from the CUDA allocation.
+    "is smaller than requested bytes",
+    "failed to allocate memory for requested buffer",
 )
 
 

@@ -30,6 +30,7 @@ torch (the `torch` job), and without the `server` extra most of these skip.
 | A CSV export cell starts a formula | `test_export_file::test_csv_escapes_formula_triggers` |
 | Model-repo Python runs without `HF_TRUST_REMOTE_CODE` | `test_remote_code` (every loader, plus a source scan for a hardcoded `trust_remote_code=True`), `test_florence2_backend::test_remote_code_is_off_by_default` |
 | **Backends** | |
+| WD14 runs on CUDA without a GPU lease (ADR 0025) | `test_wd14_tagging::test_wd14_needs_the_gpu_only_when_it_would_run_on_cuda`, `::test_wd14_takes_a_lease_through_a_hybrid` |
 | A bad per-request `backend` falls back to the default, or fails after streaming starts (it must be a 400 first) | `test_backend_selection::test_unknown_backend_is_a_400`, `::test_stream_refuses_a_bad_backend_before_streaming` |
 | Replay re-runs assembly, or falls back to a live model on a miss (`ReplayMiss`) | `test_replay_backend::test_lookup_by_sha256_returns_recorded_result_verbatim`, `::test_engine_raises_replay_miss_for_unknown_asset` |
 | Lineage records without `LENS_RECORD_LINEAGE=1`, records a replay, fails a caption on a store error, or records `/v1` captions | `test_lineage::test_recorder_from_env_is_opt_in`, `::test_replay_never_records`, `::test_a_failed_write_never_fails_the_caption`, `::test_server_records_captions_but_not_the_v1_router` |

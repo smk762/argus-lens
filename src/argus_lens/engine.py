@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import importlib.util
 import inspect
 import io
 import threading
@@ -19,13 +20,14 @@ from PIL import Image
 
 from argus_lens.assembly.composer import compose_caption_result
 from argus_lens.assembly.tag_reconcile import is_monochrome
-from argus_lens.backends.base import CaptionBackend
+from argus_lens.backends.base import CaptionBackend, LocalBackend
 from argus_lens.backends.hybrid import HybridPipeline
 from argus_lens.backends.replay import ReplayBackend, ReplayMiss
 from argus_lens.priority import priority_for_lease_kind, sibling_priority
 from argus_lens.remote_gpu import IrisServices, RemoteLease, make_remote_lease, remote_coordinator, remote_lease
 from argus_lens.retry import clear_gpu_cache, run_with_oom_retry
 from argus_lens.types import (
+    BackendKind,
     CaptionResult,
     CategoryConfig,
     resolve_target_profile,
@@ -44,6 +46,14 @@ CLOSE_DRAIN_TIMEOUT_S = 30.0  # close() waits this long for running inferences b
 
 # Backend string -> constructor lookup
 _BACKEND_REGISTRY: dict[str, type] = {}
+
+
+def _torch_installed() -> bool:
+    """Whether torch can be found, without importing it."""
+    try:
+        return importlib.util.find_spec("torch") is not None
+    except ValueError:  # already imported, by something that left no __spec__
+        return True
 
 
 def _register_backends() -> None:
@@ -467,6 +477,8 @@ class ArgusLens:
         torch whose import fails (a broken CUDA library raises ``OSError``) reads as CPU rather than raising.
         """
         device = self._device
+        if device == "auto" and not _torch_installed() and getattr(self._backend, "requires_gpu", False):
+            return "gpu"  # [wd14-gpu]: no torch to ask, and the backend runs on the GPU (ADR 0025)
         if device == "auto":
             from argus_lens import retry  # noqa: PLC0415
 
@@ -611,9 +623,20 @@ class ArgusLens:
         from argus_lens.gpu import estimate_footprint_mb, free_vram_mb  # noqa: PLC0415
 
         free = free_vram_mb()
-        needed = estimate_footprint_mb(self._backend.name)
+        needed = estimate_footprint_mb(self._footprint_name())
         if free is not None and needed and free < needed:
             logger.warning("low_vram_before_load", backend=self._backend.name, free_mb=free, needed_mb=needed)
+
+    def _tag_stage_alone(self) -> bool:
+        """Whether this is a hybrid whose prose stage is hosted elsewhere, so only its tag stage is leased here."""
+        if not isinstance(self._backend, HybridPipeline):
+            return False
+        prose = self._backend.prose_backend
+        return bool(getattr(prose, "remote_model", False)) or getattr(prose, "kind", None) is BackendKind.CLOUD
+
+    def _footprint_name(self) -> str:
+        """The backend name a lease is sized by: the tag stage's own when it is leased alone."""
+        return self._backend.tag_backend.name if self._tag_stage_alone() else self._backend.name
 
     def _ensure_loaded(self) -> None:
         """Configure the backend device once, lazily, before first inference.
@@ -666,15 +689,12 @@ class ArgusLens:
         from argus_lens.gpu import resolve_min_vram_mb  # noqa: PLC0415
 
         self._ensure_prefetched()  # network-bound: never under the GPU lease
-        footprint = resolve_min_vram_mb(self._backend.name)
+        footprint = resolve_min_vram_mb(self._footprint_name())
         use_lease = getattr(self._backend, "requires_gpu", False) and footprint > 0
-        # A hybrid whose prose stage is a remote model leases its tag stage alone: the prose call takes its own
-        # lease from iris afterwards (#200), and a lease taken inside another could deadlock.
-        split = (
-            use_lease
-            and isinstance(self._backend, HybridPipeline)
-            and bool(getattr(self._backend.prose_backend, "remote_model", False))
-        )
+        # A hybrid whose prose stage is hosted elsewhere leases its tag stage alone. A remote model's call takes its
+        # own lease from iris afterwards (#200), and a lease taken inside another could deadlock; a cloud API call
+        # needs no GPU, so it must not hold the lease while it waits on the network.
+        split = use_lease and self._tag_stage_alone()
         # Mark busy *before* reading residency, in the same critical section, so
         # unload()/the idle reaper can't free the model between the read and the
         # lease: a model sized as resident stays resident until this inference ends.
@@ -1237,6 +1257,9 @@ class ArgusLens:
         for name, cls in _BACKEND_REGISTRY.items():
             try:
                 instance = cls()
+                if isinstance(instance, LocalBackend):
+                    # WD14's requires_gpu follows the device: answer for this engine's, not "auto".
+                    instance.device = getattr(self, "_device", None)
                 result[name] = {
                     "name": name,
                     "kind": instance.kind.value,
@@ -1258,7 +1281,7 @@ class ArgusLens:
             "name": "hybrid",
             "kind": "composite",
             "style": "photo",
-            "requires_gpu": False,
+            "requires_gpu": any(s.get("requires_gpu") for s in stages),
             "available": all(s.get("available") for s in stages),
             "reason": "; ".join(reasons) or None,
         }

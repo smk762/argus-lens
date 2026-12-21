@@ -47,6 +47,10 @@ wd14 = ["onnxruntime>=1.16", "numpy>=1.24"]
 wd14-gpu = ["onnxruntime-gpu>=1.16", "numpy>=1.24", "argus-cortex[gpu,remote,yaml]>=0.23.0,<0.24"]
 torch = ["torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.23.0,<0.24"]
 local = ["onnxruntime>=1.16", "numpy>=1.24", "torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.23.0,<0.24"]
+# [local] with the CUDA build of ONNX Runtime, which the images install so WD14 runs on the GPU (ADR 0025). Never both:
+# the two packages ship the same import. [cuda,cudnn] brings the CUDA libraries torch does not (libcurand), which a
+# python-slim image has nowhere else.
+local-gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.32", "numpy>=1.24", "torch>=2.1", "transformers>=4.46", "safetensors>=0.4", "argus-cortex[gpu,remote,yaml]>=0.23.0,<0.24"]
 openai = ["openai>=1.30"]
 replicate = ["replicate>=0.25"]
 replay = ["psycopg[binary]>=3.1"]

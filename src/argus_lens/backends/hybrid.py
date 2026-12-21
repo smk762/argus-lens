@@ -24,17 +24,20 @@ class HybridPipeline(CaptionBackend):
 
     name = "hybrid"
     style = "photo"
-    requires_gpu = False
 
     def __init__(
         self,
         tag_backend: CaptionBackend,
         prose_backend: CaptionBackend,
     ) -> None:
-        """Wire up the two sub-backends; GPU is required if either sub-backend needs it."""
+        """Wire up the two sub-backends."""
         self._tag = tag_backend
         self._prose = prose_backend
-        self.requires_gpu = tag_backend.requires_gpu or prose_backend.requires_gpu
+
+    @property
+    def requires_gpu(self) -> bool:
+        """True if either stage needs the GPU. Read late: WD14's answer depends on the device :meth:`load` got."""
+        return self._tag.requires_gpu or self._prose.requires_gpu
 
     @property
     def tag_backend(self) -> CaptionBackend:

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **WD14 runs on the GPU in the images** ([ADR 0025](docs/adr/0025-run-wd14-on-the-gpu-in-the-images-under-a-lease.md)).
+  They install the new `local-gpu` extra (`onnxruntime-gpu`), where they ran WD14 on the CPU beside an idle GPU:
+  about 12 ms an image instead of 650 ms on an RTX 3090, for about 0.6 GB of VRAM. A `wd14`-only or
+  `hybrid:wd14+openai-compat` request now takes a GPU lease, which those took none of before. `[local]` and
+  `[wd14]` from PyPI keep the CPU build. A hybrid whose prose stage is a cloud or remote model leases its tag
+  stage alone, sized for that stage, and releases it before the prose call.
 - CI runs argus-ci v1.4.0 (all four reusable-workflow pins) and its new suite rules; the eval fixture loader and the
   curate-index workflow hash with `argus_cortex.hashing` instead of local copies.
 - **Settings are declared and named `ARGUS_LENS_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).

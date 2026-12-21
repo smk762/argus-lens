@@ -39,7 +39,8 @@ def _fake_onnxruntime(available: list[str]) -> types.ModuleType:
 
 @pytest.fixture
 def ort_with_cuda(monkeypatch):
-    """Install a fake onnxruntime that offers both CUDA and CPU providers."""
+    """Install a fake onnxruntime that offers both CUDA and CPU providers, on a host with no torch to ask."""
+    monkeypatch.setitem(sys.modules, "torch", None)  # a CPU torch would rightly turn "auto" into CPU
     monkeypatch.setitem(
         sys.modules,
         "onnxruntime",
@@ -84,7 +85,8 @@ def test_wd14_cache_key_collapses_equivalent_devices():
     # distinct. Derived from the device string alone (no onnxruntime import), so
     # the inference entrypoint stays import-light.
     assert WD14Backend._device_key("auto") == WD14Backend._device_key("cuda") == "gpu"
-    assert WD14Backend._device_key("cuda:1") == "gpu"
+    assert WD14Backend._device_key("cuda:0") == "gpu"
+    assert WD14Backend._device_key("cuda:1") == "gpu:1"  # its session is pinned to that card
     assert WD14Backend._device_key("cpu") == "cpu"
 
 

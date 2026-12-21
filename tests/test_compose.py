@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -122,12 +123,20 @@ def test_images_run_on_python_313() -> None:
 
 def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> None:
     """release.yml publishes Dockerfile.standalone; it lacked [lineage], so the GHCR image could not record (#199)."""
-    compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,]+)\]"')
-    standalone = _extras((ROOT / "Dockerfile.standalone").read_text(), r"ARG EXTRAS=([a-z,]+)")
+    compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,-]+)\]"')
+    standalone = _extras((ROOT / "Dockerfile.standalone").read_text(), r"ARG EXTRAS=([a-z,-]+)")
     assert standalone == compose_build
     assert "lineage" in standalone
+    assert "local-gpu" in standalone  # CPU onnxruntime ran WD14 on the CPU beside an idle GPU (ADR 0025)
+    assert "local" not in standalone  # onnxruntime and onnxruntime-gpu ship the same import
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert "EXTRAS=" not in release  # the release takes the default; overriding it would bypass this check
+
+
+def test_local_gpu_brings_the_cuda_libraries_torch_does_not() -> None:
+    """Without ``[cuda,cudnn]`` the standalone image lacked libcurand, and WD14 fell back to the CPU (ADR 0025)."""
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    assert any(req.startswith("onnxruntime-gpu[cuda,cudnn]") for req in extras["local-gpu"])
 
 
 def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None:

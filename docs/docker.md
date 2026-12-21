@@ -33,7 +33,7 @@ Setting `ARGUS_LENS_SOURCE_PATH` moves that boundary: every directory under the 
 folder and manifest endpoints and writable by sidecars. Keep it inside the mounted volume unless you mean to expose
 more of the container's filesystem.
 
-It installs the same extras as the compose build (`server,local,openai,replicate,lineage`), so lineage recording (`ARGUS_LENS_RECORD_LINEAGE=1`) works in it. Build with `--build-arg EXTRAS=server,openai,replicate` for a light cloud-only image.
+It installs the same extras as the compose build (`server,local-gpu,openai,replicate,lineage`), so lineage recording (`ARGUS_LENS_RECORD_LINEAGE=1`) works in it. Build with `--build-arg EXTRAS=server,openai,replicate` for a light cloud-only image.
 
 ## Configuration
 
