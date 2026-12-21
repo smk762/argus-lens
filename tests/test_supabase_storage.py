@@ -35,6 +35,7 @@ from argus_lens.exporters.supabase_storage import (  # noqa: E402
     AsyncSupabaseThumbnailStore,
     SupabaseThumbnailStore,
     thumbnail_key,
+    without_metadata,
 )
 from tests.test_supabase_export import (  # noqa: E402
     ANON_KEY,
@@ -114,6 +115,27 @@ def test_a_decompression_bomb_is_refused_before_upload() -> None:
         Image.MAX_IMAGE_PIXELS = previous
     assert storage.sent == []
     assert storage.uploaded == b""
+
+
+def test_unmapped_content_type_is_refused_before_decode() -> None:
+    """A content type missing from the format map is a ValueError, not a KeyError after the image is decoded."""
+    from PIL import Image
+
+    raw = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(raw, format="PNG")
+    data = raw.getvalue()
+    opened = Image.open
+
+    def _opened(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("decoded an unsupported thumbnail type")
+
+    Image.open = _opened  # type: ignore[method-assign]
+    try:
+        for content_type in ("image/gif", "image/tiff", "image/PNG"):
+            with pytest.raises(ValueError, match="Unsupported thumbnail type"):
+                without_metadata(data, content_type)
+    finally:
+        Image.open = opened  # type: ignore[method-assign]
 
 
 def test_key_is_the_sha256_of_the_bytes() -> None:
