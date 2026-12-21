@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from argus_lens.declared import BACKEND, JUDGE_API_KEY, REFINE_IMAGE, REFINE_VARIANTS
+from argus_lens.declared import BACKEND, JUDGE_API_KEY, OPENAI_COMPAT_API_KEY, REFINE_IMAGE, REFINE_VARIANTS
 
 try:
     import typer
@@ -52,6 +52,23 @@ def _make_verifier(
         raise typer.BadParameter(str(exc), param_hint=hint) from exc
 
 
+def _resolve_key(value: str | None, key_file: Path | None, *, flag: str, file_flag: str) -> str | None:
+    """Resolve an API key from a direct flag or a file path, refusing ambiguous or unreadable inputs."""
+    if value is not None and key_file is not None:
+        raise typer.BadParameter(f"pass either {flag} or {file_flag}, not both", param_hint=file_flag)
+    if key_file is None:
+        return value
+    if not key_file.exists() or key_file.is_dir():
+        raise typer.BadParameter(f"{file_flag} must name an existing file: {key_file}", param_hint=file_flag)
+    try:
+        secret = key_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(f"could not read {file_flag} ({key_file}): {exc}", param_hint=file_flag) from exc
+    if not secret:
+        raise typer.BadParameter(f"{file_flag} is empty: {key_file}", param_hint=file_flag)
+    return secret
+
+
 @app.command()
 def caption(
     path: Path = Argument(..., help="Image file or directory to caption"),
@@ -75,7 +92,17 @@ def caption(
     fmt: str = Option("txt", "--format", "-f", help="Output format: txt, json, jsonl, csv"),
     overwrite: bool = Option(False, "--overwrite", help="Overwrite existing caption files"),
     recursive: bool = Option(False, "--recursive", "-r", help="Walk sub-directories (results keyed by relative path)"),
-    api_key: str | None = Option(None, "--api-key", help="API key for cloud backends"),
+    api_key: str | None = Option(
+        None,
+        "--api-key",
+        help="API key for cloud backends (unsafe on shared hosts: visible in process list/history; "
+        "prefer OPENAI_API_KEY / ARGUS_LENS_OPENAI_COMPAT_API_KEY or --api-key-file)",
+    ),
+    api_key_file: Path | None = Option(
+        None,
+        "--api-key-file",
+        help="Read cloud backend API key from a file (safer than --api-key on shared hosts)",
+    ),
     model_id: str | None = Option(None, "--model-id", help="Model ID override"),
     base_url: str | None = Option(
         None, "--base-url", help="Endpoint URL for openai-compat backend (e.g. http://localhost:11434/v1)"
@@ -96,7 +123,17 @@ def caption(
     ),
     verifier_url: str | None = Option(None, "--verifier-url", help="Base URL for the openai-compat verifier"),
     verifier_model: str | None = Option(None, "--verifier-model", help="Model id for the verifier"),
-    verifier_key: str | None = Option(None, "--verifier-key", help="API key for the verifier"),
+    verifier_key: str | None = Option(
+        None,
+        "--verifier-key",
+        help="API key for the verifier (unsafe on shared hosts: visible in process list/history; "
+        "prefer ARGUS_LENS_OPENAI_COMPAT_API_KEY or --verifier-key-file)",
+    ),
+    verifier_key_file: Path | None = Option(
+        None,
+        "--verifier-key-file",
+        help="Read verifier API key from a file (safer than --verifier-key on shared hosts)",
+    ),
     verifier_device: str = Option("cpu", "--verifier-device", help="Device for florence/molmo verifiers (cpu|cuda)"),
     text_verifier: str | None = Option(
         None,
@@ -116,7 +153,17 @@ def caption(
     refine_url: str | None = Option(
         None, "--refine-url", help="Base URL for the refine model [ARGUS_LENS_REFINE_BASE_URL, local Ollama]"
     ),
-    refine_key: str | None = Option(None, "--refine-key", help="API key for the refine model"),
+    refine_key: str | None = Option(
+        None,
+        "--refine-key",
+        help="API key for the refine model (unsafe on shared hosts: visible in process list/history; "
+        "prefer ARGUS_LENS_REFINE_API_KEY or --refine-key-file)",
+    ),
+    refine_key_file: Path | None = Option(
+        None,
+        "--refine-key-file",
+        help="Read refine API key from a file (safer than --refine-key on shared hosts)",
+    ),
     refine_variants: str | None = Option(
         None,
         "--refine-variants",
@@ -138,6 +185,12 @@ def caption(
     if output is not None and output.is_dir():
         # -o must name a file; a directory here fails only after the model has run.
         raise typer.BadParameter("--output names a directory; give a file path", param_hint="--output")
+
+    api_key = _resolve_key(api_key, api_key_file, flag="--api-key", file_flag="--api-key-file")
+    verifier_key = _resolve_key(verifier_key, verifier_key_file, flag="--verifier-key", file_flag="--verifier-key-file")
+    if verifier_key is None:
+        verifier_key = OPENAI_COMPAT_API_KEY.get()
+    refine_key = _resolve_key(refine_key, refine_key_file, flag="--refine-key", file_flag="--refine-key-file")
 
     kwargs = {}
     if api_key:
