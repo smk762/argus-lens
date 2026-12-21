@@ -270,6 +270,35 @@ def test_world_writable_setup_spellings_are_caught(snippet: str) -> None:
 @pytest.mark.parametrize(
     "snippet",
     [
+        "chmod -- 1777 /run/argus-gpu",
+        "chmod -R -- 0777 /run/argus-gpu",
+        "sudo chmod -- 666 /run/argus-gpu && ls /run",
+    ],
+)
+def test_a_chmod_mode_after_the_end_of_options_marker_is_caught(snippet: str) -> None:
+    """``--`` ends chmod's options and the next token is the mode, so a hardened script's spelling is the same
+    violation (pack c5d53bbc59)."""
+    assert world_writable_setup(snippet), snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "chmod -- 2770 /run/argus-gpu",
+        "chmod -R -- 755 /run/argus-gpu",
+        "chmod -- -w /run/argus-gpu/1777",
+        "chmod -- /run/argus-gpu 1777",
+    ],
+)
+def test_a_group_only_or_symbolic_mode_after_the_marker_is_not_flagged(snippet: str) -> None:
+    """After ``--`` only the next token is the mode: a group-only or symbolic one is no violation, and a later
+    token that looks octal is a path (pack c5d53bbc59)."""
+    assert world_writable_setup(snippet) is None
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "d /run/argus-gpu 2770 root argus -",
         "install -d -m 2770 /run/argus-gpu",
         "chmod 2770 /run/argus-gpu",

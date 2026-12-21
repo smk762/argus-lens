@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from PIL import Image
+from structlog.testing import capture_logs
 
 from argus_lens import remote_gpu
 from argus_lens.backends.hybrid import HybridPipeline
@@ -101,6 +102,24 @@ def test_granted_url_keeps_the_configured_path() -> None:
     assert remote_gpu.granted_url("http://10.0.0.9:11434/", _PROSE_URL) == "http://10.0.0.9:11434/v1"
     assert remote_gpu.granted_url("http://10.0.0.9:8080/v1/", _PROSE_URL) == "http://10.0.0.9:8080/v1"
     assert remote_gpu.granted_url(None, _PROSE_URL) is None
+
+
+def test_a_grant_without_a_scheme_is_an_http_url_not_itself() -> None:
+    """``urlsplit("node:11434")`` reads ``node`` as the scheme and ``11434`` as a path, so the grant used to come
+    back unchanged: no URL a client can call, and without the configured ``/v1``
+    (audit pack-argus-lens-3c16c0e646)."""
+    assert remote_gpu.granted_url("node:11434", _PROSE_URL) == "http://node:11434/v1"
+    assert remote_gpu.granted_url("localhost:11434/", _PROSE_URL) == "http://localhost:11434/v1"
+    assert remote_gpu.granted_url("10.0.0.9:8080/api/v1/", _PROSE_URL) == "http://10.0.0.9:8080/api/v1"
+    assert remote_gpu.granted_url("  ", _PROSE_URL) is None
+
+
+@pytest.mark.parametrize("grant", ["ftp://node:11434", "http://", "http:///v1", "http://[::1"])
+def test_a_grant_that_is_no_http_url_falls_back_to_the_configured_one(grant: str) -> None:
+    """Nothing can be called at such a grant: None means the configured URL, and the reason is logged."""
+    with capture_logs() as logs:
+        assert remote_gpu.granted_url(grant, _PROSE_URL) is None
+    assert [e["event"] for e in logs] == ["remote_grant_unusable"]
 
 
 def test_hybrid_leases_its_tag_stage_then_the_remote_prose_separately(monkeypatch, iris_serves) -> None:
@@ -209,9 +228,20 @@ def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves)
     monkeypatch.setattr(verifier._chat, "ask", ask)
     broker = _Broker()
     ArgusLens(backend=pipeline, coordinator=broker, verifier=verifier).caption(_IMG)
-    kinds = [lease.get("kind") for lease in broker.leases]
-    assert kinds[:2] == ["caption", "prose"] and "verify" in kinds  # each after the last was released
-    assert asked and set(asked) == {"http://10.0.0.9:11434/v1"}
+    # The tag stage's lease and the prose lease are each released before the next is taken, then every question
+    # takes and releases a verify lease of its own: one lease per question asked, none held across two, none left.
+    assert broker.events[:4] == [
+        ("acquire", "caption"),
+        ("release", "caption"),
+        ("acquire", "prose"),
+        ("release", "prose"),
+    ]
+    assert asked and broker.events[4:] == [("acquire", "verify"), ("release", "verify")] * len(asked)
+    assert broker.held == 0 and broker.releases == len(broker.leases)
+    verifies = [lease for lease in broker.leases if lease["kind"] == "verify"]
+    assert len(verifies) == len(asked)
+    assert all(lease["target"] == "ollama:qwen3-vl:8b-instruct" for lease in verifies)
+    assert set(asked) == {"http://10.0.0.9:11434/v1"}
 
 
 def test_iris_unreadable_means_unleased_not_failed(monkeypatch) -> None:

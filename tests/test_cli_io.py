@@ -243,3 +243,99 @@ def test_ram_vocab_build_failed_partial_write_keeps_the_earlier_partial_file(tmp
     assert result.exit_code != 0
     assert json.loads((out / "descriptions.partial.json").read_text("utf-8")) == earlier
     assert sorted(p.name for p in out.iterdir()) == ["descriptions.partial.json"]
+
+
+def test_caption_reads_api_keys_from_files(tmp_path, monkeypatch):
+    """--api-key-file, --verifier-key-file, and --refine-key-file pass trimmed secrets without putting them in argv."""
+    from argus_lens import cli as cli_module
+    from argus_lens import refine as refine_mod
+
+    seen: dict[str, object] = {}
+
+    class _CaptureEngine(_FakeEngine):
+        def __init__(self, **kwargs) -> None:
+            seen["engine"] = kwargs
+
+    class _CaptureRewriter:
+        def __init__(self, **kwargs) -> None:
+            seen["refiner"] = kwargs
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _CaptureEngine)
+    monkeypatch.setattr(
+        cli_module,
+        "_make_verifier",
+        lambda _rec, _url, _mod, key, *_rest: seen.update(verifier_key=key) or None,
+    )
+    monkeypatch.setattr(refine_mod, "OpenAICompatRewriter", _CaptureRewriter)
+    monkeypatch.setattr(refine_mod, "Refiner", lambda rw, **_kw: rw)
+    monkeypatch.delenv("ARGUS_REFINE", raising=False)
+    monkeypatch.delenv("ARGUS_LENS_REFINE", raising=False)
+
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    api_f = tmp_path / "api.key"
+    ver_f = tmp_path / "ver.key"
+    ref_f = tmp_path / "ref.key"
+    api_f.write_text("sk-cloud-123\n", encoding="utf-8")
+    ver_f.write_text("  sk-ver-456\n", encoding="utf-8")
+    ref_f.write_text("sk-ref-789\r\n", encoding="utf-8")
+
+    res = CliRunner().invoke(
+        app,
+        [
+            "caption",
+            str(image),
+            "--api-key-file",
+            str(api_f),
+            "--verifier-key-file",
+            str(ver_f),
+            "--refine-key-file",
+            str(ref_f),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["engine"]["api_key"] == "sk-cloud-123"
+    assert seen["verifier_key"] == "sk-ver-456"
+    assert seen["refiner"]["api_key"] == "sk-ref-789"
+
+
+def test_caption_rejects_both_key_flag_and_key_file(tmp_path, monkeypatch):
+    """Passing both --api-key and --api-key-file is refused with exit code 2 before building an engine."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    key_f = tmp_path / "api.key"
+    key_f.write_text("sk-file\n", encoding="utf-8")
+
+    res = CliRunner().invoke(
+        app, ["caption", str(image), "--api-key", "sk-arg", "--api-key-file", str(key_f), "--no-refine"]
+    )
+    assert res.exit_code == 2
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())
+    assert "not both" in plain
+
+
+def test_caption_verifier_key_falls_back_to_env(tmp_path, monkeypatch):
+    """When --verifier-key and --verifier-key-file are omitted, ARGUS_LENS_OPENAI_COMPAT_API_KEY is used."""
+    from argus_lens import cli as cli_module
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(argus_lens, "ArgusLens", _FakeEngine)
+    monkeypatch.setattr(
+        cli_module,
+        "_make_verifier",
+        lambda _rec, _url, _mod, key, *_rest: seen.update(verifier_key=key) or None,
+    )
+    monkeypatch.setenv("ARGUS_LENS_OPENAI_COMPAT_API_KEY", "sk-env-verifier")
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    res = CliRunner().invoke(app, ["caption", str(image), "--no-refine"])
+    assert res.exit_code == 0, res.output
+    assert seen["verifier_key"] == "sk-env-verifier"

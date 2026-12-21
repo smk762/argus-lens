@@ -121,3 +121,29 @@ def test_shutdown_closes_every_engine_and_the_recorder_once(monkeypatch) -> None
     assert default.unloads == 1 and switched.unloads == 1 and v1.unloads == 1
     assert recorder.closes == 1
     assert sorted(events[:-1]) == ["other", "stub", "v1stub"] and events[-1] == "recorder", events
+
+
+def test_no_engine_is_built_once_shutdown_has_started(monkeypatch) -> None:
+    """A backend switch that reaches the server after shutdown closed its engines is a 503. It used to build a
+    new engine that nothing closed or unloaded, on the lineage recorder shutdown had already closed
+    (audit pack-argus-lens-45d8f7f935)."""
+    events: list[str] = []
+    default, late = _Counting("stub", events), _Counting("late", events)
+    built: list[str] = []
+
+    def _resolve(name: str, **_: object) -> _Counting:
+        built.append(name)
+        return {"late": late}[name]
+
+    monkeypatch.setattr(server, "_resolve_backend", _resolve)
+    recorder = _Recorder(events)
+    app = create_app(open_without_token=True, default_backend=default, recorder=recorder)
+    files = {"file": ("a.png", _png(), "image/png")}
+    with TestClient(app) as client:
+        assert client.post("/caption", files=files).status_code == 200
+    assert recorder.closes == 1  # shutdown ran
+
+    # A request still in a worker thread when shutdown ran: the same call the route makes for a switch.
+    reply = TestClient(app).post("/caption", files=files, data={"backend": "late"})
+    assert reply.status_code == 503 and "shutting down" in reply.json()["detail"]
+    assert built == [] and not late.started.is_set()

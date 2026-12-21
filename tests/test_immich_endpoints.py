@@ -296,20 +296,30 @@ def test_immich_pull_requires_source_root(immich_env) -> None:
 
 
 def test_immich_pull_refuses_a_dotdot_filename(immich_env, monkeypatch, tmp_path: Path) -> None:
-    """``Path("..").name`` is ``..``, and ``dest / ".."`` is the folder above the pull destination."""
+    """``Path("..").name`` is ``..``, and ``dest / ".."`` is the folder above the pull destination.
+
+    A download that got through would write where ``dest / ".."`` points: ``root`` itself, or a temp file beside
+    it. So the whole tree is compared, dot files included, not one path nothing would write to.
+    """
     root = tmp_path / "root"
     root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
+    fetched: list[str] = []
+
+    def _fetch(self, ref):
+        fetched.append(ref.id)
+        return _png_bytes()
+
     monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: [{"id": "a1", "name": ".."}])
-    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+    monkeypatch.setattr(ImmichSource, "fetch_original", _fetch)
 
     resp = _client(root).post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
     events = _events(resp)
     assert events[0]["error"].startswith("filename refused")
     assert events[-1]["failed"] == 1 and events[-1]["downloaded"] == 0
-    assert not (root / "trip" / "..").resolve().joinpath("escaped").exists()
-    assert list(outside.iterdir()) == []
+    assert fetched == []  # refused before anything was downloaded
+    # Only the (empty) destination folder was made: nothing in it, in root above it, or beside root.
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == ["root", "root/trip"]
+    assert (root / "trip").is_dir()
 
 
 def test_immich_pull_rejects_path_traversal(immich_env, tmp_path: Path) -> None:
@@ -920,8 +930,10 @@ def test_stream_clients_stay_open_until_a_cancelled_worker_thread_returns() -> N
         clients.release()  # the stream's finally
         assert not source.closed and not sink.closed  # the thread is still writing
         finish.set()
+        # The worker thread closes the clients one after the other: wait for both, or this could wake between the
+        # two close() calls and find only the first closed.
         for _ in range(500):
-            if source.closed:
+            if source.closed and sink.closed:
                 break
             await asyncio.sleep(0.01)
         assert source.closed and sink.closed
