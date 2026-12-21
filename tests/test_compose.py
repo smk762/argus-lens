@@ -110,6 +110,16 @@ def _extras(text: str, pattern: str) -> set[str]:
     return set(match.group(1).split(","))
 
 
+def test_images_run_on_python_313() -> None:
+    """The suite runs images on 3.13; 3.12 is only the install floor (#295)."""
+    standalone = (ROOT / "Dockerfile.standalone").read_text()
+    gpu = (ROOT / "Dockerfile.gpu-base").read_text()
+    assert "FROM python:3.13-slim" in standalone
+    assert "uv python install 3.13" in gpu
+    assert "python3.12" not in gpu
+    assert "python3.11" not in gpu
+
+
 def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> None:
     """release.yml publishes Dockerfile.standalone; it lacked [lineage], so the GHCR image could not record (#199)."""
     compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,]+)\]"')

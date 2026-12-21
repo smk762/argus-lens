@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WD14_*`, `RAM_*` and the `LENS_*` settings now start `ARGUS_LENS_`. **The old names still work** as aliases and
   log a deprecation once; compose files fall back to them on the host too. Vendor keys, `IMMICH_*`, `HF_*`,
   `CORTEX_*` and the shared GPU/admin names are unchanged.
-- **Python 3.12 is the floor** (was 3.11), because argus-cortex 0.23 needs it. The GPU image moves to
-  `nvidia/cuda:12.6.3-runtime-ubuntu24.04` with Python 3.12; the standalone image to `python:3.13-slim`.
+- **Python 3.12 is the floor** (was 3.11), because argus-cortex 0.23 needs it. Images run on 3.13:
+  the standalone image is `python:3.13-slim`, and the GPU image stays on
+  `nvidia/cuda:12.6.3-runtime-ubuntu24.04` with uv's CPython 3.13 (Ubuntu 24.04's apt Python is 3.12).
   Build and smoke-test the GPU image before releasing.
 - Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
   the server at start, naming the variable, where it used to leave the server writable. A world-writable GPU lock

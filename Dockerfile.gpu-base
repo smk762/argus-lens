@@ -7,21 +7,29 @@ FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
 # Dockerfile and Dockerfile.standalone both end with `USER lens` (uid 1000).
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    UV_LINK_MODE=copy
+
+# Ubuntu 24.04's apt Python is 3.12, and CUDA 12.6.3 has no newer Ubuntu image, so 3.13
+# comes from uv's CPython builds. The uv binary matches pyproject's required-version.
+COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
 
 # eMudhra/emSign (discuss.python.org/t/109576). Ubuntu's ca-certificates package
 # lags the Debian removal of emSign ECC Root CA - G3, so distrust that root and
 # the Comodo AAA cross-sign explicitly. Unaffected emSign roots stay enabled.
+# Distrust first: uv then downloads CPython against the cleaned trust store.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    python3.12 python3.12-dev python3.12-venv python3-pip git curl g++ build-essential \
+    git curl g++ build-essential \
     libgl1 libglib2.0-0 libxcb1 libsm6 libxext6 libxrender1 \
     && sed -i \
         -e 's|^mozilla/emSign_ECC_Root_CA_-_G3|!mozilla/emSign_ECC_Root_CA_-_G3|' \
         -e 's|^mozilla/Comodo_AAA|!mozilla/Comodo_AAA|' \
         /etc/ca-certificates.conf \
     && update-ca-certificates --fresh >/dev/null \
-    && python3.12 - <<'PY' && rm -rf /var/lib/apt/lists/*
+    && uv python install 3.13 \
+    && "$(uv python find 3.13)" - <<'PY' && rm -rf /var/lib/apt/lists/*
 import base64, pathlib, re, sys
 conf = pathlib.Path("/etc/ca-certificates.conf").read_text().splitlines()
 root = pathlib.Path("/usr/share/ca-certificates")
@@ -42,9 +50,9 @@ PY
 
 # The Ubuntu 24.04 base ships a user `ubuntu` at uid/gid 1000, which `lens` (Dockerfile) takes: free it.
 RUN userdel -r ubuntu \
-    && python3.12 -m venv /opt/venv
+    && uv venv --python 3.13 /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
-# ensurepip seeds a pip that trusts the compromised intermediates even after the
-# OS bundle above is fixed. The hash pins the wheel the old pip downloads.
-RUN python -m pip install --no-cache-dir \
+# uv's venv has no pip until this install. The hash pins the wheel; an unpinned
+# download would go through a pip that still trusts the compromised intermediates.
+RUN uv pip install --python /opt/venv/bin/python --no-cache \
     "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"
