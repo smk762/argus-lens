@@ -314,7 +314,8 @@ class WD14Backend(LocalBackend):
         exposes it. onnxruntime-gpu lists CUDA on a host with no GPU too, so
         for ``auto`` an installed torch that sees no card also means CPU.
         Torch stays optional, so the ``[wd14-gpu]`` install (onnxruntime-gpu,
-        no torch) still selects CUDA.
+        no torch) still selects CUDA. A torch that fails to import (a broken
+        CUDA library raises ``OSError``) says nothing either way.
         """
         import onnxruntime as ort
 
@@ -325,7 +326,7 @@ class WD14Backend(LocalBackend):
         if device == "auto":
             try:
                 import torch
-            except ImportError:
+            except (ImportError, OSError):
                 pass
             else:
                 if not torch.cuda.is_available():
@@ -334,13 +335,17 @@ class WD14Backend(LocalBackend):
 
     @staticmethod
     def _device_key(device: str) -> str:
-        """Coarse cache key (``cpu`` / ``gpu``) for a device intent.
+        """Coarse cache key (``cpu`` / ``gpu`` / ``gpu:N``) for a device intent.
 
         Derived from the device string alone — no onnxruntime import — so the
-        inference entrypoint stays import-light. GPU-targeting intents
-        (``auto`` / ``cuda``) collapse to one cached session.
+        inference entrypoint stays import-light. Intents for the first card
+        (``auto`` / ``cuda`` / ``cuda:0``) collapse to one cached session; any
+        other card gets its own, since its session is pinned there.
         """
-        return "cpu" if device.startswith("cpu") else "gpu"
+        if device.startswith("cpu"):
+            return "cpu"
+        index = device.removeprefix("cuda:") if device.startswith("cuda:") else "0"
+        return "gpu" if index == "0" else f"gpu:{index}"
 
     def _cache_key(self, device: str) -> str:
         """Registry key for the cached session: device intent + model source.

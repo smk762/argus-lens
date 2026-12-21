@@ -16,7 +16,8 @@ from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens
 from argus_lens.reconcile.verifiers.openai_compat import OpenAICompatVQAVerifier
 from argus_lens.refine.openai_compat import OpenAICompatRewriter
 from argus_lens.refine.refiner import Refiner
-from tests.test_eval import _StubTag
+from argus_lens.types import BackendKind
+from tests.test_eval import _StubProse, _StubTag
 
 _IMG = Image.new("RGB", (8, 8))
 _PROSE_URL = "http://192.168.1.20:11434/v1"
@@ -117,6 +118,28 @@ def test_hybrid_leases_its_tag_stage_then_the_remote_prose_separately(monkeypatc
     assert (remote["min_vram_mb"], remote["model_mb"]) == (8000, 6500)
     assert fake.calls == ["http://10.0.0.9:11434/v1"]  # sent where iris placed it
     assert "blue dress" in result.caption_variants["training_prose"]
+
+
+def test_hybrid_with_a_cloud_prose_leases_its_tag_stage_alone() -> None:
+    """The cloud call needs no GPU: the lease covers the tagger, sized for it, and is released before the call."""
+    broker = _Broker()
+    held_during_prose: list[int] = []
+
+    class _CloudProse(_StubProse):
+        kind = BackendKind.CLOUD
+
+        def caption_image(self, image: Image.Image) -> str:
+            held_during_prose.append(broker.held)
+            return super().caption_image(image)
+
+    tagger = _StubTag("1girl, blue_dress")
+    tagger.name = "wd14"
+    tagger.requires_gpu = True
+    pipeline = HybridPipeline(tag_backend=tagger, prose_backend=_CloudProse("A woman in a blue dress."))
+    ArgusLens(backend=pipeline, coordinator=broker).caption(_IMG)
+
+    assert [(lease["kind"], lease["min_vram_mb"]) for lease in broker.leases] == [("caption", 1500)]
+    assert held_during_prose == [0]
 
 
 def test_a_remote_backend_alone_leases_at_batch_priority_in_a_batch(monkeypatch, iris_serves) -> None:

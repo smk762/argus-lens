@@ -491,6 +491,43 @@ def test_wd14_needs_the_gpu_only_when_it_would_run_on_cuda(
     assert backend.requires_gpu is expected
 
 
+def test_wd14_leaves_the_choice_to_ort_when_torch_fails_to_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A torch with a broken CUDA library raises ``OSError`` on import, which must not fail a WD14 caption."""
+    import builtins
+    import sys
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=None)
+    monkeypatch.delitem(sys.modules, "torch")
+    real_import = builtins.__import__
+
+    def _import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "torch":
+            raise OSError("libcudart.so: cannot open shared object file")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _import)
+
+    assert WD14Backend._select_providers("auto") == list(_CUDA)
+
+
+def test_wd14_keeps_a_session_per_card() -> None:
+    """A session is pinned to its card, so an engine on another card must not be handed the first one's."""
+    backend = WD14Backend(registry=_FakeRegistry(None))
+
+    assert backend._cache_key("cuda") == backend._cache_key("cuda:0") == backend._cache_key("auto")
+    assert backend._cache_key("cuda:1") != backend._cache_key("cuda")
+
+
+def test_wd14_without_torch_reports_the_model_on_the_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``[wd14-gpu]`` has no torch to ask: /health must not call a leased CUDA model a CPU one."""
+    from argus_lens.engine import ArgusLens
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=None)
+    engine = ArgusLens(backend=WD14Backend(registry=_FakeRegistry(None)))
+
+    assert engine._resolved_state() == "gpu"
+
+
 def test_wd14_takes_a_lease_through_a_hybrid(monkeypatch: pytest.MonkeyPatch) -> None:
     """``hybrid:wd14+openai-compat`` runs WD14 on the GPU, so the pipeline needs it too, read after ``load``."""
     from argus_lens.backends.hybrid import HybridPipeline

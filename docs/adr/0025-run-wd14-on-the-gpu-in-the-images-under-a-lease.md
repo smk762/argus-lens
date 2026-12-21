@@ -39,9 +39,13 @@ Both Dockerfiles install `local-gpu`. `WD14Backend.requires_gpu` is true when it
 libraries torch brings, grows its arena only by what is asked for, and logs `wd14_cuda_unavailable` if it lands on
 the CPU. Its allocation errors count as OOM. `[local]`, `[wd14]` and `all` keep the CPU build.
 
+A hybrid whose prose stage is hosted elsewhere (a remote model or a cloud API) leases its tag stage alone, sized by
+that stage's estimate, so the lease neither asks for room the tagger will not use nor waits on the network.
+
 ## Consequences
 
 - WD14 takes about 0.6 GB of VRAM (1.3 GB with the default arena strategy). The lease already asked for it:
-  `estimate_footprint_mb("wd14")` is 1500 and the default hybrid's 4000 includes it.
+  `estimate_footprint_mb("wd14")` is 1500, which a hybrid that leases WD14 alone asks for, and the default hybrid's
+  4000 includes it.
 - A `wd14`-only request now waits for the GPU like any other local backend.
 - The images are about 270 MB larger.
