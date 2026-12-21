@@ -9,7 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
+- **Settings are declared and named `ARGUS_LENS_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).
+  Every lens variable is declared in `argus_lens.declared` and read through `Setting.get()`, so the suite file
+  works for all of them, and `.env.example` is generated from the declarations (CI checks it). Renamed:
+  `ARGUS_BACKEND`, `ARGUS_ALLOWED_BACKENDS`, `ARGUS_REFINE_*`, `ARGUS_OPENAI_COMPAT_*`, `ARGUS_IDLE_UNLOAD_S`,
+  `WD14_*`, `RAM_*` and the `LENS_*` settings now start `ARGUS_LENS_`. **The old names still work** as aliases and
+  log a deprecation once; compose files fall back to them on the host too. Vendor keys, `IMMICH_*`, `HF_*`,
+  `CORTEX_*` and the shared GPU/admin names are unchanged.
+- **Python 3.12 is the floor** (was 3.11), because argus-cortex 0.23 needs it. The GPU image moves to
+  `nvidia/cuda:12.6.3-runtime-ubuntu24.04` with Python 3.12; the standalone image to `python:3.13-slim`.
+  Build and smoke-test the GPU image before releasing.
+- Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
   the server at start, naming the variable, where it used to leave the server writable. A world-writable GPU lock
   directory (the old `/tmp/argus-gpu`) is refused.
 

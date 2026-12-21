@@ -131,7 +131,7 @@ def test_env_example_warns_that_reads_are_unauthenticated_off_loopback() -> None
 
 def test_docker_docs_distinguish_the_standalone_source_path_from_compose() -> None:
     """The standalone image mounts and defaults to /data; compose's default is /data/images."""
-    assert "ENV LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
+    assert "ENV ARGUS_LENS_SOURCE_PATH=/data\n" in (ROOT / "Dockerfile.standalone").read_text()
     doc = (ROOT / "docs/docker.md").read_text()
     assert "standalone image's default is `/data`" in doc
     assert "compose default `/data/images`" in doc
@@ -155,7 +155,7 @@ def test_admin_unload_adr_says_loopback_is_not_the_current_decision() -> None:
 def test_env_example_sets_cortex_pg_url_once() -> None:
     """A second blank CORTEX_PG_URL wins in a dotenv file and hides the value set above it."""
     text = (ROOT / ".env.example").read_text()
-    assert len(re.findall(r"(?m)^CORTEX_PG_URL=", text)) == 1
+    assert len(re.findall(r"(?m)^#? ?CORTEX_PG_URL=", text)) == 1
 
 
 def test_env_example_says_the_broker_token_should_not_cross_a_lan_in_clear_text() -> None:
@@ -195,7 +195,7 @@ def test_compose_passes_the_wd14_digests_an_unpinned_repo_needs() -> None:
     """A WD14_MODEL_REPO outside the pinned set is refused without WD14_MODEL_SHA256 and WD14_TAGS_SHA256, which
     .env.example and docs/docker.md say to set: compose must hand them to the container, as it does the repo."""
     keys = _compose_env_keys({"services": {"argus-lens": _service("docker-compose.yaml")}})
-    assert {"WD14_MODEL_REPO", "WD14_MODEL_SHA256", "WD14_TAGS_SHA256"} <= keys
+    assert {"ARGUS_LENS_WD14_MODEL_REPO", "ARGUS_LENS_WD14_MODEL_SHA256", "ARGUS_LENS_WD14_TAGS_SHA256"} <= keys
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yaml", ".env.example", "docs/gpu-sharing.md"])
@@ -251,4 +251,4 @@ def test_the_gpu_lock_directory_defaults_to_run() -> None:
     """Compose and .env.example name /run/argus-gpu, the directory argus-cortex keeps the lock in (ADR-0014)."""
     volumes = _service("docker-compose.yaml")["volumes"]
     assert "${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu" in volumes
-    assert re.search(r"^ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)
+    assert re.search(r"^# ARGUS_GPU_LOCK_DIR=/run/argus-gpu$", (ROOT / ".env.example").read_text(), re.M)

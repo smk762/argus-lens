@@ -249,7 +249,7 @@ def create_openai_router(
 
     Any ``engine_kwargs`` (e.g. ``model_dir``, ``florence_model_id``) are
     forwarded to every ArgusLens engine created by this router.
-    *allowed_backends* (the server's ``ARGUS_ALLOWED_BACKENDS`` pin, ``None`` =
+    *allowed_backends* (the server's ``ARGUS_LENS_ALLOWED_BACKENDS`` pin, ``None`` =
     no pin) limits the models offered and accepted to those whose backend is
     allowed, so /v1 cannot load a model the native endpoints refuse.
     """
