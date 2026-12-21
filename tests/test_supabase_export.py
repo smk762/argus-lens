@@ -189,16 +189,38 @@ def _functions_are_locked_down(sql: str) -> None:
 
 def test_definer_guard_rejects_any_capitalisation() -> None:
     """``security definer`` is the same privilege as ``SECURITY DEFINER`` and must fail the guard."""
-    sneaky = "\n".join(
+    compliant = "\n".join(
         [
-            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql security definer SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+        ]
+    )
+    _functions_are_locked_down(compliant)
+
+    for definer in ("security definer", "Security Definer"):
+        sneaky = "\n".join(
+            [
+                f"CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql {definer} SET search_path = '' AS $$ SELECT 1 $$;",
+                "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+                "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+                "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            ]
+        )
+        with pytest.raises(AssertionError):
+            _functions_are_locked_down(sneaky)
+
+    missing_search_path = "\n".join(
+        [
+            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
             "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
             "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
             "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql AS $$ SELECT 1 $$;",
         ]
     )
     with pytest.raises(AssertionError):
-        _functions_are_locked_down(sneaky)
+        _functions_are_locked_down(missing_search_path)
 
 
 class _FakeQuery:

@@ -431,6 +431,36 @@ def test_a_closed_engine_refuses_to_caption_and_never_reloads():
     assert backend.loads == 1 and not engine.loaded
 
 
+def test_a_closed_engine_does_not_prefetch_weights():
+    """After close(), caption() fails fast before starting prefetch()."""
+    from argus_lens.backends.base import CaptionBackend
+    from argus_lens.engine import ArgusLens, EngineClosed
+
+    class _Prefetching(CaptionBackend):
+        name = "prefetching"
+        requires_gpu = False
+        prefetches = 0
+
+        def prefetch(self) -> None:
+            self.prefetches += 1
+
+        def load(self, device: str = "auto") -> None:
+            pass
+
+        def caption_image(self, image: Image.Image) -> str:
+            return "a person standing"
+
+        def unload(self) -> None:
+            pass
+
+    backend = _Prefetching()
+    engine = ArgusLens(backend=backend, idle_unload_s=60)
+    engine.close()
+    with pytest.raises(EngineClosed):
+        engine.caption(_img())
+    assert backend.prefetches == 0
+
+
 def test_unload_after_the_idle_sweep_reports_nothing_freed():
     """#261: a model the registry's idle sweep already freed is not reported as unloaded a second time."""
     registry = ModelRegistry(idle_seconds=0)

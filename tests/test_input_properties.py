@@ -26,10 +26,19 @@ WHITESPACE = st.text(" \t\r\n\x0b\x0c", max_size=3)
 
 
 def recased(word: str) -> st.SearchStrategy[str]:
-    """*word* in every mix of upper and lower case."""
+    """*word* (ASCII only, so case mapping is one-to-one) in every mix of upper and lower case."""
+    if not word.isascii():
+        raise ValueError(f"recased() requires an ASCII word (got {word!r})")
     return st.lists(st.booleans(), min_size=len(word), max_size=len(word)).map(
         lambda ups: "".join(c.upper() if up else c.lower() for c, up in zip(word, ups, strict=True))
     )
+
+
+def test_recased_rejects_non_ascii_words() -> None:
+    """Non-ASCII characters whose case mapping expands length (e.g. ß, İ) are refused."""
+    for word in ("ß", "İ"):
+        with pytest.raises(ValueError, match="ASCII"):
+            recased(word)
 
 
 # ── inline images (/v1 chat completions) ────────────────────────────────────
