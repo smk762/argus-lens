@@ -175,7 +175,7 @@ def _functions_are_locked_down(sql: str) -> None:
     PostgreSQL accepts ``security definer``. A check for the uppercase spelling alone lets that through.
     One ``SET search_path`` anywhere in the file does not cover a function that omits it.
     """
-    assert "SECURITY DEFINER" not in sql.upper()
+    assert not re.search(r"\bSECURITY\s+DEFINER\b", sql, flags=re.IGNORECASE)
     # One chunk per function, cut at each CREATE: a pattern that ran from a header to the next ``AS $$`` crossed
     # into the following function when a body was quoted another way, and that function's ``SET search_path``
     # then stood in for the missing one.
@@ -186,6 +186,7 @@ def _functions_are_locked_down(sql: str) -> None:
         body = re.search(r"\bAS\s+(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$|')", chunk, flags=re.IGNORECASE)
         assert body, f"no function body found in: {chunk[:160]}"
         header = chunk[: body.start()]
+        assert not re.search(r"\bSECURITY\s+DEFINER\b", header, flags=re.IGNORECASE), chunk[:160]
         assert re.search(r"\bSET\s+search_path\s*=", header, flags=re.IGNORECASE), chunk[:160]
 
 
@@ -201,6 +202,21 @@ def test_definer_guard_rejects_any_capitalisation() -> None:
     )
     with pytest.raises(AssertionError):
         _functions_are_locked_down(sneaky)
+
+
+@pytest.mark.parametrize("definer", ["SECURITY\nDEFINER", "security\t definer", "Security  Definer"])
+def test_definer_guard_rejects_whitespace_variants(definer: str) -> None:
+    """Any whitespace between SECURITY and DEFINER is rejected just like a single space."""
+    sql = "\n".join(
+        [
+            f"CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql {definer} SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+        ]
+    )
+    with pytest.raises(AssertionError):
+        _functions_are_locked_down(sql)
 
 
 @pytest.mark.parametrize("body", ["AS 'SELECT 1'", "AS $body$ SELECT 1 $body$", "AS $f1$ SELECT 1 $f1$"])

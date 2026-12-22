@@ -765,7 +765,9 @@ def test_immich_write_back_never_writes_when_the_description_cannot_be_read(
     wrote, fetched = _record_writes(monkeypatch)
     events = _events(_client().post("/immich/caption/stream", json={"album_id": "al1", "write_back": True}))
     assert wrote == [] and fetched == []
-    assert all("nothing was written" in e["error"] for e in events if e["type"] == "progress")
+    progress = [e for e in events if e["type"] == "progress"]
+    assert len(progress) == 2
+    assert all("nothing was written" in e["error"] for e in progress)
     assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 2, "skipped": 0}
 
 

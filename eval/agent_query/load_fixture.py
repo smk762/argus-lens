@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -45,10 +46,24 @@ for _handler in (
 
 
 def local_images(root: Path | None) -> dict[str, Path]:
-    """Every file under *root* keyed by the sha256 of its bytes."""
+    """Every file under *root* keyed by the sha256 of its bytes.
+
+    Paths are sorted so duplicate content resolves deterministically, and each
+    duplicate is reported on stderr.
+    """
     if root is None or not root.is_dir():
         return {}
-    return {sha256_hex(path.read_bytes()): path for path in root.rglob("*") if path.is_file()}
+    by_hash: dict[str, Path] = {}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest = sha256_hex(path.read_bytes())
+        if digest in by_hash:
+            print(
+                f"warning: duplicate content for {digest[:12]}: keeping {by_hash[digest]}, ignoring {path}",
+                file=sys.stderr,
+            )
+            continue
+        by_hash[digest] = path
+    return by_hash
 
 
 def public_url(photo: dict) -> str:

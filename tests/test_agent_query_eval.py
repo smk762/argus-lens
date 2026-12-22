@@ -751,3 +751,20 @@ def test_the_eval_reads_argus_lens_own_key_first_and_warns_on_the_shared_one(mon
     monkeypatch.setenv("LENS_GEMINI_API_KEY", "own")
     assert prov.api_key("gemini") == "own"
     assert capsys.readouterr().err == ""
+
+
+def test_local_images_picks_deterministic_path_and_warns_on_duplicates(tmp_path: Path, capsys, monkeypatch) -> None:
+    """Duplicate-content files keep the first sorted path regardless of rglob order and warn on stderr."""
+    pytest.importorskip("supabase")
+    import load_fixture
+    from argus_cortex.hashing import sha256_hex
+
+    payload = b"same-image-bytes"
+    a = tmp_path / "a.jpg"
+    b = tmp_path / "b.jpg"
+    a.write_bytes(payload)
+    b.write_bytes(payload)
+    monkeypatch.setattr(Path, "rglob", lambda self, pattern: iter([b, a]))
+    result = load_fixture.local_images(tmp_path)
+    assert result == {sha256_hex(payload): a}
+    assert "duplicate content" in capsys.readouterr().err
