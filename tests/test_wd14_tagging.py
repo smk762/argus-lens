@@ -600,6 +600,7 @@ def test_the_first_caption_leases_for_the_engines_device(
 def test_a_session_that_landed_on_the_cpu_takes_no_more_leases(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the load that tried CUDA is leased: later captions run on the CPU and must not hold the card. An evicted
     session is loaded again, which tries CUDA again, so that caption leases again."""
+    pytest.importorskip("numpy")
     import contextlib
 
     from argus_lens.engine import ArgusLens
