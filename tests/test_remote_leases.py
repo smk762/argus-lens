@@ -368,6 +368,19 @@ def test_a_grant_on_a_routable_host_is_handed_back_and_the_configured_url_called
     assert warning["endpoint"] == "http://8.8.8.8:11434" and warning["role"] == "prose"
 
 
+def test_an_unusable_grant_is_handed_back_before_the_configured_url_is_called(monkeypatch, iris_serves) -> None:
+    """The call runs at lens's own URL, so it must not hold the GPU iris granted elsewhere."""
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker(grant="http:///v1")
+    held_at_call: list[int] = []
+    post_json = fake.post_json
+    monkeypatch.setattr(fake, "post_json", lambda *a, **k: held_at_call.append(broker.held) or post_json(*a, **k))
+    ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == [None]
+    assert held_at_call == [0]
+    assert broker.grants_issued == 1 and broker.releases == 1
+
+
 def test_a_call_unleased_because_iris_is_unreachable_is_logged(monkeypatch, iris_serves) -> None:
     """ADR 0017's exception runs the call, but never silently: each unleased call is a countable warning."""
     from structlog.testing import capture_logs

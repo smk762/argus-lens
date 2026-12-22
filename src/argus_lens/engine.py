@@ -390,6 +390,16 @@ class ArgusLens:
         """
         self._backend = _resolve_backend(backend, **kwargs)
         self._device = device
+        # load() sets the device only at the first caption, but that caption's lease is decided before it, from
+        # requires_gpu, which for WD14 follows the device (ADR 0025).
+        stages = (
+            (self._backend.tag_backend, self._backend.prose_backend)
+            if isinstance(self._backend, HybridPipeline)
+            else (self._backend,)
+        )
+        for stage in stages:
+            if isinstance(stage, LocalBackend):
+                stage.device = device
         self._categories = categories
         self._oom_retry_max_wait_s = oom_retry_max_wait_s
         self._oom_retry_interval_s = oom_retry_interval_s

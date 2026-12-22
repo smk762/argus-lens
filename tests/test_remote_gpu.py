@@ -90,6 +90,8 @@ def test_unmanaged_matches_live_ollama_services_by_host_and_port() -> None:
         "http://alice:hunter?22@10.0.0.5:11434/v1",
         "http://alice:hunter#22@10.0.0.5:11434/v1",
         "http://alice:hunter22@[::1/v1",  # won't parse at all
+        "http://alice@corp.com:hunter/22@10.0.0.5:11434/v1",  # an "@" in the user name: "corp.com:hunter" is left
+        "alice:hunter22@10.0.0.9:11434/v1",  # no scheme: "alice" would be read as one
     ],
 )
 def test_a_log_line_never_carries_part_of_a_password(url: str) -> None:

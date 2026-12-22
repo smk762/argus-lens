@@ -563,6 +563,78 @@ def test_wd14_takes_a_lease_through_a_hybrid(monkeypatch: pytest.MonkeyPatch) ->
     assert not hybrid.requires_gpu
 
 
+@pytest.mark.parametrize("through_hybrid", [False, True])
+@pytest.mark.parametrize(("device", "has_gpu", "leases"), [("cpu", True, 0), ("cuda", False, 1)])
+def test_the_first_caption_leases_for_the_engines_device(
+    monkeypatch: pytest.MonkeyPatch, device: str, has_gpu: bool, leases: int, through_hybrid: bool
+) -> None:
+    """The lease is decided before ``load`` sets the device: a first caption judged as ``auto`` leased a GPU for a
+    CPU engine, and ran an explicit ``cuda`` one unleased when torch saw no card."""
+    import contextlib
+
+    from argus_lens.backends.hybrid import HybridPipeline
+    from argus_lens.engine import ArgusLens
+    from tests.test_eval import _StubProse
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=has_gpu)
+    monkeypatch.setattr(WD14Backend, "prefetch", lambda self: None)
+    monkeypatch.setattr(WD14Backend, "_scored_tags", lambda self, image: [("1girl", 0.9)])
+    taken: list[str] = []
+
+    class _Coordinator:
+        name = "lease"
+
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, **_: Any) -> Any:
+            taken.append(caller)
+            yield
+
+    backend: Any = WD14Backend(registry=_FakeRegistry(None))
+    if through_hybrid:
+        backend = HybridPipeline(backend, _StubProse("A woman."))
+    ArgusLens(backend=backend, device=device, coordinator=_Coordinator())._infer(Image.new("RGB", (8, 8)))
+
+    assert len(taken) == leases
+
+
+def test_a_session_that_landed_on_the_cpu_takes_no_more_leases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the load that tried CUDA is leased: later captions run on the CPU and must not hold the card. An evicted
+    session is loaded again, which tries CUDA again, so that caption leases again."""
+    import contextlib
+
+    from argus_lens.engine import ArgusLens
+    from argus_lens.registry import ModelRegistry
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=True)
+    monkeypatch.setattr(WD14Backend, "prefetch", lambda self: None)
+
+    class _CpuSession(_FakeSession):
+        def get_providers(self) -> list[str]:
+            return list(_CPU)
+
+    loaded = (_CpuSession([0.9]), [("1girl", 0)], "input")
+    monkeypatch.setattr(WD14Backend, "_loader", lambda self, device: loaded)
+    taken: list[int] = []
+
+    class _Coordinator:
+        name = "lease"
+
+        @contextlib.contextmanager
+        def lease(self, *, min_vram_mb: int, **_: Any) -> Any:
+            taken.append(min_vram_mb)
+            yield
+
+    registry = ModelRegistry()
+    engine = ArgusLens(backend=WD14Backend(registry=registry), coordinator=_Coordinator())
+    image = Image.new("RGB", (8, 8))
+    engine._infer(image)
+    engine._infer(image)
+    assert taken == [1500]
+    registry.clear()
+    engine._infer(image)
+    assert taken == [1500, 1500]
+
+
 def test_wd14_loads_the_cuda_libraries_before_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the preload the CUDA provider fails to load and the session is silently a CPU one."""
     ort = _FakeOrt(_CUDA)

@@ -8,7 +8,7 @@ import re
 _COMMAND = re.compile(r"\b(install|mkdir|chmod)\b")
 _OCTAL_MODE = re.compile(r"(?:0[oO])?[0-7]{3,5}")
 _SYMBOLIC_CLAUSE = re.compile(r"([ugoa]*)([+=])([rwxXst]+)")
-_INSTALL_MODE = re.compile(r"(?:--mode(?:\s+|=)|-[A-Za-z]*m(?:=|\s*))([^\s;|&#]+)")
+_INSTALL_MODE = re.compile(r"(?<![\w-])(?:--mode(?:\s+|=)|-[A-Za-z]*m(?:=|\s*))([^\s;|&#]+)")
 _COMMAND_END = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
 _MODE_PUNCT = "`\"'.,;:()"
 
