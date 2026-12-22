@@ -74,6 +74,33 @@ def test_caption_output_naming_a_directory_is_refused(tmp_path, monkeypatch):
     assert "names a directory" in plain
 
 
+def test_caption_output_refuses_to_overwrite_existing_file_without_flag(tmp_path, monkeypatch):
+    """Single-image --output refuses to overwrite an existing file unless --overwrite is passed."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    out = tmp_path / "mine.json"
+    out.write_text("keep me", encoding="utf-8")
+
+    res = CliRunner().invoke(app, ["caption", str(image), "-f", "json", "-o", str(out), "--no-refine"])
+    assert res.exit_code == 2  # click's usage error
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())
+    assert "--overwrite" in plain
+    assert out.read_text(encoding="utf-8") == "keep me"
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _FakeEngine)
+    res_ok = CliRunner().invoke(
+        app, ["caption", str(image), "-f", "json", "-o", str(out), "--overwrite", "--no-refine"]
+    )
+    assert res_ok.exit_code == 0, res_ok.output
+    assert out.read_text(encoding="utf-8") != "keep me"
+
+
 def _capture_serve(monkeypatch, args):
     """Run `serve` with uvicorn/create_app stubbed; return the uvicorn.run kwargs."""
     seen = {}

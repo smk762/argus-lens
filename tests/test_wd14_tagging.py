@@ -257,7 +257,7 @@ def _pin_default_repo_to(monkeypatch: pytest.MonkeyPatch, model: bytes, tags: by
     commit = wd14_mod._PINNED[wd14_mod._HF_REPO][0]
     monkeypatch.setitem(wd14_mod._PINNED, wd14_mod._HF_REPO, (commit, hashlib.sha256(model).hexdigest()))
     monkeypatch.setattr(wd14_mod, "_PINNED_TAGS_SHA256", hashlib.sha256(tags).hexdigest())
-    monkeypatch.setattr(wd14_mod, "_VERIFIED", set(), raising=False)
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", {}, raising=False)
 
 
 @pytest.mark.parametrize("bad", ["model", "tags"])
@@ -331,7 +331,7 @@ def test_a_file_verified_against_one_pin_is_checked_again_against_another(
 
     from argus_lens.backends import _download
 
-    monkeypatch.setattr(wd14_mod, "_VERIFIED", set(), raising=False)
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", {}, raising=False)
     model = tmp_path / wd14_mod._MODEL_FILENAME
     model.write_bytes(b"the-model")
     wd14_mod._check_digest(model, hashlib.sha256(b"the-model").hexdigest().upper())
@@ -358,6 +358,28 @@ def test_a_file_changed_while_it_is_hashed_is_not_cached(tmp_path: Path, monkeyp
     monkeypatch.setattr(wd14_mod.os, "fstat", _moving_fstat)
     wd14_mod._check_digest(model, wd14_mod._PINNED[wd14_mod._HF_REPO][1])
     assert not wd14_mod._VERIFIED
+
+
+def test_verified_digest_cache_is_bounded_and_evicts_stale_path_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replacing a file drops its stale cache entry, and verifying many files never exceeds _MAX_VERIFIED."""
+    import hashlib
+
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", {}, raising=False)
+    same = tmp_path / "model.onnx"
+    for i in range(5):
+        data = f"content-{i}".encode()
+        same.write_bytes(data)
+        wd14_mod._check_digest(same, hashlib.sha256(data).hexdigest())
+    assert len(wd14_mod._VERIFIED) == 1
+
+    for i in range(wd14_mod._MAX_VERIFIED + 10):
+        f = tmp_path / f"file-{i}.bin"
+        data = f"payload-{i}".encode()
+        f.write_bytes(data)
+        wd14_mod._check_digest(f, hashlib.sha256(data).hexdigest())
+    assert len(wd14_mod._VERIFIED) <= wd14_mod._MAX_VERIFIED
 
 
 @pytest.mark.parametrize("layout", ["default-cache", "repo-subdir"])
