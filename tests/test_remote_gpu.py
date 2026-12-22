@@ -83,6 +83,29 @@ def test_unmanaged_matches_live_ollama_services_by_host_and_port() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://alice:hunter/22@10.0.0.5:11434/v1",  # urlsplit ends the host part at the "/": "alice:hunter" is left
+        "http://alice:hunter?22@10.0.0.5:11434/v1",
+        "http://alice:hunter#22@10.0.0.5:11434/v1",
+        "http://alice:hunter22@[::1/v1",  # won't parse at all
+    ],
+)
+def test_a_log_line_never_carries_part_of_a_password(url: str) -> None:
+    """A password with an unencoded ``/``, ``?`` or ``#`` cuts the host part short, so there is no ``@`` to cut
+    the userinfo at: the endpoint is then not printed, rather than ``http://alice:hunter``
+    (audit pack-argus-lens-62acf3fe2d)."""
+    shown = remote_gpu._redacted(url)
+    assert "alice" not in shown and "hunter" not in shown and "22" not in shown, shown
+
+
+def test_a_well_formed_url_is_still_logged_as_its_host_and_port() -> None:
+    """Userinfo, path and query go; the scheme, host and port stay."""
+    assert remote_gpu._redacted("http://user:pass@10.0.0.5:11434/v1?key=1") == "http://10.0.0.5:11434"
+    assert remote_gpu._redacted("https://ollama.lan/v1") == "https://ollama.lan"
+
+
 def test_a_service_url_that_will_not_parse_matches_nothing() -> None:
     """iris's ``GET /services`` can list a ``base_url`` ``urlsplit`` refuses (an unclosed IPv6 bracket). It is no
     endpoint, as the docstring of ``_endpoint`` says, not a ``ValueError`` out of the check
@@ -99,7 +122,7 @@ def test_a_service_url_that_will_not_parse_matches_nothing() -> None:
 
 def test_redacted_returns_placeholder_for_malformed_url() -> None:
     """Logging a malformed bracketed IPv6 URL returns a safe placeholder instead of raising ValueError."""
-    assert remote_gpu._redacted("http://[::1/x") == "<invalid-url>"
+    assert remote_gpu._redacted("http://[::1/x") == "<unparseable url>"
     assert remote_gpu._redacted("http://user:pw@host:11434/v1") == "http://host:11434"
 
 
