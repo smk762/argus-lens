@@ -209,8 +209,19 @@ def remote_model_urls(engine: Any) -> dict[str, str]:
 
 
 def _redacted(url: str) -> str:
-    """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query."""
-    parts = urlsplit(url)
+    """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query.
+
+    ``urlsplit`` ends the host part at the first ``/``, ``?`` or ``#``, so a password holding one of them
+    unencoded (``http://user:pa/ss@host``) leaves ``user:pa`` as the host and no ``@`` to cut at. An ``@`` after
+    the host part can't be told from that, so the host is then not printed at all; nor is it for a URL that
+    won't parse.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<unparseable url>"
+    if "@" in url and "@" not in parts.netloc:
+        return f"{parts.scheme}://<redacted>"
     return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
 
 
