@@ -121,6 +121,15 @@ def test_images_run_on_python_313() -> None:
     assert "python3.11" not in gpu
 
 
+def test_standalone_docker_example_uses_env_file_not_inline_token() -> None:
+    """docs/docker.md supplies ARGUS_LENS_API_TOKEN via --env-file instead of inline -e."""
+    text = (ROOT / "docs/docker.md").read_text(encoding="utf-8")
+    snippet = next(block for block in re.findall(r"```bash\n(.*?)```", text, re.DOTALL) if "docker run" in block)
+    assert "--env-file" in snippet
+    assert "-e ARGUS_LENS_API_TOKEN=" not in snippet
+    assert "docker inspect" in text
+
+
 def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> None:
     """release.yml publishes Dockerfile.standalone; it lacked [lineage], so the GHCR image could not record (#199)."""
     compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,-]+)\]"')
