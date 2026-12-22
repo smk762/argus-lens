@@ -32,6 +32,10 @@ for ref in source.list_assets(since="2026-07-01T00:00:00Z"):
         if variants["training_prose"] == variants.get("training")
         else variants["training_prose"]
     )
+    # Captioning takes a while: re-check right before writing so a person's edit isn't overwritten.
+    state = source.asset_state(ref)
+    if state["description"] and LENS_TAG not in state["tags"]:
+        continue
     # The tag marks the description as lens's, so the next run may replace it.
     marker = [LENS_TAG] if description else []
     sink.write(ref, keywords=[*keywords, *marker], description=description)

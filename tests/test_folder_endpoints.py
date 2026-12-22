@@ -143,10 +143,18 @@ def test_caption_folder_rejects_path_outside_root(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     _png(root / "01.jpg")
     _png(outside / "02.jpg")
+    assert outside.is_dir()
+    assert (root / "../outside").resolve() == outside.resolve()
 
     client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
-    assert client.post("/caption/folder", json={"folder": str(outside)}).status_code == 400
-    assert client.post("/caption/folder", json={"folder": "../outside"}).status_code == 400
+    resp_abs = client.post("/caption/folder", json={"folder": str(outside)})
+    assert resp_abs.status_code == 400
+    assert "outside the configured source root" in resp_abs.json()["detail"]
+
+    resp_rel = client.post("/caption/folder", json={"folder": "../outside"})
+    assert resp_rel.status_code == 400
+    assert "escapes the source root" in resp_rel.json()["detail"]
+
     assert not (outside / "02.txt").exists()
 
 

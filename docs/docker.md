@@ -15,9 +15,14 @@ This builds a CUDA 12.6 base image (Ubuntu 24.04, Python 3.13 from uv), installs
 A self-contained image built from `Dockerfile.standalone` is published to GHCR on each release — no local build needed:
 
 ```bash
-docker run -p 127.0.0.1:8100:8100 -e ARGUS_LENS_API_TOKEN="$ARGUS_LENS_API_TOKEN" \
+# lens.env holds ARGUS_LENS_API_TOKEN=<token> (keep mode 600, out of version control)
+docker run -p 127.0.0.1:8100:8100 --env-file lens.env \
   -v /path/to/images:/data ghcr.io/smk762/argus-lens:latest
 ```
+
+Avoid passing `-e ARGUS_LENS_API_TOKEN=...` inline: that exposes the token in argv and shell history, and
+`docker inspect` still shows container environment variables (on shared hosts, restrict Docker socket access or
+use Docker secrets).
 
 This example is local-only: the server binds `0.0.0.0` inside the container, and the bearer token is all that
 guards the caption endpoints, which write `.txt` sidecars into `/data`. `-p 127.0.0.1:8100:8100`

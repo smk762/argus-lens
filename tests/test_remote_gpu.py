@@ -106,6 +106,20 @@ def test_a_well_formed_url_is_still_logged_as_its_host_and_port() -> None:
     assert remote_gpu._redacted("https://ollama.lan/v1") == "https://ollama.lan"
 
 
+def test_a_service_url_that_will_not_parse_matches_nothing() -> None:
+    """iris's ``GET /services`` can list a ``base_url`` ``urlsplit`` refuses (an unclosed IPv6 bracket). It is no
+    endpoint, as the docstring of ``_endpoint`` says, not a ``ValueError`` out of the check
+    (audit pack-argus-lens-1f0967a4bc)."""
+    services = [
+        {"id": "ollama-broken", "adapter": "ollama", "base_url": "http://[::1"},
+        {"id": "ollama-dragon", "adapter": "ollama", "base_url": "http://192.168.1.20:11434"},
+    ]
+    urls = {"prose": "http://ollama.lan:11434/v1", "verify": "http://10.0.0.5:11434/v1"}
+    assert remote_gpu.unmanaged(urls, services) == {"verify": "http://10.0.0.5:11434/v1"}
+    assert remote_gpu._endpoint("http://[::1") is None
+    assert remote_gpu._endpoint("http://10.0.0.5:notaport/v1") is None
+
+
 def _engine() -> ArgusLens:
     """A hybrid with remote prose, an OpenAI-compatible refiner, and a VQA verifier behind a text router."""
     prose = OpenAICompatBackend(base_url="http://ollama.lan:11434/v1", model_id="qwen3-vl:8b")

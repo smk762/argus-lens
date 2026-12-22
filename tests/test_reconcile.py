@@ -466,6 +466,16 @@ def test_no_text_claim(prose: str) -> None:
         ("Henri Becquerel", "HENRIBECQUEREL", True),  # OCR ran the words together
         ("N.Y. PUBLIC LIBRARY", "THE N.Y. PUBLIC LIBRARY", True),
         ("CALIFORNIA PUBLIC LIBRARY", "THE N.Y. PUBLIC LIBRARY", False),
+        # A hyphen or an apostrophe joins its halves into one token; either spelling still reads the other
+        # (audit pack-argus-lens-52d2a7aecd).
+        ("Coca-Cola", "COCA COLA", True),
+        ("Coca Cola", "COCA-COLA", True),
+        ("Jean-Luc Picard", "JEAN LUC PICARD", True),
+        ("Joe's Diner", "JOES DINER", True),
+        ("Joes Diner", "JOE'S DINER", True),
+        ("O'Brien", "O BRIEN", True),
+        ("72804 H", "72801-H", False),  # joined, "72801h" is no near match for "72804"; split, "72801" would be
+        ("A-Z", "A Z", False),  # a short compound against its spaced form is left unread: see _tokens
     ],
 )
 def test_text_claim_matching(claim: str, transcript: str, confirmed: bool) -> None:

@@ -71,8 +71,18 @@ def test_admin_unload_frees_the_model(monkeypatch) -> None:
 
     monkeypatch.delenv("LENS_SOURCE_PATH", raising=False)
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "secret")
+
+    class _Counting(_StubBackend):
+        """Counts the unloads it is asked for."""
+
+        unloads = 0
+
+        def unload(self) -> None:
+            self.unloads += 1
+
+    backend = _Counting()
     client = TestClient(
-        create_app(open_without_token=True, default_backend=_StubBackend()), headers={"Authorization": "Bearer secret"}
+        create_app(open_without_token=True, default_backend=backend), headers={"Authorization": "Bearer secret"}
     )
 
     # Caption once to load the model, then confirm it's resident.
@@ -85,6 +95,10 @@ def test_admin_unload_frees_the_model(monkeypatch) -> None:
     body = client.post("/admin/unload").json()
     assert body["unloaded"] is True
     assert body["gpu"]["loaded"] is False
+    # Not only the route's own answer: the backend was told to unload, once, and a later read agrees.
+    assert backend.unloads == 1
+    health = client.get("/health").json()
+    assert health["gpu"]["loaded"] is False and health["model_state"] == "unloaded"
 
 
 def test_health_and_unload_follow_the_resident_contract(monkeypatch) -> None:

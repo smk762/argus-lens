@@ -175,30 +175,92 @@ def _functions_are_locked_down(sql: str) -> None:
     PostgreSQL accepts ``security definer``. A check for the uppercase spelling alone lets that through.
     One ``SET search_path`` anywhere in the file does not cover a function that omits it.
     """
-    assert "SECURITY DEFINER" not in sql.upper()
-    blocks = re.findall(
-        r"CREATE OR REPLACE FUNCTION\b.*?\bAS\s+\$\$.*?\$\$",
-        sql,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    assert len(blocks) >= 4, blocks
-    for block in blocks:
-        assert "SECURITY DEFINER" not in block.upper()
-        assert re.search(r"\bSET\s+search_path\s*=", block, flags=re.IGNORECASE), block[:160]
+    assert not re.search(r"\bSECURITY\s+DEFINER\b", sql, flags=re.IGNORECASE)
+    # One chunk per function, cut at each CREATE: a pattern that ran from a header to the next ``AS $$`` crossed
+    # into the following function when a body was quoted another way, and that function's ``SET search_path``
+    # then stood in for the missing one.
+    chunks = re.split(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b", sql, flags=re.IGNORECASE)[1:]
+    assert len(chunks) >= 4, chunks
+    for chunk in chunks:
+        # The header ends where the body starts: a dollar quote, tagged or not, or a single-quoted string.
+        body = re.search(r"\bAS\s+(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$|')", chunk, flags=re.IGNORECASE)
+        assert body, f"no function body found in: {chunk[:160]}"
+        header = chunk[: body.start()]
+        assert not re.search(r"\bSECURITY\s+DEFINER\b", header, flags=re.IGNORECASE), chunk[:160]
+        assert re.search(r"\bSET\s+search_path\s*=", header, flags=re.IGNORECASE), chunk[:160]
 
 
 def test_definer_guard_rejects_any_capitalisation() -> None:
     """``security definer`` is the same privilege as ``SECURITY DEFINER`` and must fail the guard."""
-    sneaky = "\n".join(
+    compliant = "\n".join(
         [
-            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql security definer SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+        ]
+    )
+    _functions_are_locked_down(compliant)
+
+    for definer in ("security definer", "Security Definer"):
+        sneaky = "\n".join(
+            [
+                f"CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql {definer} SET search_path = '' AS $$ SELECT 1 $$;",
+                "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+                "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+                "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            ]
+        )
+        with pytest.raises(AssertionError):
+            _functions_are_locked_down(sneaky)
+
+    missing_search_path = "\n".join(
+        [
+            "CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
             "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
             "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
             "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql AS $$ SELECT 1 $$;",
         ]
     )
     with pytest.raises(AssertionError):
-        _functions_are_locked_down(sneaky)
+        _functions_are_locked_down(missing_search_path)
+
+
+@pytest.mark.parametrize("definer", ["SECURITY\nDEFINER", "security\t definer", "Security  Definer"])
+def test_definer_guard_rejects_whitespace_variants(definer: str) -> None:
+    """Any whitespace between SECURITY and DEFINER is rejected just like a single space."""
+    sql = "\n".join(
+        [
+            f"CREATE OR REPLACE FUNCTION lens.f() LANGUAGE sql {definer} SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.g() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.h() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+            "CREATE OR REPLACE FUNCTION lens.i() LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;",
+        ]
+    )
+    with pytest.raises(AssertionError):
+        _functions_are_locked_down(sql)
+
+
+@pytest.mark.parametrize("body", ["AS 'SELECT 1'", "AS $body$ SELECT 1 $body$", "AS $f1$ SELECT 1 $f1$"])
+def test_search_path_guard_checks_each_function_on_its_own(body: str) -> None:
+    """A function whose body is not ``$$``-quoted and that sets no ``search_path`` must fail the guard, though the
+    next function sets one: the old pattern ran on to that function's ``AS $$`` and passed
+    (audit pack-argus-lens-1316cda036)."""
+    ok = "CREATE OR REPLACE FUNCTION lens.{name}() RETURNS int LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;"
+    unset = f"CREATE OR REPLACE FUNCTION lens.unset() RETURNS int LANGUAGE sql {body};"
+    with pytest.raises(AssertionError):
+        _functions_are_locked_down("\n".join([unset, *(ok.format(name=n) for n in "abcd")]))
+    # The same body with its own search_path passes, however it is quoted.
+    covered = unset.replace("LANGUAGE sql", "LANGUAGE sql SET search_path = ''")
+    _functions_are_locked_down("\n".join([covered, *(ok.format(name=n) for n in "abcd")]))
+
+
+def test_search_path_guard_refuses_a_function_with_no_body_it_can_find() -> None:
+    """A header the guard can't find the end of is a failure, not a function skipped."""
+    ok = "CREATE OR REPLACE FUNCTION lens.{name}() RETURNS int LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;"
+    odd = "CREATE OR REPLACE FUNCTION lens.odd() RETURNS int LANGUAGE sql SET search_path = '' RETURN 1;"
+    with pytest.raises(AssertionError, match="no function body"):
+        _functions_are_locked_down("\n".join([odd, *(ok.format(name=n) for n in "abcd")]))
 
 
 class _FakeQuery:
@@ -363,6 +425,11 @@ class _DropFirstResponse(httpx.BaseTransport, httpx.AsyncBaseTransport):
     This is the case a retry must survive: the server applied the request and the client never heard. A write is
     dropped, its retry (the next send of the same request) gets through, and a later send of that request is a new
     write, dropped again.
+
+    That pairing holds only while every dropped write is retried. One that never is stays in ``awaiting_retry``,
+    and the next identical request (for an upload: any write to that URL) would be taken for its retry and let
+    through, so a test would pass without the loss it is about. Call :meth:`settle` after each logical write: it
+    fails when a dropped write is still waiting, and forgets it so later writes are dropped again.
     """
 
     def __init__(self) -> None:
@@ -384,6 +451,12 @@ class _DropFirstResponse(httpx.BaseTransport, httpx.AsyncBaseTransport):
         self.awaiting_retry.add(key)
         self.dropped += 1
         return True
+
+    def settle(self) -> None:
+        """Fail if a dropped write was never retried, and forget it: the next send of it is a new write."""
+        stale = sorted((method, url) for method, url, _ in self.awaiting_retry)
+        self.awaiting_retry.clear()
+        assert not stale, f"dropped and never retried: {stale}"
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         """Forward, then drop the response the first time this write is seen."""
@@ -417,6 +490,24 @@ def test_every_write_loses_its_first_response_even_two_uploads_to_one_url() -> N
     assert [transport._drop(rpc), transport._drop(rpc), transport._drop(rpc)] == [True, False, True]
     assert transport._drop(httpx.Request("GET", "http://stack/rest/v1/caption")) is False
     assert transport.dropped == 4
+
+
+def test_a_dropped_write_nobody_retried_is_reported_and_forgotten() -> None:
+    """A write that is dropped and never retried must not make the next identical write look like its retry: that
+    write would get through undropped, and the test using the helper would not see the loss it exists to cause.
+    ``settle`` reports the stale write and clears it (audit pack-argus-lens-35c91c05fb)."""
+    transport = _DropFirstResponse()
+
+    def upload(data: bytes) -> httpx.Request:
+        return httpx.Request("POST", "http://stack/storage/v1/object/b/k", files={"file": ("k", data)})
+
+    assert transport._drop(upload(b"first")) is True  # dropped, and the caller gives up: no retry
+    with pytest.raises(AssertionError, match="never retried.*storage/v1/object/b/k"):
+        transport.settle()
+    assert transport._drop(upload(b"second")) is True  # a new write, dropped: not the first one's retry
+    assert transport._drop(upload(b"second")) is False
+    transport.settle()  # every drop was retried
+    assert transport.dropped == 2
 
 
 def _make(flavour: str, transport: Any = None, **kwargs: Any) -> _Exporter:
@@ -500,9 +591,11 @@ def test_stack_replayed_writes_leave_the_row_counts_unchanged(stack) -> None:
     flaky = _make(stack.flavour, transport, batch=3)
     flaky.write_many(_all_rows())  # first sends: all applied, all "lost", all replayed
     assert transport.dropped == -(-len(CORPUS) // 3)
+    transport.settle()  # every drop was replayed, so the second export's writes are dropped too
     assert stack.counts() == counts and {t: stack.read_rows(t) for t in TABLES} == content
     flaky.write_many(_all_rows())  # and a whole second export on top, each write dropped and replayed again
     assert transport.dropped == 2 * -(-len(CORPUS) // 3)
+    transport.settle()
     assert stack.counts() == counts
     flaky.close()
 
