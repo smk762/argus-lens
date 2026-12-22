@@ -97,6 +97,24 @@ def test_make_helper_drops_an_outer_makes_flags(monkeypatch, name: str) -> None:
     assert "Entering directory" not in ran.stdout + ran.stderr
 
 
+def test_smoke_target_cleans_up_temp_venv_on_failure() -> None:
+    """The smoke target uses a shell EXIT trap so a failed install or import check cannot leak the temp venv."""
+    text = (ROOT / "Makefile").read_text(encoding="utf-8")
+    start = text.index("\nsmoke:")
+    recipe = text[start:].split("\n\n", 1)[0]
+    assert "$(eval TMPVENV" not in recipe
+    assert "trap 'rm -rf" in recipe and "EXIT" in recipe
+
+
+def test_ci_workflow_checks_branch_rules() -> None:
+    """CI invokes the pinned argus-ci branch-rules reusable workflow."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    uses = workflow["jobs"]["branch-rules"]["uses"]
+    prefix = "smk762/argus-ci/.github/workflows/branch-rules.yml@"
+    assert uses.startswith(prefix), uses
+    assert re.fullmatch(r"[0-9a-f]{40}", uses.removeprefix(prefix)), uses
+
+
 # A publish command, not the bare word "supabase": the target name contains it, and make echoes recipe
 # lines, so that substring both false-fails on a banner and misses a docker command (pack 412f719d50).
 _PUBLISH_INVOCATION = re.compile(
@@ -132,7 +150,15 @@ def test_supabase_targets_refuse_to_publish_on_every_interface_by_default(target
     command = pinned.stdout.replace(" --network-id lens-local", "").strip()
     assert command.startswith("npx -y supabase@")
     assert published.stdout.strip() == command
-    assert _make(target, "SUPABASE_PUBLISH_ALL=0").returncode != 0
+    # 0 is not the opt-in. With the ACK set and no network, the refusal must name that gate: the unset-network
+    # error is what a missing PUBLISH_ALL already hits, so it cannot see a 0 treated as truthy.
+    refused_zero = _make(target, "SUPABASE_PUBLISH_ALL=0", "SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan")
+    assert refused_zero.returncode != 0
+    assert "SUPABASE_PUBLISH_ALL=0 is not the opt-in" in refused_zero.stderr
+    assert "supabase" not in refused_zero.stdout
+    bare = _make(target, "SUPABASE_PUBLISH_ALL=1")
+    assert bare.returncode != 0
+    assert "SUPABASE_PUBLISH_ALL_ACK=stock-credentials-on-lan" in bare.stderr
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
@@ -152,6 +178,7 @@ def test_publish_all_needs_a_named_acknowledgement_and_warns(target: str) -> Non
     assert "secret (service-role) key" in acked.stderr
     assert "stock postgres login" in acked.stderr
     pinned = _make(target, "SUPABASE_NETWORK=lens-local")
+    assert pinned.returncode == 0, pinned.stderr
     assert "WARNING" not in pinned.stderr
 
 

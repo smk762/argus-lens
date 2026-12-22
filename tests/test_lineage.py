@@ -216,7 +216,8 @@ def test_server_records_captions_but_not_the_v1_router(monkeypatch) -> None:
     client = TestClient(
         create_app(open_without_token=True, default_backend=_StubBackend(), recorder=LineageRecorder(store))
     )
-    assert "recorder" not in seen[0]
+    assert seen, "create_openai_router was not called"
+    assert all("recorder" not in kw for kw in seen)
 
     resp = client.post("/caption", files={"file": ("cat.png", _png(), "image/png")})
     assert resp.status_code == 200

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import importlib.util
 import inspect
 import io
 import threading
@@ -19,13 +20,14 @@ from PIL import Image
 
 from argus_lens.assembly.composer import compose_caption_result
 from argus_lens.assembly.tag_reconcile import is_monochrome
-from argus_lens.backends.base import CaptionBackend
+from argus_lens.backends.base import CaptionBackend, LocalBackend
 from argus_lens.backends.hybrid import HybridPipeline
 from argus_lens.backends.replay import ReplayBackend, ReplayMiss
 from argus_lens.priority import priority_for_lease_kind, sibling_priority
 from argus_lens.remote_gpu import IrisServices, RemoteLease, make_remote_lease, remote_coordinator, remote_lease
 from argus_lens.retry import clear_gpu_cache, run_with_oom_retry
 from argus_lens.types import (
+    BackendKind,
     CaptionResult,
     CategoryConfig,
     resolve_target_profile,
@@ -44,6 +46,14 @@ CLOSE_DRAIN_TIMEOUT_S = 30.0  # close() waits this long for running inferences b
 
 # Backend string -> constructor lookup
 _BACKEND_REGISTRY: dict[str, type] = {}
+
+
+def _torch_installed() -> bool:
+    """Whether torch can be found, without importing it."""
+    try:
+        return importlib.util.find_spec("torch") is not None
+    except ValueError:  # already imported, by something that left no __spec__
+        return True
 
 
 def _register_backends() -> None:
@@ -292,7 +302,7 @@ def _load_image(source: str | Path | bytes | Image.Image) -> tuple[ImageAsset, I
 
     Accepts PIL images, raw bytes, file paths, or ``http(s)://`` URLs. URLs go
     through :func:`argus_lens.url_fetch.fetch_url` (``argus_cortex.net``), which
-    refuses non-public addresses unless ``LENS_URL_ALLOWED_HOSTS`` names the host (#110).
+    refuses non-public addresses unless ``ARGUS_LENS_URL_ALLOWED_HOSTS`` names the host (#110).
     Returns ``(asset, pil_image)`` — the asset carries the original-bytes sha256
     when it is recoverable (everything except a pre-decoded PIL input).
     """
@@ -380,6 +390,16 @@ class ArgusLens:
         """
         self._backend = _resolve_backend(backend, **kwargs)
         self._device = device
+        # load() sets the device only at the first caption, but that caption's lease is decided before it, from
+        # requires_gpu, which for WD14 follows the device (ADR 0025).
+        stages = (
+            (self._backend.tag_backend, self._backend.prose_backend)
+            if isinstance(self._backend, HybridPipeline)
+            else (self._backend,)
+        )
+        for stage in stages:
+            if isinstance(stage, LocalBackend):
+                stage.device = device
         self._categories = categories
         self._oom_retry_max_wait_s = oom_retry_max_wait_s
         self._oom_retry_interval_s = oom_retry_interval_s
@@ -467,6 +487,8 @@ class ArgusLens:
         torch whose import fails (a broken CUDA library raises ``OSError``) reads as CPU rather than raising.
         """
         device = self._device
+        if device == "auto" and not _torch_installed() and getattr(self._backend, "requires_gpu", False):
+            return "gpu"  # [wd14-gpu]: no torch to ask, and the backend runs on the GPU (ADR 0025)
         if device == "auto":
             from argus_lens import retry  # noqa: PLC0415
 
@@ -498,12 +520,20 @@ class ArgusLens:
             if not self._loaded:
                 return False
             resident = getattr(self._backend, "holds_models", True)
+            still_held = False
             try:
                 self._backend.unload()
             finally:
-                self._loaded = False
+                # A registry backend (or a hybrid of one) can refuse the evict while another engine still holds
+                # the model. Leave this engine loaded then, so the next unload retries, and do not report the
+                # VRAM as freed. A hosted API's holds_models stays true and it has no registry: that answer is
+                # unchanged.
+                tracks = getattr(self._backend, "_registry", None) is not None or hasattr(self._backend, "_tag")
+                still_held = tracks and bool(getattr(self._backend, "holds_models", False))
+                if not still_held:
+                    self._loaded = False
         clear_gpu_cache()
-        return resident
+        return bool(resident) and not still_held
 
     def unload_if_idle(self, idle_ttl_s: float) -> bool:
         """Unload the model when it has been idle at least *idle_ttl_s* seconds.
@@ -603,9 +633,20 @@ class ArgusLens:
         from argus_lens.gpu import estimate_footprint_mb, free_vram_mb  # noqa: PLC0415
 
         free = free_vram_mb()
-        needed = estimate_footprint_mb(self._backend.name)
+        needed = estimate_footprint_mb(self._footprint_name())
         if free is not None and needed and free < needed:
             logger.warning("low_vram_before_load", backend=self._backend.name, free_mb=free, needed_mb=needed)
+
+    def _tag_stage_alone(self) -> bool:
+        """Whether this is a hybrid whose prose stage is hosted elsewhere, so only its tag stage is leased here."""
+        if not isinstance(self._backend, HybridPipeline):
+            return False
+        prose = self._backend.prose_backend
+        return bool(getattr(prose, "remote_model", False)) or getattr(prose, "kind", None) is BackendKind.CLOUD
+
+    def _footprint_name(self) -> str:
+        """The backend name a lease is sized by: the tag stage's own when it is leased alone."""
+        return self._backend.tag_backend.name if self._tag_stage_alone() else self._backend.name
 
     def _ensure_loaded(self) -> None:
         """Configure the backend device once, lazily, before first inference.
@@ -657,16 +698,16 @@ class ArgusLens:
         """
         from argus_lens.gpu import resolve_min_vram_mb  # noqa: PLC0415
 
+        with self._load_lock:
+            if self._closed:
+                raise EngineClosed("this engine is closed; build a new one to caption")
         self._ensure_prefetched()  # network-bound: never under the GPU lease
-        footprint = resolve_min_vram_mb(self._backend.name)
+        footprint = resolve_min_vram_mb(self._footprint_name())
         use_lease = getattr(self._backend, "requires_gpu", False) and footprint > 0
-        # A hybrid whose prose stage is a remote model leases its tag stage alone: the prose call takes its own
-        # lease from iris afterwards (#200), and a lease taken inside another could deadlock.
-        split = (
-            use_lease
-            and isinstance(self._backend, HybridPipeline)
-            and bool(getattr(self._backend.prose_backend, "remote_model", False))
-        )
+        # A hybrid whose prose stage is hosted elsewhere leases its tag stage alone. A remote model's call takes its
+        # own lease from iris afterwards (#200), and a lease taken inside another could deadlock; a cloud API call
+        # needs no GPU, so it must not hold the lease while it waits on the network.
+        split = use_lease and self._tag_stage_alone()
         # Mark busy *before* reading residency, in the same critical section, so
         # unload()/the idle reaper can't free the model between the read and the
         # lease: a model sized as resident stays resident until this inference ends.
@@ -684,31 +725,42 @@ class ArgusLens:
                 # the registry while its tag stage runs), so its follower would lease the footprint again.
                 logger.info("model_evicted_by_registry", backend=self._backend.name)
         try:
-            with contextlib.ExitStack() as cold_start:
-                if use_lease and not resident:
-                    # Single-flight the load: requests that arrive while the model is cold queue
-                    # here, not on the coordinator. Whoever follows the loader finds the model
-                    # resident and asks for no room. (A failed load leaves it cold, and the next
-                    # request in line tries the load itself.)
-                    cold_start.enter_context(self._cold_start_lock)
-                    resident = self._resident()
-                    if resident:
-                        cold_start.close()
-                # The lease waits for min_vram_mb *free*, and a resident model is already
-                # counted as used: asking for the footprint again would wait on our own
-                # weights. Only a load needs room; a resident model just takes the lock.
-                min_vram_mb = 0 if resident else footprint
-                lease = (
-                    self._coordinator.lease(caller=self._backend.name, min_vram_mb=min_vram_mb, kind=kind)
-                    if use_lease
-                    else contextlib.nullcontext()
-                )
-                with lease:
-                    if use_lease:
-                        tags, prose = self._infer_locked(pil, stage="tags" if split else "all")
-                    else:
-                        with self._remote_scope(kind):  # no in-process lease held: a remote call may lease
-                            tags, prose = self._infer_locked(pil)
+            tags, prose = "", ""
+            for _attempt in range(3):
+                with contextlib.ExitStack() as cold_start:
+                    if use_lease and not resident:
+                        # Single-flight the load: requests that arrive while the model is cold queue
+                        # here, not on the coordinator. Whoever follows the loader finds the model
+                        # resident and asks for no room. (A failed load leaves it cold, and the next
+                        # request in line tries the load itself.)
+                        cold_start.enter_context(self._cold_start_lock)
+                        resident = self._resident()
+                        if resident:
+                            cold_start.close()
+                    # The lease waits for min_vram_mb *free*, and a resident model is already
+                    # counted as used: asking for the footprint again would wait on our own
+                    # weights. Only a load needs room; a resident model just takes the lock.
+                    # Read residency again once the lock is held. Another tenant can evict the shared
+                    # cache after the read above and before the lease; a 0 MB lease would then load
+                    # into a full card.
+                    min_vram_mb = 0 if resident else footprint
+                    lease = (
+                        self._coordinator.lease(caller=self._backend.name, min_vram_mb=min_vram_mb, kind=kind)
+                        if use_lease
+                        else contextlib.nullcontext()
+                    )
+                    with lease:
+                        if use_lease and min_vram_mb == 0 and not self._resident():
+                            resident = False
+                            continue
+                        if use_lease:
+                            tags, prose = self._infer_locked(pil, stage="tags" if split else "all")
+                        else:
+                            with self._remote_scope(kind):  # no in-process lease held: a remote call may lease
+                                tags, prose = self._infer_locked(pil)
+                break
+            else:
+                raise RuntimeError("model residency changed under every lease attempt")
             if split:
                 with self._remote_scope(kind):
                     _, prose = self._infer_locked(pil, stage="prose")
@@ -1218,6 +1270,9 @@ class ArgusLens:
         for name, cls in _BACKEND_REGISTRY.items():
             try:
                 instance = cls()
+                if isinstance(instance, LocalBackend):
+                    # WD14's requires_gpu follows the device: answer for this engine's, not "auto".
+                    instance.device = getattr(self, "_device", None)
                 result[name] = {
                     "name": name,
                     "kind": instance.kind.value,
@@ -1239,7 +1294,7 @@ class ArgusLens:
             "name": "hybrid",
             "kind": "composite",
             "style": "photo",
-            "requires_gpu": False,
+            "requires_gpu": any(s.get("requires_gpu") for s in stages),
             "available": all(s.get("available") for s in stages),
             "reason": "; ".join(reasons) or None,
         }

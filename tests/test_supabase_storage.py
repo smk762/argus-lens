@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ from argus_lens.exporters.supabase_storage import (  # noqa: E402
     AsyncSupabaseThumbnailStore,
     SupabaseThumbnailStore,
     thumbnail_key,
+    without_metadata,
 )
 from tests.test_supabase_export import (  # noqa: E402
     ANON_KEY,
@@ -71,6 +73,98 @@ class _Store:
 # --- everywhere ---
 
 
+def test_put_drops_gps_from_a_geotagged_thumbnail() -> None:
+    """A JPEG thumbnail can carry the source photo's GPS. The store re-encodes it before the key and the upload."""
+    from PIL import Image
+    from PIL.ExifTags import GPS
+
+    raw = io.BytesIO()
+    image = Image.new("RGB", (8, 8), "red")
+    exif = image.getexif()
+    exif[0x8825] = {GPS.GPSLatitude: (51, 30, 0), GPS.GPSLatitudeRef: "N"}
+    image.save(raw, format="JPEG", exif=exif)
+    tagged = raw.getvalue()
+    assert b"GPS" in tagged or Image.open(io.BytesIO(tagged)).getexif().get(0x8825)
+
+    store, storage = _fake("sync")
+    key = store.put(tagged, "image/jpeg")
+    assert key == thumbnail_key(storage.uploaded)
+    assert not Image.open(io.BytesIO(storage.uploaded)).getexif().get(0x8825)
+    assert storage.uploaded != tagged
+
+
+def test_a_decompression_bomb_is_refused_before_upload() -> None:
+    """Pillow's bomb error is not an OSError. An oversized thumbnail is refused, not stored with its GPS."""
+    from PIL import Image
+    from PIL.ExifTags import GPS
+
+    raw = io.BytesIO()
+    image = Image.new("RGB", (8, 8), "red")
+    exif = image.getexif()
+    exif[0x8825] = {GPS.GPSLatitude: (51, 30, 0), GPS.GPSLatitudeRef: "N"}
+    image.save(raw, format="JPEG", exif=exif)
+    tagged = raw.getvalue()
+
+    store, storage = _fake("sync")
+    previous = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = 1
+    try:
+        with pytest.raises(ValueError, match="decompression bomb"):
+            store.put(tagged, "image/jpeg")
+    finally:
+        Image.MAX_IMAGE_PIXELS = previous
+    assert storage.sent == []
+    assert storage.uploaded == b""
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
+def test_stripped_thumbnail_is_upright_and_carries_no_metadata(fmt: str) -> None:
+    """The orientation tag is applied to the pixels before it is dropped, and a comment does not survive."""
+    from PIL import Image
+
+    raw = io.BytesIO()
+    image = Image.new("RGB", (40, 20), "red")
+    exif = image.getexif()
+    exif[0x0112] = 6  # rotate 90 degrees to view
+    image.save(raw, format=fmt, exif=exif, comment=b"home address")
+    stored = without_metadata(raw.getvalue(), f"image/{fmt.lower()}")
+    with Image.open(io.BytesIO(stored)) as out:
+        assert out.size == (20, 40)
+        assert not out.getexif()
+        assert "comment" not in out.info
+
+
+def test_a_truncated_thumbnail_is_refused_not_stored_with_its_tags() -> None:
+    """An image Pillow identifies but cannot decode may still hold GPS tags in its header."""
+    from PIL import Image
+
+    raw = io.BytesIO()
+    Image.effect_noise((200, 200), 90).save(raw, format="JPEG")
+    with pytest.raises(ValueError, match="could not be decoded"):
+        without_metadata(raw.getvalue()[: len(raw.getvalue()) // 2], "image/jpeg")
+
+
+def test_unmapped_content_type_is_refused_before_decode() -> None:
+    """A content type missing from the format map is a ValueError, not a KeyError after the image is decoded."""
+    from PIL import Image
+
+    raw = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(raw, format="PNG")
+    data = raw.getvalue()
+    opened = Image.open
+
+    def _opened(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("decoded an unsupported thumbnail type")
+
+    Image.open = _opened  # type: ignore[method-assign]
+    try:
+        for content_type in ("image/gif", "image/tiff", "image/PNG"):
+            with pytest.raises(ValueError, match="Unsupported thumbnail type"):
+                without_metadata(data, content_type)
+    finally:
+        Image.open = opened  # type: ignore[method-assign]
+
+
 def test_key_is_the_sha256_of_the_bytes() -> None:
     """The key is the content hash, as in cortex's blob store, so equal bytes share one object."""
     assert thumbnail_key(THUMB) == hashlib.sha256(THUMB).hexdigest()
@@ -85,6 +179,8 @@ class _FakeFiles:
 
     def _call(self, name: str, *args: Any) -> Any:
         self.storage.sent.append((name, *args[:1]))
+        if name == "upload" and len(args) > 1:
+            self.storage.uploaded = args[1]
         if len(self.storage.sent) <= self.storage.fail:
             raise httpx.ReadTimeout("the response never arrived")
         if self.storage.error:
@@ -107,6 +203,7 @@ class _FakeStorage:
     def __init__(self, *, is_async: bool, fail: int = 0, error: Exception | None = None) -> None:
         self.is_async, self.fail, self.error = is_async, fail, error
         self.sent: list[tuple[Any, ...]] = []
+        self.uploaded = b""
         self.storage = self
 
     def from_(self, bucket: str) -> _FakeFiles:

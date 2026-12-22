@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+from argus_lens.declared import BACKEND, JUDGE_API_KEY, OPENAI_COMPAT_API_KEY, REFINE_IMAGE, REFINE_VARIANTS
+
 try:
     import typer
     from typer import Argument, Option
@@ -50,6 +52,23 @@ def _make_verifier(
         raise typer.BadParameter(str(exc), param_hint=hint) from exc
 
 
+def _resolve_key(value: str | None, key_file: Path | None, *, flag: str, file_flag: str) -> str | None:
+    """Resolve an API key from a direct flag or a file path, refusing ambiguous or unreadable inputs."""
+    if value is not None and key_file is not None:
+        raise typer.BadParameter(f"pass either {flag} or {file_flag}, not both", param_hint=file_flag)
+    if key_file is None:
+        return value
+    if not key_file.exists() or key_file.is_dir():
+        raise typer.BadParameter(f"{file_flag} must name an existing file: {key_file}", param_hint=file_flag)
+    try:
+        secret = key_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(f"could not read {file_flag} ({key_file}): {exc}", param_hint=file_flag) from exc
+    if not secret:
+        raise typer.BadParameter(f"{file_flag} is empty: {key_file}", param_hint=file_flag)
+    return secret
+
+
 @app.command()
 def caption(
     path: Path = Argument(..., help="Image file or directory to caption"),
@@ -73,7 +92,17 @@ def caption(
     fmt: str = Option("txt", "--format", "-f", help="Output format: txt, json, jsonl, csv"),
     overwrite: bool = Option(False, "--overwrite", help="Overwrite existing caption files"),
     recursive: bool = Option(False, "--recursive", "-r", help="Walk sub-directories (results keyed by relative path)"),
-    api_key: str | None = Option(None, "--api-key", help="API key for cloud backends"),
+    api_key: str | None = Option(
+        None,
+        "--api-key",
+        help="API key for cloud backends (unsafe on shared hosts: visible in process list/history; "
+        "prefer OPENAI_API_KEY / ARGUS_LENS_OPENAI_COMPAT_API_KEY or --api-key-file)",
+    ),
+    api_key_file: Path | None = Option(
+        None,
+        "--api-key-file",
+        help="Read cloud backend API key from a file (safer than --api-key on shared hosts)",
+    ),
     model_id: str | None = Option(None, "--model-id", help="Model ID override"),
     base_url: str | None = Option(
         None, "--base-url", help="Endpoint URL for openai-compat backend (e.g. http://localhost:11434/v1)"
@@ -90,33 +119,55 @@ def caption(
         None,
         "--reconcile",
         help="Fix prose colour/pose vs tags via a verifier: tag-prior, openai-compat, florence, molmo, ocr, pose "
-        "(with LENS_POSE_URL set, posture also goes to argus-puppet)",
+        "(with ARGUS_LENS_POSE_URL set, posture also goes to argus-puppet)",
     ),
     verifier_url: str | None = Option(None, "--verifier-url", help="Base URL for the openai-compat verifier"),
     verifier_model: str | None = Option(None, "--verifier-model", help="Model id for the verifier"),
-    verifier_key: str | None = Option(None, "--verifier-key", help="API key for the verifier"),
+    verifier_key: str | None = Option(
+        None,
+        "--verifier-key",
+        help="API key for the verifier (unsafe on shared hosts: visible in process list/history; "
+        "prefer ARGUS_LENS_OPENAI_COMPAT_API_KEY or --verifier-key-file)",
+    ),
+    verifier_key_file: Path | None = Option(
+        None,
+        "--verifier-key-file",
+        help="Read verifier API key from a file (safer than --verifier-key on shared hosts)",
+    ),
     verifier_device: str = Option("cpu", "--verifier-device", help="Device for florence/molmo verifiers (cpu|cuda)"),
     text_verifier: str | None = Option(
         None,
         "--text-verifier",
         help="Reader for names/quotes the prose claims to read: ocr, florence, openai-compat, molmo "
-        "[LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
+        "[ARGUS_LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
     ),
     ocr_url: str | None = Option(
-        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [LENS_OCR_URL]"
+        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [ARGUS_LENS_OCR_URL]"
     ),
     refine: bool = Option(
-        True, "--refine/--no-refine", help="Rewrite captions with an LLM, validated (on unless ARGUS_REFINE=off)"
+        True, "--refine/--no-refine", help="Rewrite captions with an LLM, validated (on unless ARGUS_LENS_REFINE=off)"
     ),
     refine_model: str | None = Option(
-        None, "--refine-model", help="OpenAI-compatible chat model for refinement [ARGUS_REFINE_MODEL, qwen3:8b]"
+        None, "--refine-model", help="OpenAI-compatible chat model for refinement [ARGUS_LENS_REFINE_MODEL, qwen3:8b]"
     ),
     refine_url: str | None = Option(
-        None, "--refine-url", help="Base URL for the refine model [ARGUS_REFINE_BASE_URL, local Ollama]"
+        None, "--refine-url", help="Base URL for the refine model [ARGUS_LENS_REFINE_BASE_URL, local Ollama]"
     ),
-    refine_key: str | None = Option(None, "--refine-key", help="API key for the refine model"),
+    refine_key: str | None = Option(
+        None,
+        "--refine-key",
+        help="API key for the refine model (unsafe on shared hosts: visible in process list/history; "
+        "prefer ARGUS_LENS_REFINE_API_KEY or --refine-key-file)",
+    ),
+    refine_key_file: Path | None = Option(
+        None,
+        "--refine-key-file",
+        help="Read refine API key from a file (safer than --refine-key on shared hosts)",
+    ),
     refine_variants: str | None = Option(
-        None, "--refine-variants", help="Comma-separated variants to rewrite, or 'all' [ARGUS_REFINE_VARIANTS, all]"
+        None,
+        "--refine-variants",
+        help="Comma-separated variants to rewrite, or 'all' [ARGUS_LENS_REFINE_VARIANTS, all]",
     ),
     refine_image: bool = Option(False, "--refine-image", help="Send the image to the refine model (vision models)"),
     verbose: bool = Option(False, "--verbose", "-v", help="Verbose output"),
@@ -131,6 +182,20 @@ def caption(
             "--output names the file for a single image; for a directory use --format, which writes into it",
             param_hint="--output",
         )
+    if output is not None and output.is_dir():
+        # -o must name a file; a directory here fails only after the model has run.
+        raise typer.BadParameter("--output names a directory; give a file path", param_hint="--output")
+    if output is not None and output.exists() and not overwrite:
+        raise typer.BadParameter(
+            f"--output path already exists: {output} (pass --overwrite to replace it)",
+            param_hint="--output",
+        )
+
+    api_key = _resolve_key(api_key, api_key_file, flag="--api-key", file_flag="--api-key-file")
+    verifier_key = _resolve_key(verifier_key, verifier_key_file, flag="--verifier-key", file_flag="--verifier-key-file")
+    if verifier_key is None:
+        verifier_key = OPENAI_COMPAT_API_KEY.get()
+    refine_key = _resolve_key(refine_key, refine_key_file, flag="--refine-key", file_flag="--refine-key-file")
 
     kwargs = {}
     if api_key:
@@ -158,8 +223,8 @@ def caption(
 
         refiner = Refiner(
             OpenAICompatRewriter(base_url=refine_url, model_id=refine_model, api_key=refine_key),
-            variants=parse_variants(refine_variants or os.environ.get("ARGUS_REFINE_VARIANTS") or "all"),
-            send_image=refine_image or os.environ.get("ARGUS_REFINE_IMAGE", "").strip().lower() in ("1", "true", "yes"),
+            variants=parse_variants(refine_variants or REFINE_VARIANTS.get() or "all"),
+            send_image=refine_image or (REFINE_IMAGE.get() or "").lower() in ("1", "true", "yes"),
         )
     from argus_lens.lineage import recorder_from_env
 
@@ -273,10 +338,10 @@ def ram_vocab_build(
     ),
     license: str | None = Option(None, help="Licence of the tag list / descriptions, recorded in the manifest."),
     base_url: str | None = Option(
-        None, help="OpenAI-compatible endpoint for writing descriptions [ARGUS_REFINE_BASE_URL]."
+        None, help="OpenAI-compatible endpoint for writing descriptions [ARGUS_LENS_REFINE_BASE_URL]."
     ),
-    model: str | None = Option(None, help="LLM that writes the descriptions [ARGUS_REFINE_MODEL]."),
-    api_key: str | None = Option(None, help="API key for the endpoint [ARGUS_REFINE_API_KEY]."),
+    model: str | None = Option(None, help="LLM that writes the descriptions [ARGUS_LENS_REFINE_MODEL]."),
+    api_key: str | None = Option(None, help="API key for the endpoint [ARGUS_LENS_REFINE_API_KEY]."),
     device: str = Option("auto", help="Device for the CLIP text encoder."),
 ) -> None:
     """Build a pack: write 51 descriptions per tag with an LLM (or use supplied ones), embed them with CLIP."""
@@ -304,7 +369,18 @@ def ram_vocab_build(
             # usual way to stop a long run) saves them too; the exception is re-raised.
             partial = out / "descriptions.partial.json"
             out.mkdir(parents=True, exist_ok=True)
-            partial.write_text(json.dumps({t: descriptions.get(t, []) for t in parsed.tags}, indent=1), "utf-8")
+            payload = json.dumps({t: descriptions.get(t, []) for t in parsed.tags}, indent=1)
+            # Write beside the target and swap it in with os.replace, so a write that fails (disk full,
+            # a second Ctrl-C) leaves the earlier partial file, with its paid-for descriptions, intact.
+            tmp = partial.with_name(partial.name + ".tmp")
+            try:
+                with tmp.open("w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, partial)
+            finally:
+                tmp.unlink(missing_ok=True)
             # The partial file holds descriptions only: re-running from SOURCE keeps its per-tag thresholds.
             typer.echo(
                 f"Description writing stopped; completed tags saved to {partial}. "
@@ -386,10 +462,10 @@ def eval_command(
         None,
         "--text-verifier",
         help="Reader for names/quotes the prose claims to read: ocr, florence, openai-compat, molmo "
-        "[LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
+        "[ARGUS_LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]",
     ),
     ocr_url: str | None = Option(
-        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [LENS_OCR_URL]"
+        None, "--ocr-url", help="argus-retina OCR server, e.g. http://ocr:8133 [ARGUS_LENS_OCR_URL]"
     ),
     judge_model: str | None = Option(
         None, "--judge-model", help="Score each caption claim against the image with this vision model"
@@ -398,7 +474,7 @@ def eval_command(
         "http://localhost:11434/v1", "--judge-url", help="OpenAI-compatible endpoint serving --judge-model"
     ),
     judge_key: str | None = Option(
-        None, "--judge-key", envvar="ARGUS_JUDGE_API_KEY", help="API key for the judge endpoint"
+        None, "--judge-key", help="API key for the judge endpoint [ARGUS_LENS_JUDGE_API_KEY]"
     ),
     judge_threshold: float = Option(
         50.0, "--judge-threshold", min=0, max=100, help="Judge scores (0-100) below this mark a claim unsupported"
@@ -476,7 +552,7 @@ def eval_command(
     if judge_model:
         from argus_lens.eval.faithfulness import OpenAICompatJudge
 
-        judge = OpenAICompatJudge(model_id=judge_model, base_url=judge_url, api_key=judge_key)
+        judge = OpenAICompatJudge(model_id=judge_model, base_url=judge_url, api_key=judge_key or JUDGE_API_KEY.get())
 
     scorecard = run_eval(
         engine,
@@ -530,25 +606,25 @@ def serve(
         "--host",
         help="Host to bind to. Every POST needs ARGUS_LENS_API_TOKEN as a bearer token, on any host",
     ),
-    backend: str = Option(
-        "hybrid", "--backend", "-b", envvar="ARGUS_BACKEND", help="Default backend for /caption endpoints"
+    backend: str | None = Option(
+        None, "--backend", "-b", help="Default backend for /caption endpoints [ARGUS_LENS_BACKEND, else hybrid]"
     ),
     cors: bool = Option(False, "--cors", help="Enable CORS for the localhost dev frontend (:3000)"),
     cors_origin: list[str] = Option(
-        [], "--cors-origin", help="Allowed CORS origin (repeatable; implies CORS; or LENS_CORS_ORIGINS)"
+        [], "--cors-origin", help="Allowed CORS origin (repeatable; implies CORS; or ARGUS_LENS_CORS_ORIGINS)"
     ),
     cors_any: bool = Option(
         False, "--cors-any", help="Allow ANY origin to read, credential-less (public demos only; implies CORS)"
     ),
     source_root: str | None = Option(None, "--source-root", help="Root folder for /folders browsing (UI picker)"),
     read_only: bool = Option(
-        False, "--read-only", help="Refuse sidecar/XMP writes, Immich pulls and write-back (or LENS_READ_ONLY=1)"
+        False, "--read-only", help="Refuse sidecar/XMP writes, Immich pulls and write-back (or ARGUS_LENS_READ_ONLY=1)"
     ),
     allow_backend: list[str] = Option(
         [],
         "--allow-backend",
         help="Backend a caption request may pick (repeatable; the default is always allowed; "
-        "or ARGUS_ALLOWED_BACKENDS). Unset: any registered backend",
+        "or ARGUS_LENS_ALLOWED_BACKENDS). Unset: any registered backend",
     ),
 ) -> None:
     """Start the Argus Lens micro-server (FastAPI).
@@ -590,7 +666,7 @@ def serve(
             err=True,
         )
     app = create_app(
-        default_backend=backend,
+        default_backend=backend or BACKEND.get() or "hybrid",
         cors=cors,
         cors_origins=cors_origin or None,
         cors_allow_any=cors_any,

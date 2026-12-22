@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from PIL import Image
 
 from argus_lens.backends.base import LocalBackend
 from argus_lens.backends.output import BackendOutput, Tag
+from argus_lens.declared import WD14_MODEL_DIR, WD14_MODEL_REPO, WD14_MODEL_SHA256, WD14_TAGS_SHA256
 from argus_lens.registry import ModelRegistry, get_default_registry
 
 logger = structlog.get_logger()
@@ -19,7 +21,7 @@ _HF_REPO = "SmilingWolf/wd-vit-tagger-v3"
 _MODEL_FILENAME = "wd-vit-tagger-v3.onnx"
 _TAGS_FILENAME = "selected_tags.csv"
 # Other SmilingWolf v3 taggers share the model.onnx + selected_tags.csv layout
-# and can be selected with ``model_repo`` / ``WD14_MODEL_REPO``. EVA02-Large
+# and can be selected with ``model_repo`` / ``ARGUS_LENS_WD14_MODEL_REPO``. EVA02-Large
 # is the most accurate of the family (and the slowest).
 WD14_V3_REPOS: tuple[str, ...] = (
     "SmilingWolf/wd-vit-tagger-v3",
@@ -33,7 +35,7 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "wd14_tagger"
 # Each known repo is downloaded from a fixed commit, not ``main``, and each file is checked against its SHA-256
 # (from the Hub's LFS pointer for model.onnx; hashed from the pinned file for the CSV, which all five share). An
 # upstream push or a tampered repo then fails the download instead of silently changing the model or its tags.
-# A repo not listed here (a WD14_MODEL_REPO override) is refused unless WD14_MODEL_SHA256 and WD14_TAGS_SHA256
+# A repo not listed here (a ARGUS_LENS_WD14_MODEL_REPO override) is refused unless ARGUS_LENS_WD14_MODEL_SHA256 and ARGUS_LENS_WD14_TAGS_SHA256
 # give its digests: it is then fetched from main and checked against them, so a push upstream fails the download.
 _PINNED: dict[str, tuple[str, str]] = {  # repo -> (commit, model.onnx sha256)
     "SmilingWolf/wd-vit-tagger-v3": (
@@ -78,17 +80,17 @@ class UnpinnedRepo(RuntimeError):
 def _digests(repo: str) -> tuple[str, str, str]:
     """``(revision, model sha256, tags sha256)`` for *repo*: its pin, or the digests the environment gives.
 
-    A repo with no pin needs both ``WD14_MODEL_SHA256`` and ``WD14_TAGS_SHA256``; without them it raises
+    A repo with no pin needs both ``ARGUS_LENS_WD14_MODEL_SHA256`` and ``ARGUS_LENS_WD14_TAGS_SHA256``; without them it raises
     :class:`UnpinnedRepo` rather than run whatever ``main`` holds today.
     """
     pin = _PINNED.get(repo)
     if pin is not None:
         return pin[0], pin[1], _PINNED_TAGS_SHA256
-    model_sha256 = os.environ.get("WD14_MODEL_SHA256", "").strip().lower()
-    tags_sha256 = os.environ.get("WD14_TAGS_SHA256", "").strip().lower()
+    model_sha256 = (WD14_MODEL_SHA256.get() or "").lower()
+    tags_sha256 = (WD14_TAGS_SHA256.get() or "").lower()
     if not (model_sha256 and tags_sha256):
         raise UnpinnedRepo(
-            f"WD14 repo {repo!r} has no bundled pin: set WD14_MODEL_SHA256 and WD14_TAGS_SHA256 to the SHA-256 of "
+            f"WD14 repo {repo!r} has no bundled pin: set ARGUS_LENS_WD14_MODEL_SHA256 and ARGUS_LENS_WD14_TAGS_SHA256 to the SHA-256 of "
             "its model.onnx and selected_tags.csv to use it"
         )
     return "main", model_sha256, tags_sha256
@@ -98,12 +100,42 @@ def _digests(repo: str) -> tuple[str, str, str]:
 # The key is the file's identity and change stamps: device, inode, size, mtime and ctime. os.utime can put an mtime
 # back, but any write or utime moves the ctime, so a file replaced with same-size bytes is hashed again. The pin
 # it was checked against is part of the key: a file verified against one digest vouches for that digest alone.
-_VERIFIED: set[tuple[str, int, int, int, int, int, str]] = set()
+_MAX_VERIFIED = 64
+_VERIFIED: dict[tuple[str, int, int, int, int, int, str], None] = {}
+_VERIFIED_LOCK = threading.Lock()
 
 
 def _stat_key(path: Path, st: os.stat_result, sha256: str) -> tuple[str, int, int, int, int, int, str]:
     """The :data:`_VERIFIED` key for *path* with stat *st*, checked against pin *sha256*."""
     return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, sha256.lower())
+
+
+def _is_verified(key: tuple[str, int, int, int, int, int, str]) -> bool:
+    """Return True when *key* is cached, refreshing its recency when ``_VERIFIED`` is a dict."""
+    with _VERIFIED_LOCK:
+        if key not in _VERIFIED:
+            return False
+        if isinstance(_VERIFIED, dict):
+            _VERIFIED.pop(key, None)
+            _VERIFIED[key] = None
+        return True
+
+
+def _remember_verified(key: tuple[str, int, int, int, int, int, str]) -> None:
+    """Record *key*, dropping stale entries for the same path and enforcing :data:`_MAX_VERIFIED`."""
+    with _VERIFIED_LOCK:
+        if isinstance(_VERIFIED, dict):
+            for stale in [k for k in _VERIFIED if k[0] == key[0]]:
+                del _VERIFIED[stale]
+            _VERIFIED[key] = None
+            while len(_VERIFIED) > _MAX_VERIFIED:
+                del _VERIFIED[next(iter(_VERIFIED))]
+        else:
+            for stale in [k for k in _VERIFIED if k[0] == key[0]]:
+                _VERIFIED.discard(stale)
+            _VERIFIED.add(key)
+            while len(_VERIFIED) > _MAX_VERIFIED:
+                _VERIFIED.pop()
 
 
 def _check_digest(path: Path, sha256: str) -> None:
@@ -116,7 +148,7 @@ def _check_digest(path: Path, sha256: str) -> None:
         # The stat comes from the handle that is hashed, so the key names the bytes read, and it is taken again
         # after reading: a file changed mid-hash is checked but never cached.
         key = _stat_key(path, os.fstat(fh.fileno()), sha256)
-        if key in _VERIFIED:
+        if _is_verified(key):
             return
         digest = hashlib.sha256()
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
@@ -127,7 +159,7 @@ def _check_digest(path: Path, sha256: str) -> None:
             f"{path}: sha256 {digest.hexdigest()} is not the pinned {sha256}; delete it to download it again"
         )
     if unchanged:
-        _VERIFIED.add(key)
+        _remember_verified(key)
 
 
 def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:
@@ -147,8 +179,11 @@ def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:
         _TAGS_FILENAME: (f"{base_url}/selected_tags.csv", tags_sha256),
     }
 
+    from argus_cortex.fs import safe_join
+
     for filename, (url, sha256) in remote_files.items():
-        dest = dest_dir / filename
+        # The filename is derived from the repo. safe_join refuses one that leaves dest_dir.
+        dest = safe_join(dest_dir, filename, label="wd14 file")
         if dest.exists():
             _check_digest(dest, sha256)
         else:
@@ -160,14 +195,14 @@ class WD14Backend(LocalBackend):
 
     Model files (``<repo-name>.onnx`` + ``selected_tags.csv``) are
     auto-downloaded from HuggingFace on first use if not found locally.
-    *model_repo* (or ``WD14_MODEL_REPO``) picks the tagger; the default is
+    *model_repo* (or ``ARGUS_LENS_WD14_MODEL_REPO``) picks the tagger; the default is
     ``SmilingWolf/wd-vit-tagger-v3`` (see ``WD14_V3_REPOS``).
 
     Search order for model directory (each is checked for a ``<repo-name>/``
     subdir first, then flat):
     1. *model_dir* constructor argument (auto-downloads into
        ``<model_dir>/<repo-name>/``, never over files already there)
-    2. ``WD14_MODEL_DIR`` environment variable
+    2. ``ARGUS_LENS_WD14_MODEL_DIR`` environment variable
     3. ``~/.cache/wd14_tagger/`` for the default model, or
        ``~/.cache/wd14_tagger/<repo-name>/`` for any other (auto-downloads
        here if needed; separate dirs keep each model's tag CSV paired)
@@ -176,7 +211,6 @@ class WD14Backend(LocalBackend):
     name = "wd14"
     style = "anime"
     emits_tags = True
-    requires_gpu = False
 
     def __init__(
         self,
@@ -187,10 +221,25 @@ class WD14Backend(LocalBackend):
     ) -> None:
         """Configure the model directory, tag confidence threshold, model repo, and model registry."""
         self._model_dir = Path(model_dir) if model_dir else None
-        self._repo = model_repo or os.environ.get("WD14_MODEL_REPO") or _HF_REPO
+        self._repo = model_repo or WD14_MODEL_REPO.get() or _HF_REPO
         self._model_filename = _model_filename(self._repo)
         self.threshold = threshold
         self._registry = registry or get_default_registry()
+        self._cpu_key: str | None = None  # registry key of a loaded session that runs on the CPU
+
+    @property
+    def requires_gpu(self) -> bool:
+        """True when the session would run on CUDA, so the engine takes a GPU lease for it (ADR 0025).
+
+        A loaded session that ONNX Runtime put on the CPU needs none. Once it is evicted the next load tries CUDA
+        again, so the answer goes back to what that load would ask for.
+        """
+        if self._cpu_key == self._cache_key(self._device) and self._registry.is_cached(self._cpu_key):
+            return False
+        try:
+            return self._select_providers(self._device)[0] == "CUDAExecutionProvider"
+        except ImportError:
+            return False
 
     @property
     def model_name(self) -> str:
@@ -202,7 +251,7 @@ class WD14Backend(LocalBackend):
         dirs: list[Path] = []
         if self._model_dir:
             dirs.append(self._model_dir)
-        env_dir = os.environ.get("WD14_MODEL_DIR")
+        env_dir = WD14_MODEL_DIR.get()
         if env_dir:
             dirs.append(Path(env_dir))
         dirs.append(self._default_cache_dir())
@@ -300,26 +349,41 @@ class WD14Backend(LocalBackend):
 
         ONNX Runtime uses providers rather than torch devices. An explicit CPU
         request is honoured; otherwise CUDA is preferred when the runtime
-        actually exposes it. Deliberately torch-free so the ``[wd14-gpu]``
-        install (onnxruntime-gpu, no torch) still selects CUDA.
+        exposes it. onnxruntime-gpu lists CUDA on a host with no GPU too, so
+        for ``auto`` an installed torch that sees no card also means CPU.
+        Torch stays optional, so the ``[wd14-gpu]`` install (onnxruntime-gpu,
+        no torch) still selects CUDA. A torch that fails to import (a broken
+        CUDA library raises ``OSError``) says nothing either way.
         """
         import onnxruntime as ort
 
         if device.startswith("cpu"):
             return ["CPUExecutionProvider"]
-        if "CUDAExecutionProvider" in ort.get_available_providers():
-            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        return ["CPUExecutionProvider"]
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            return ["CPUExecutionProvider"]
+        if device == "auto":
+            try:
+                import torch
+            except (ImportError, OSError):
+                pass
+            else:
+                if not torch.cuda.is_available():
+                    return ["CPUExecutionProvider"]
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     @staticmethod
     def _device_key(device: str) -> str:
-        """Coarse cache key (``cpu`` / ``gpu``) for a device intent.
+        """Coarse cache key (``cpu`` / ``gpu`` / ``gpu:N``) for a device intent.
 
         Derived from the device string alone — no onnxruntime import — so the
-        inference entrypoint stays import-light. GPU-targeting intents
-        (``auto`` / ``cuda``) collapse to one cached session.
+        inference entrypoint stays import-light. Intents for the first card
+        (``auto`` / ``cuda`` / ``cuda:0``) collapse to one cached session; any
+        other card gets its own, since its session is pinned there.
         """
-        return "cpu" if device.startswith("cpu") else "gpu"
+        if device.startswith("cpu"):
+            return "cpu"
+        index = device.removeprefix("cuda:") if device.startswith("cuda:") else "0"
+        return "gpu" if index == "0" else f"gpu:{index}"
 
     def _cache_key(self, device: str) -> str:
         """Registry key for the cached session: device intent + model source.
@@ -329,7 +393,7 @@ class WD14Backend(LocalBackend):
         directory so two backends pointing at different models never share
         one cached session.
         """
-        model_key = str(self._model_dir) if self._model_dir else os.environ.get("WD14_MODEL_DIR") or "default"
+        model_key = str(self._model_dir) if self._model_dir else WD14_MODEL_DIR.get() or "default"
         if self._repo != _HF_REPO:
             model_key = f"{model_key}:{self._repo}"
         return f"wd14:{self._device_key(device)}:{model_key}"
@@ -337,8 +401,6 @@ class WD14Backend(LocalBackend):
     def _loader(self, device: str) -> tuple[Any, list[tuple[str, int]], str]:
         """Create the ONNX session and load the tag vocabulary from the CSV."""
         import csv
-
-        import onnxruntime as ort
 
         model_path = self._ensure_model()
         tags_path = model_path.parent / _TAGS_FILENAME
@@ -348,9 +410,29 @@ class WD14Backend(LocalBackend):
         with tags_path.open(newline="", encoding="utf-8") as fh:
             tags = [(row["name"], int(row["category"])) for row in csv.DictReader(fh)]
 
-        session = ort.InferenceSession(str(model_path), providers=self._select_providers(device))
+        session = self._session(model_path, device)
         input_name = session.get_inputs()[0].name
         return session, tags, input_name
+
+    def _session(self, model_path: Path, device: str) -> Any:
+        """Open the ONNX session, and say so when a CUDA request ends up on the CPU."""
+        import onnxruntime as ort
+
+        providers = self._select_providers(device)
+        if providers[0] != "CUDAExecutionProvider":
+            return ort.InferenceSession(str(model_path), providers=providers)
+        # The CUDA libraries come from the nvidia-* wheels torch installs, which the loader does not search.
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+        # Allocate what is asked for: the default doubles the arena, to twice the VRAM WD14 needs.
+        options: dict[str, Any] = {"arena_extend_strategy": "kSameAsRequested"}
+        if device.startswith("cuda:"):
+            options["device_id"] = int(device.removeprefix("cuda:"))
+        session = ort.InferenceSession(str(model_path), providers=[("CUDAExecutionProvider", options), providers[1]])
+        # ONNX Runtime falls back to the CPU without raising when the CUDA provider cannot load.
+        if "CUDAExecutionProvider" not in session.get_providers():
+            logger.warning("wd14_cuda_unavailable", device=device, providers=session.get_providers())
+        return session
 
     @staticmethod
     def _input_size(session: Any) -> int:
@@ -403,6 +485,9 @@ class WD14Backend(LocalBackend):
         device = self._device
         cache_key = self._cache_key(device)
         with self._acquire(cache_key, lambda: self._loader(device)) as (session, tags, input_name):
+            get_providers = getattr(session, "get_providers", None)
+            on_cpu = get_providers is not None and "CUDAExecutionProvider" not in get_providers()
+            self._cpu_key = cache_key if on_cpu else None
             img_np = self._preprocess(image, self._input_size(session))
             probs = session.run(None, {input_name: img_np})[0][0]
             if len(probs) != len(tags):

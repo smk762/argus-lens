@@ -112,6 +112,15 @@ def test_none_output_raises_rather_than_captioning_none(fake_replicate, monkeypa
         ReplicateBackend().caption_image(_img())
 
 
+@pytest.mark.parametrize("output", ["", "   ", [], iter([]), ["  ", "\n"], {"text": ""}, {"caption": "  "}])
+def test_empty_output_raises(fake_replicate, monkeypatch, output):
+    """Empty text, streams, or dict text fields raise ValueError instead of returning an empty caption."""
+    monkeypatch.setenv("REPLICATE_API_TOKEN", "t")
+    fake_replicate.output = output
+    with pytest.raises(ValueError, match="empty output"):
+        ReplicateBackend().caption_image(_img())
+
+
 def test_a_bare_model_ref_runs_pinned_to_its_latest_version(fake_replicate, monkeypatch):
     """A community model needs ``owner/name:version``: the default is resolved once, then reused."""
     monkeypatch.setenv("REPLICATE_API_TOKEN", "t")

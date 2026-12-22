@@ -257,7 +257,7 @@ def _pin_default_repo_to(monkeypatch: pytest.MonkeyPatch, model: bytes, tags: by
     commit = wd14_mod._PINNED[wd14_mod._HF_REPO][0]
     monkeypatch.setitem(wd14_mod._PINNED, wd14_mod._HF_REPO, (commit, hashlib.sha256(model).hexdigest()))
     monkeypatch.setattr(wd14_mod, "_PINNED_TAGS_SHA256", hashlib.sha256(tags).hexdigest())
-    monkeypatch.setattr(wd14_mod, "_VERIFIED", set(), raising=False)
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", {}, raising=False)
 
 
 @pytest.mark.parametrize("bad", ["model", "tags"])
@@ -331,7 +331,7 @@ def test_a_file_verified_against_one_pin_is_checked_again_against_another(
 
     from argus_lens.backends import _download
 
-    monkeypatch.setattr(wd14_mod, "_VERIFIED", set(), raising=False)
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", {}, raising=False)
     model = tmp_path / wd14_mod._MODEL_FILENAME
     model.write_bytes(b"the-model")
     wd14_mod._check_digest(model, hashlib.sha256(b"the-model").hexdigest().upper())
@@ -358,6 +358,28 @@ def test_a_file_changed_while_it_is_hashed_is_not_cached(tmp_path: Path, monkeyp
     monkeypatch.setattr(wd14_mod.os, "fstat", _moving_fstat)
     wd14_mod._check_digest(model, wd14_mod._PINNED[wd14_mod._HF_REPO][1])
     assert not wd14_mod._VERIFIED
+
+
+def test_verified_digest_cache_is_bounded_and_evicts_stale_path_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replacing a file drops its stale cache entry, and verifying many files never exceeds _MAX_VERIFIED."""
+    import hashlib
+
+    monkeypatch.setattr(wd14_mod, "_VERIFIED", {}, raising=False)
+    same = tmp_path / "model.onnx"
+    for i in range(5):
+        data = f"content-{i}".encode()
+        same.write_bytes(data)
+        wd14_mod._check_digest(same, hashlib.sha256(data).hexdigest())
+    assert len(wd14_mod._VERIFIED) == 1
+
+    for i in range(wd14_mod._MAX_VERIFIED + 10):
+        f = tmp_path / f"file-{i}.bin"
+        data = f"payload-{i}".encode()
+        f.write_bytes(data)
+        wd14_mod._check_digest(f, hashlib.sha256(data).hexdigest())
+    assert len(wd14_mod._VERIFIED) <= wd14_mod._MAX_VERIFIED
 
 
 @pytest.mark.parametrize("layout", ["default-cache", "repo-subdir"])
@@ -411,3 +433,233 @@ def test_a_model_without_its_tags_csv_in_a_callers_flat_dir_is_refused_untouched
         WD14Backend(model_dir=tmp_path)._ensure_model()
     assert fetched == []
     assert sorted(p.name for p in tmp_path.iterdir()) == [wd14_mod._MODEL_FILENAME]
+
+
+def test_download_refuses_a_filename_that_leaves_the_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repo-derived filename that climbs out of the cache is refused before anything is downloaded."""
+    from argus_cortex.fs import PathRefused
+
+    monkeypatch.setattr(wd14_mod, "_model_filename", lambda repo: "../outside.onnx")
+    monkeypatch.setattr(wd14_mod, "_digests", lambda repo: ("main", "ab" * 32, "cd" * 32))
+    calls: list[Path] = []
+
+    def _download(url, dest, **_):
+        calls.append(dest)
+        raise AssertionError(f"downloaded to {dest}")
+
+    monkeypatch.setattr("argus_lens.backends._download.stream_download", _download)
+    with pytest.raises(PathRefused):
+        wd14_mod._download_model(tmp_path, "org/model")
+    assert calls == []
+    assert not (tmp_path.parent / "outside.onnx").exists()
+
+
+class _FakeOrt:
+    """Stands in for onnxruntime: which providers the build lists, and which the session ends up with."""
+
+    def __init__(self, listed: tuple[str, ...], actual: tuple[str, ...] | None = None) -> None:
+        """*actual* is what a session reports; ONNX Runtime falls back to the CPU without raising."""
+        self.listed = list(listed)
+        self.actual = list(actual or listed)
+        self.calls: list[str] = []
+        self.providers: list[Any] = []
+
+    def get_available_providers(self) -> list[str]:
+        """The providers the build was compiled with, whether or not the host has a GPU."""
+        return self.listed
+
+    def preload_dlls(self) -> None:
+        """Record that the CUDA libraries were loaded."""
+        self.calls.append("preload")
+
+    def InferenceSession(self, path: str, providers: list[Any]) -> Any:  # noqa: N802 - onnxruntime's name
+        """Record the providers asked for."""
+        self.calls.append("session")
+        self.providers = providers
+        return SimpleNamespace(get_providers=lambda: self.actual)
+
+
+_CUDA = ("CUDAExecutionProvider", "CPUExecutionProvider")
+_CPU = ("CPUExecutionProvider",)
+
+
+def _fake_host(monkeypatch: pytest.MonkeyPatch, ort: _FakeOrt, *, has_gpu: bool | None) -> None:
+    """Install *ort*, and a torch that sees a card or not; ``None`` means torch is not installed."""
+    import sys
+
+    torch = None if has_gpu is None else SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: has_gpu))
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+
+@pytest.mark.parametrize(
+    ("listed", "has_gpu", "device", "expected"),
+    [
+        (_CUDA, True, "auto", True),
+        (_CUDA, None, "auto", True),  # [wd14-gpu]: onnxruntime-gpu without torch
+        (_CUDA, False, "auto", False),  # the GPU image on a host with no card
+        (_CUDA, True, "cpu", False),
+        (_CPU, True, "auto", False),  # CPU onnxruntime beside a GPU: no lease for CPU work
+    ],
+)
+def test_wd14_needs_the_gpu_only_when_it_would_run_on_cuda(
+    monkeypatch: pytest.MonkeyPatch, listed: tuple[str, ...], has_gpu: bool | None, device: str, expected: bool
+) -> None:
+    """``requires_gpu`` is what the engine leases by, so it follows the provider the session would get."""
+    _fake_host(monkeypatch, _FakeOrt(listed), has_gpu=has_gpu)
+    backend = WD14Backend(registry=_FakeRegistry(None))
+    backend.load(device)
+
+    assert backend.requires_gpu is expected
+
+
+def test_wd14_leaves_the_choice_to_ort_when_torch_fails_to_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A torch with a broken CUDA library raises ``OSError`` on import, which must not fail a WD14 caption."""
+    import builtins
+    import sys
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=None)
+    monkeypatch.delitem(sys.modules, "torch")
+    real_import = builtins.__import__
+
+    def _import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "torch":
+            raise OSError("libcudart.so: cannot open shared object file")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _import)
+
+    assert WD14Backend._select_providers("auto") == list(_CUDA)
+
+
+def test_wd14_keeps_a_session_per_card() -> None:
+    """A session is pinned to its card, so an engine on another card must not be handed the first one's."""
+    backend = WD14Backend(registry=_FakeRegistry(None))
+
+    assert backend._cache_key("cuda") == backend._cache_key("cuda:0") == backend._cache_key("auto")
+    assert backend._cache_key("cuda:1") != backend._cache_key("cuda")
+
+
+def test_wd14_without_torch_reports_the_model_on_the_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``[wd14-gpu]`` has no torch to ask: /health must not call a leased CUDA model a CPU one."""
+    from argus_lens.engine import ArgusLens
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=None)
+    engine = ArgusLens(backend=WD14Backend(registry=_FakeRegistry(None)))
+
+    assert engine._resolved_state() == "gpu"
+
+
+def test_wd14_takes_a_lease_through_a_hybrid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``hybrid:wd14+openai-compat`` runs WD14 on the GPU, so the pipeline needs it too, read after ``load``."""
+    from argus_lens.backends.hybrid import HybridPipeline
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=True)
+    remote = SimpleNamespace(requires_gpu=False, load=lambda device: None)
+    hybrid = HybridPipeline(WD14Backend(registry=_FakeRegistry(None)), remote)
+
+    assert hybrid.requires_gpu
+    hybrid.load("cpu")
+    assert not hybrid.requires_gpu
+
+
+@pytest.mark.parametrize("through_hybrid", [False, True])
+@pytest.mark.parametrize(("device", "has_gpu", "leases"), [("cpu", True, 0), ("cuda", False, 1)])
+def test_the_first_caption_leases_for_the_engines_device(
+    monkeypatch: pytest.MonkeyPatch, device: str, has_gpu: bool, leases: int, through_hybrid: bool
+) -> None:
+    """The lease is decided before ``load`` sets the device: a first caption judged as ``auto`` leased a GPU for a
+    CPU engine, and ran an explicit ``cuda`` one unleased when torch saw no card."""
+    import contextlib
+
+    from argus_lens.backends.hybrid import HybridPipeline
+    from argus_lens.engine import ArgusLens
+    from tests.test_eval import _StubProse
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=has_gpu)
+    monkeypatch.setattr(WD14Backend, "prefetch", lambda self: None)
+    monkeypatch.setattr(WD14Backend, "_scored_tags", lambda self, image: [("1girl", 0.9)])
+    taken: list[str] = []
+
+    class _Coordinator:
+        name = "lease"
+
+        @contextlib.contextmanager
+        def lease(self, *, caller: str, **_: Any) -> Any:
+            taken.append(caller)
+            yield
+
+    backend: Any = WD14Backend(registry=_FakeRegistry(None))
+    if through_hybrid:
+        backend = HybridPipeline(backend, _StubProse("A woman."))
+    ArgusLens(backend=backend, device=device, coordinator=_Coordinator())._infer(Image.new("RGB", (8, 8)))
+
+    assert len(taken) == leases
+
+
+def test_a_session_that_landed_on_the_cpu_takes_no_more_leases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the load that tried CUDA is leased: later captions run on the CPU and must not hold the card. An evicted
+    session is loaded again, which tries CUDA again, so that caption leases again."""
+    pytest.importorskip("numpy")
+    import contextlib
+
+    from argus_lens.engine import ArgusLens
+    from argus_lens.registry import ModelRegistry
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA), has_gpu=True)
+    monkeypatch.setattr(WD14Backend, "prefetch", lambda self: None)
+
+    class _CpuSession(_FakeSession):
+        def get_providers(self) -> list[str]:
+            return list(_CPU)
+
+    loaded = (_CpuSession([0.9]), [("1girl", 0)], "input")
+    monkeypatch.setattr(WD14Backend, "_loader", lambda self, device: loaded)
+    taken: list[int] = []
+
+    class _Coordinator:
+        name = "lease"
+
+        @contextlib.contextmanager
+        def lease(self, *, min_vram_mb: int, **_: Any) -> Any:
+            taken.append(min_vram_mb)
+            yield
+
+    registry = ModelRegistry()
+    engine = ArgusLens(backend=WD14Backend(registry=registry), coordinator=_Coordinator())
+    image = Image.new("RGB", (8, 8))
+    engine._infer(image)
+    engine._infer(image)
+    assert taken == [1500]
+    registry.clear()
+    engine._infer(image)
+    assert taken == [1500, 1500]
+
+
+def test_wd14_loads_the_cuda_libraries_before_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the preload the CUDA provider fails to load and the session is silently a CPU one."""
+    ort = _FakeOrt(_CUDA)
+    _fake_host(monkeypatch, ort, has_gpu=True)
+
+    WD14Backend(registry=_FakeRegistry(None))._session(Path("model.onnx"), "cuda:1")
+
+    assert ort.calls == ["preload", "session"]
+    assert ort.providers[0] == (
+        "CUDAExecutionProvider",
+        {"arena_extend_strategy": "kSameAsRequested", "device_id": 1},
+    )
+
+
+@pytest.mark.parametrize(("actual", "warned"), [(_CPU, True), (_CUDA, False)])
+def test_wd14_warns_when_a_cuda_session_lands_on_the_cpu(
+    monkeypatch: pytest.MonkeyPatch, actual: tuple[str, ...], warned: bool
+) -> None:
+    """A CPU fallback costs 50x per image and raises nothing, so it is logged."""
+    from structlog.testing import capture_logs
+
+    _fake_host(monkeypatch, _FakeOrt(_CUDA, actual), has_gpu=True)
+
+    with capture_logs() as logs:
+        WD14Backend(registry=_FakeRegistry(None))._session(Path("model.onnx"), "auto")
+
+    assert any(entry["event"] == "wd14_cuda_unavailable" for entry in logs) is warned

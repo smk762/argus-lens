@@ -38,12 +38,12 @@ clean:  ## Remove build artifacts
 	rm -rf $(DIST) build src/*.egg-info src/argus_lens/*.egg-info
 
 smoke: build  ## Build wheel, install in throwaway venv, smoke-test import
-	$(eval TMPVENV := $(shell mktemp -d))
-	$(UV) venv $(TMPVENV)/venv
-	$(UV) pip install --python $(TMPVENV)/venv $(DIST)/*.whl
-	$(TMPVENV)/venv/bin/python -c \
+	@tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	$(UV) venv "$$tmp/venv" && \
+	$(UV) pip install --python "$$tmp/venv" $(DIST)/*.whl && \
+	"$$tmp/venv/bin/python" -c \
 		"from argus_lens import ArgusLens, __version__; print(f'argus-lens {__version__} OK')"
-	rm -rf $(TMPVENV)
 
 docs-cli:  ## Regenerate docs/cli.md with the locked Typer (its output format varies by version)
 	$(UV) run --frozen --extra cli typer argus_lens.cli utils docs --name argus-lens --output docs/cli.md
@@ -79,9 +79,12 @@ SUPABASE_NETWORK_GUARD = $(if $(SUPABASE_NETWORK),,$(if $(filter 1,$(SUPABASE_PU
 	WARNING: SUPABASE_PUBLISH_ALL=1 publishes the stack on every interface. Its secret (service-role) key, which \
 	bypasses RLS, and the stock postgres login are reachable from every network this host is on),$(error \
 	SUPABASE_PUBLISH_ALL=1 would expose the secret key and the stock postgres login on every interface. \
-	Set SUPABASE_PUBLISH_ALL_ACK=$(SUPABASE_ACK) as well to do it anyway)),$(error \
+	Set SUPABASE_PUBLISH_ALL_ACK=$(SUPABASE_ACK) as well to do it anyway)),$(if $(SUPABASE_PUBLISH_ALL),$(error \
+	SUPABASE_PUBLISH_ALL=$(SUPABASE_PUBLISH_ALL) is not the opt-in that publishes on every interface: only \
+	SUPABASE_PUBLISH_ALL=1 does, and it still needs SUPABASE_PUBLISH_ALL_ACK=$(SUPABASE_ACK). Otherwise set \
+	SUPABASE_NETWORK.),$(error \
 	SUPABASE_NETWORK is unset, so the stack would publish its database (stock postgres login) on every interface. \
-	See the comment above supabase-start)))
+	See the comment above supabase-start))))
 
 supabase-start:  ## Start the local Supabase stack (applies supabase/migrations); needs SUPABASE_NETWORK
 	$(SUPABASE_NETWORK_GUARD)$(SUPABASE) start -x $(SUPABASE_SKIP) $(SUPABASE_NETWORK_FLAG)

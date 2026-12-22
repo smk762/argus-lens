@@ -113,9 +113,18 @@ class GrantHostUnresolvable(ConnectionError):
     """
 
 
+def _urlsplit(url: str):
+    """``urlsplit`` of *url*, treating a scheme-less ``host:port`` as an authority.
+
+    ``urlsplit`` only yields a hostname when the text has a scheme and ``//``. A bare ``gpu-box:8188`` would
+    otherwise be parsed as scheme ``gpu-box`` and no host, and then classed as routable.
+    """
+    return urlsplit(url if "://" in url else f"//{url}")
+
+
 def _host_class(url: str) -> str:
     """``'self_hosted'``, ``'routable'`` or ``'unresolvable'`` for *url*'s host (a URL without one is routable)."""
-    host = (urlsplit(url).hostname or "").lower()
+    host = (_urlsplit(url).hostname or "").lower()
     if not host:
         return "routable"
     if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
@@ -135,12 +144,16 @@ def is_self_hosted(url: str) -> bool:
 
 
 def _endpoint(url: str) -> tuple[set[str], str, int | None] | None:
-    """``(addresses, lower-cased host, port)`` of *url*, or None for a URL without a host."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if not host:
-        return None
+    """``(addresses, lower-cased host, port)`` of *url*, or None for a URL without a host or one that won't parse.
+
+    ``urlsplit`` itself raises ``ValueError`` for some malformed URLs (an unclosed IPv6 bracket,
+    ``http://[::1``), as reading the port does for a port that is no number.
+    """
     try:
+        parts = _urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if not host:
+            return None
         port = parts.port or _DEFAULT_PORTS.get(parts.scheme)
     except ValueError:
         return None
@@ -196,8 +209,20 @@ def remote_model_urls(engine: Any) -> dict[str, str]:
 
 
 def _redacted(url: str) -> str:
-    """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query."""
-    parts = urlsplit(url)
+    """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query.
+
+    ``urlsplit`` ends the host part at the first ``/``, ``?`` or ``#``, so a password holding one of them
+    unencoded (``http://user:pa/ss@host``) leaves ``user:pa`` as the host and no ``@`` to cut at, or the wrong one
+    when the user name is an email (``http://me@corp.com:pa/ss@host``). An ``@`` after the host part can't be told
+    from that, so the host is then not printed at all; nor is it for a URL that won't parse. A URL with no scheme is
+    read as ``host:port``, so its user name is not taken for the scheme.
+    """
+    try:
+        parts = _urlsplit(url)
+    except ValueError:
+        return "<unparseable url>"
+    if url.count("@") > parts.netloc.count("@"):
+        return f"{parts.scheme}://<redacted>"
     return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
 
 
@@ -285,12 +310,26 @@ def granted_url(grant: str | None, configured: str) -> str | None:
 
     iris names an Ollama by its root (``http://node:11434``); lens's clients address the OpenAI-compatible ``/v1``
     under it. A grant that carries a path of its own is used as given.
+
+    A grant with no scheme (``node:11434``) is read as ``http://node:11434``: ``urlsplit`` alone takes ``node``
+    for the scheme and ``11434`` for a path, and the grant would come back unchanged, as no URL at all. A grant
+    that is still not an http(s) URL with a host is logged and answers None, so the call goes to the configured
+    URL rather than to an address that can't be called.
     """
-    if not grant:
+    if not grant or not grant.strip():
         return None
-    parts = urlsplit(grant.strip())
+    given = grant.strip()
+    absolute = given if "://" in given else f"http://{given}"
+    try:
+        parts = urlsplit(absolute)
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        usable = False
+    if not usable:
+        logger.warning("remote_grant_unusable", reason="the granted base_url is not an http(s) URL with a host")
+        return None
     if parts.path not in ("", "/"):
-        return grant.strip().rstrip("/")
+        return absolute.rstrip("/")
     return f"{parts.scheme}://{parts.netloc}{urlsplit(configured).path}".rstrip("/")
 
 
@@ -427,7 +466,12 @@ def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority:
                     detail="argus-iris could not be reached, so this call runs unleased at its configured URL: "
                     "iris doesn't see it and may grant the same GPU to another tenant (ADR 0017)",
                 )
-            url = granted_url(getattr(grant, "base_url", None), base_url)
+            granted = getattr(grant, "base_url", None)
+            url = granted_url(granted, base_url)
+            if url is None and granted and granted.strip():
+                # An unusable grant (logged by granted_url) names no Ollama this call will use: hand it back, rather
+                # than hold a GPU iris placed it on while the call runs at the configured URL.
+                held.close()
             where = _host_class(url) if url is not None else "self_hosted"
             if url is not None and where == "unresolvable":
                 # Not the same as a public address: the grant may well be a LAN GPU whose name lens's resolver

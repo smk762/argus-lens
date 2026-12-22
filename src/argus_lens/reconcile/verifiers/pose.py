@@ -4,7 +4,7 @@ A captioner says "sitting" for someone standing as readily as it gets a colour w
 measures whole-body keypoints and, since its wire 1.1, labels each person's stance from their geometry. Lens reads the
 primary person's ``labels.stance`` and maps it onto its own posture words through :data:`STANCE_RULES`. It never
 re-derives a label from keypoints and never imports argus-puppet: the call is HTTP, through
-:func:`argus_cortex.net.fetch`, to ``LENS_POSE_URL`` and nowhere else.
+:func:`argus_cortex.net.fetch`, to ``ARGUS_LENS_POSE_URL`` and nowhere else.
 
 The verifier only ever confirms, corrects or drops a posture word the caption already has. It abstains (``None``)
 whenever the measurement cannot judge: a 1.0 server (no ``labels``), nobody or several people in the image, an
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -30,6 +29,7 @@ from urllib.parse import urlsplit
 import structlog
 from argus_cortex.peers import peer_env, peer_url
 
+from argus_lens.declared import POSE_TIMEOUT_S, POSE_URL
 from argus_lens.priority import sibling_priority
 from argus_lens.reconcile.types import Verdict
 
@@ -40,9 +40,9 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-POSE_URL_ENV = "LENS_POSE_URL"  # argus-puppet's origin, e.g. http://puppet:8220; no default host
-POSE_PEER = "puppet"  # cortex's peer name: the suite-wide ARGUS_PUPPET_URL is read after LENS_POSE_URL
-POSE_TIMEOUT_ENV = "LENS_POSE_TIMEOUT_S"  # per-read timeout of one pose call, seconds
+POSE_URL_ENV = POSE_URL.name  # argus-puppet's origin, e.g. http://puppet:8220; no default host
+POSE_PEER = "puppet"  # cortex's peer name: the suite-wide ARGUS_PUPPET_URL is read after ARGUS_LENS_POSE_URL
+POSE_TIMEOUT_ENV = POSE_TIMEOUT_S.name  # per-read timeout of one pose call, seconds
 DEFAULT_TIMEOUT_S = 30.0
 MAX_REPLY_BYTES = 8 * 1024 * 1024  # a PoseResult for puppet's 20-person cap is well under this
 RETRIES_ON_BUSY = 2  # puppet answers 503 + Retry-After while its inference slots or GPU lease are taken
@@ -97,18 +97,18 @@ class PoseCheckFailed(RuntimeError):
 
 
 def pose_url_from_env() -> str | None:
-    """argus-puppet's URL: ``LENS_POSE_URL``, then the suite-wide ``ARGUS_PUPPET_URL``, or ``None`` when neither is set.
+    """argus-puppet's URL: ``ARGUS_LENS_POSE_URL``, then the suite-wide ``ARGUS_PUPPET_URL``, or ``None`` when neither is set.
 
     Resolved by :func:`argus_cortex.peers.peer_url`, so each name is read from the environment and then the suite
     file. A blank value falls through to the next name and ``off`` stops there (no pose check). A value that is not
     an absolute http(s) URL raises :class:`~argus_cortex.peers.PeerRefused`, naming the variable.
     """
-    return peer_url(POSE_PEER, POSE_URL_ENV)
+    return peer_url(POSE_PEER, POSE_URL.name, *POSE_URL.aliases)
 
 
 def pose_timeout_from_env() -> float:
-    """The per-read timeout from ``LENS_POSE_TIMEOUT_S``; a missing, non-numeric or non-positive value is 30."""
-    raw = os.environ.get(POSE_TIMEOUT_ENV, "").strip()
+    """The per-read timeout from ``ARGUS_LENS_POSE_TIMEOUT_S``; a missing, non-numeric or non-positive value is 30."""
+    raw = POSE_TIMEOUT_S.get() or ""
     try:
         value = float(raw) if raw else DEFAULT_TIMEOUT_S
     except ValueError:
@@ -263,7 +263,7 @@ def judge(stance: str | None, dispute: AttributeDispute) -> str | None:
 class PoseVerifier:
     """Answer ``pose`` disputes and ``posture`` claims from argus-puppet's stance label; abstain on everything else.
 
-    The URL is ``LENS_POSE_URL`` (never a request's); building without it raises ``ValueError``. *client* is anything
+    The URL is ``ARGUS_LENS_POSE_URL`` (never a request's); building without it raises ``ValueError``. *client* is anything
     with :meth:`PuppetClient.pose`, for tests. The ``X-Argus-Priority`` sent is lens's own for the caption in hand
     (:data:`argus_lens.priority.sibling_priority`): ``interactive`` for one image, ``batch`` for a multi-image job.
     """

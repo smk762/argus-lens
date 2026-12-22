@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import os
+import math
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -18,9 +18,27 @@ from typing import Any
 
 import structlog
 
+from argus_lens.declared import MODEL_IDLE_SECONDS
+
 logger = structlog.get_logger()
 
-_DEFAULT_IDLE_SECONDS = float(os.environ.get("ARGUS_MODEL_IDLE_SECONDS", "300"))
+
+def _parse_idle_seconds(raw: str | None, default: float = 300.0) -> float:
+    """Parse ``ARGUS_LENS_MODEL_IDLE_SECONDS``, falling back to *default* on invalid, non-finite, or negative values."""
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("invalid_model_idle_seconds", value=raw, fallback=default)
+        return default
+    if not math.isfinite(value) or value < 0:
+        logger.warning("invalid_model_idle_seconds", value=raw, fallback=default)
+        return default
+    return value
+
+
+_DEFAULT_IDLE_SECONDS = _parse_idle_seconds(MODEL_IDLE_SECONDS.get())
 
 
 def _move_to_cpu(obj: Any) -> None:
@@ -114,7 +132,7 @@ class ModelRegistry:
     """
 
     def __init__(self, idle_seconds: float | None = None) -> None:
-        """Initialise an empty cache; *idle_seconds* defaults to ``ARGUS_MODEL_IDLE_SECONDS``."""
+        """Initialise an empty cache; *idle_seconds* defaults to ``ARGUS_LENS_MODEL_IDLE_SECONDS``."""
         self._models: dict[str, _Entry] = {}
         self._loading: dict[str, _Load] = {}
         self._lock = threading.Lock()

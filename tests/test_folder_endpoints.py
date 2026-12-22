@@ -143,10 +143,18 @@ def test_caption_folder_rejects_path_outside_root(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     _png(root / "01.jpg")
     _png(outside / "02.jpg")
+    assert outside.is_dir()
+    assert (root / "../outside").resolve() == outside.resolve()
 
     client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(root)))
-    assert client.post("/caption/folder", json={"folder": str(outside)}).status_code == 400
-    assert client.post("/caption/folder", json={"folder": "../outside"}).status_code == 400
+    resp_abs = client.post("/caption/folder", json={"folder": str(outside)})
+    assert resp_abs.status_code == 400
+    assert "outside the configured source root" in resp_abs.json()["detail"]
+
+    resp_rel = client.post("/caption/folder", json={"folder": "../outside"})
+    assert resp_rel.status_code == 400
+    assert "escapes the source root" in resp_rel.json()["detail"]
+
     assert not (outside / "02.txt").exists()
 
 
@@ -301,6 +309,16 @@ def test_folders_browse(tmp_path: Path) -> None:
     assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
 
 
+def test_folders_browse_answers_with_the_confined_relative_path(tmp_path: Path) -> None:
+    """The path in the answer is the directory under the root, not the raw query (``..`` included)."""
+    _png(tmp_path / "personA" / "01.jpg")
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
+    body = client.get("/folders", params={"path": "personA/../personA"}).json()
+    assert body["path"] == "personA"
+    assert body["parent"] == ""
+    assert client.get("/folders", params={"path": "../../etc"}).status_code == 400
+
+
 def test_folders_browse_discloses_no_absolute_server_path(tmp_path: Path) -> None:
     """GET /folders answers with root-relative paths only: neither the root nor any folder's absolute path."""
     _png(tmp_path / "personA" / "sub" / "01.jpg")
@@ -352,3 +370,27 @@ def test_folders_browse_skips_unreadable_subfolder(tmp_path: Path, monkeypatch: 
     resp = client.get("/folders")
     assert resp.status_code == 200, resp.text
     assert [f["name"] for f in resp.json()["folders"]] == ["ok"]
+
+
+def test_resolved_inside_does_not_return_a_path_the_check_did_not_see(tmp_path: Path, monkeypatch) -> None:
+    """A second resolve that lands outside the root is not returned: the checked path is the one used."""
+    from argus_lens import server
+
+    root = tmp_path / "root"
+    root.mkdir()
+    inside = root / "photo.jpg"
+    inside.write_bytes(b"y")
+    outside = tmp_path / "secret"
+    outside.write_bytes(b"n")
+    if hasattr(server, "is_within"):
+        # The old check trusts is_within, then resolves again. Force that second path outside.
+        monkeypatch.setattr(server, "is_within", lambda *_args, **_kwargs: True)
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, *args, **kwargs):
+        if self == inside:
+            return outside
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert server._resolved_inside(root, inside) is None

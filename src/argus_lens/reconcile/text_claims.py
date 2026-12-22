@@ -170,7 +170,17 @@ def _fold(text: str) -> str:
 
 
 def _tokens(text: str) -> list[str]:
-    """Lower-cased alphanumeric tokens ("N.Y." -> "ny")."""
+    """Lower-cased alphanumeric tokens ("N.Y." -> "ny").
+
+    Words are split on whitespace only. Punctuation inside a word is removed, not split on, so a hyphen or an
+    apostrophe joins its halves: "Coca-Cola" is ``cocacola``, "72801-H" is ``72801h`` and "Joe's" is ``joes``.
+    That is on purpose. A claim spelled the other way still matches, because :func:`is_confirmed` also reads a
+    word across whole tokens ("cocacola" over ``coca``, ``cola``) and a claim of several words whole ("coca
+    cola" in "COCA-COLA"). Splitting on the hyphen instead would turn the misread "72801-H" into a ``72801``
+    close enough to confirm "72804 H". The one spelling this leaves unread is a compound of three letters or
+    fewer against its spaced form ("A-Z" against "A Z"): a short token must match exactly, so that claim is
+    neither confirmed nor contradicted.
+    """
     return [t for t in (re.sub(r"[^\w]", "", w).lower() for w in text.split()) if t]
 
 
@@ -215,8 +225,8 @@ def is_confirmed(claim: str, transcript: str) -> bool:
     """True when every significant word of *claim* appears (fuzzily) in *transcript*.
 
     Titles ("Professor") don't count: the name is the claim. A short token
-    (three letters or fewer) must match exactly; longer ones may differ by OCR
-    noise. A word OCR split ("BECQ UEREL") still matches across its pieces, but
+    (three letters or fewer in claim or transcript) must match exactly; longer
+    ones may differ by OCR noise. A word OCR split ("BECQ UEREL") still matches across its pieces, but
     never inside a longer token ("Paul" is not read in "Paulson"). Words OCR ran
     together ("HENRIBECQUEREL") match because a claim of two or more words also
     matches whole with spaces and punctuation removed (``normalize_text``), so
@@ -240,7 +250,13 @@ def is_confirmed(claim: str, transcript: str) -> bool:
     for word in words:
         if word in read or (len(word) > 3 and _spans_tokens(word, read)):
             continue
-        if len(word) > 3 and any(SequenceMatcher(None, word, r).ratio() >= _MATCH_RATIO for r in read):
+        # A short token must not confirm a longer name ("pau" is not "Paul"): the ratio
+        # favours the short string. One dropped or extra OCR character on a longer token
+        # still may; a different length by more than that never does.
+        if len(word) > 3 and any(
+            len(r) > 3 and abs(len(r) - len(word)) <= 1 and SequenceMatcher(None, word, r).ratio() >= _MATCH_RATIO
+            for r in read
+        ):
             continue
         return False
     return True
@@ -266,9 +282,12 @@ def is_contradicted(claim: str, transcript: str) -> bool:
     if seen:
         return True  # some words read, the claim as a whole not: the reader saw it and read it differently
     read = _tokens(_fold(transcript))
+    # A word that sits whole inside any token ("Kodak" in "KODAKFILM") is not a near miss, even when
+    # another token is close ("KODAX"). The check is on the word, not on each token on its own.
     return any(
         len(w) >= _NEAR_MISS_MIN_LEN
-        and any(w not in r and SequenceMatcher(None, w, r).ratio() >= _NEAR_MISS_RATIO for r in read)
+        and not any(w in r for r in read)
+        and any(SequenceMatcher(None, w, r).ratio() >= _NEAR_MISS_RATIO for r in read)
         for w in words
     )
 

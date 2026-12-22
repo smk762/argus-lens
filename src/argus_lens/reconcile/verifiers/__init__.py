@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING
 
+from argus_lens.declared import TEXT_VERIFIER
 from argus_lens.reconcile.verifiers.florence import FlorenceGroundingVerifier
 from argus_lens.reconcile.verifiers.molmo import MolmoVerifier
 from argus_lens.reconcile.verifiers.ocr import OCR_URL_ENV, OcrVerifier, ocr_url_from_env
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 VERIFIER_NAMES: tuple[str, ...] = ("tag-prior", "openai-compat", "florence", "molmo", "ocr", "pose")
 TEXT_READER_NAMES: tuple[str, ...] = ("ocr", "florence", "openai-compat", "molmo")  # verifiers that read text
-TEXT_VERIFIER_ENV = "LENS_TEXT_VERIFIER"  # which reader checks text claims; overridden by --text-verifier
+TEXT_VERIFIER_ENV = TEXT_VERIFIER.name  # which reader checks text claims; overridden by --text-verifier
 
 
 def build_verifier(
@@ -43,22 +43,22 @@ def build_verifier(
     (defaults target Ollama); ``florence`` and ``molmo`` load local models on
     first use. *device* defaults to ``"cpu"`` (Florence-2-base runs there; pass
     ``"cuda"`` for GPU / Molmo). ``ocr`` is argus-retina's OCR server at
-    *ocr_url* (or ``LENS_OCR_URL``) and answers only text claims. ``pose`` is
-    argus-puppet at ``LENS_POSE_URL`` (env only) and answers only posture.
+    *ocr_url* (or ``ARGUS_LENS_OCR_URL``) and answers only text claims. ``pose`` is
+    argus-puppet at ``ARGUS_LENS_POSE_URL`` (env only) and answers only posture.
 
-    The text reader is *text_verifier*, else ``LENS_TEXT_VERIFIER``, else
+    The text reader is *text_verifier*, else ``ARGUS_LENS_TEXT_VERIFIER``, else
     ``ocr`` when an OCR URL is configured, else *name* itself. A reader other
     than *name* gets the text claims first; when it fails, *name* reads them
     if it can (``tag-prior`` can't), so the check is not skipped. Unknown names
     raise ``ValueError``.
 
-    With ``LENS_POSE_URL`` set, posture goes to argus-puppet first
+    With ``ARGUS_LENS_POSE_URL`` set, posture goes to argus-puppet first
     (:class:`PoseRoutingVerifier`): ``posture`` claims to it alone, ``pose``
     disputes to it and, when it abstains, to the verifier built above. Unset,
     nothing changes.
     """
     ocr_url = (ocr_url or "").strip() or ocr_url_from_env()
-    text = (text_verifier or os.environ.get(TEXT_VERIFIER_ENV, "")).strip().lower() or ("ocr" if ocr_url else "")
+    text = (text_verifier or TEXT_VERIFIER.get() or "").strip().lower() or ("ocr" if ocr_url else "")
     main = _build_one(name, base_url=base_url, model_id=model_id, api_key=api_key, device=device, ocr_url=ocr_url)
     if not text or text == main.name:
         return _with_pose(main, main)
@@ -73,7 +73,7 @@ def build_verifier(
 
 
 def _with_pose(verifier: AttributeVerifier, main: AttributeVerifier) -> AttributeVerifier:
-    """Route posture to argus-puppet ahead of *verifier* when ``LENS_POSE_URL`` is set and *main* isn't puppet."""
+    """Route posture to argus-puppet ahead of *verifier* when ``ARGUS_LENS_POSE_URL`` is set and *main* isn't puppet."""
     if getattr(main, "reads_pose", False) or not pose_url_from_env():
         return verifier
     return PoseRoutingVerifier(verifier, PoseVerifier())

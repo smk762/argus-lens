@@ -416,6 +416,30 @@ def test_load_photos_takes_file_names_literally_and_a_refetched_url_once(tmp_pat
     assert [photo["path"] for photo in photos] == [str(images / "people" / "portrait [1].jpg")]
 
 
+@pytest.mark.parametrize("category", ["..", "../elsewhere", "/abs"])
+def test_load_photos_refuses_a_category_outside_the_images_folder(tmp_path: Path, category: str) -> None:
+    """quarry's category names a folder under images: one that leaves it is refused, not searched (pack e9af9d8875)."""
+    import sqlite3
+
+    import caption_fixture
+
+    images = tmp_path / "images"
+    images.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "p.jpg").write_bytes(b"x")
+    selection = tmp_path / "selection.json"
+    item = {"url": "https://x/1", "id": "p1", "licence": "CC0", "collection": "c"}
+    selection.write_text(json.dumps([{"topic": "t", "category": "identity", "items": [item]}]))
+    db_path = tmp_path / "quarry.db"
+    db = sqlite3.connect(db_path)
+    db.execute("CREATE TABLE photographs (remote_url, filename, sha256, category, status)")
+    db.execute("INSERT INTO photographs VALUES ('https://x/1', 'p.jpg', 'aa', ?, 'complete')", (category,))
+    db.commit()
+    db.close()
+    with pytest.raises(SystemExit, match="category"):
+        caption_fixture.load_photos(selection, db_path, images)
+
+
 # --- audit fixes: SQL extraction, write detection, resuming ---
 
 
@@ -475,6 +499,31 @@ def test_main_refuses_to_resume_another_models_runs(tmp_path: Path, monkeypatch:
     with pytest.raises(SystemExit, match="different setup"):
         run_eval.main()
     assert json.loads((out / "config.json").read_text())["model"] == "model-a"  # the record is not overwritten
+
+
+def test_main_rejects_unknown_task_ids(tmp_path: Path, monkeypatch) -> None:
+    """An unknown id in --tasks exits with an error instead of silently running zero tasks."""
+    out = tmp_path / "run"
+    argv = [
+        "run_eval",
+        "--provider",
+        "anthropic",
+        "--model",
+        "model-a",
+        "--tasks",
+        "no_such_task",
+        "--cap",
+        "1",
+        "--out",
+        str(out),
+        "--mcp-url",
+        "http://stack/mcp",
+        "--db-url",
+        "postgresql://stack",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match="Unknown task id"):
+        run_eval.main()
 
 
 def test_a_cut_off_last_record_is_dropped_so_the_eval_resumes(tmp_path: Path) -> None:
@@ -591,6 +640,24 @@ def _install_runs_rewrite_guard(monkeypatch: pytest.MonkeyPatch, cut_at: int) ->
     monkeypatch.setattr(os, "truncate", _cut_only)
     if hasattr(os, "ftruncate"):
         monkeypatch.setattr(os, "ftruncate", _no_ftruncate)
+    # os.open is not builtins.open: O_TRUNC or O_CREAT on runs.jsonl would wipe it without the guard seeing it.
+    real_os_open = os.open
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+
+    def _guarded_os_open(path, flags, *args, **kwargs):
+        if flags & write_flags and Path(path).name == "runs.jsonl":
+            raise AssertionError(f"{path} was opened for rewriting (flags={flags!r})")
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _guarded_os_open)
+    real_fdopen = os.fdopen
+
+    def _guarded_fdopen(fd, mode="r", *args, **kwargs):
+        if _open_mode_rewrites(mode):
+            raise AssertionError(f"fd {fd} was opened for rewriting ({mode!r})")
+        return real_fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", _guarded_fdopen)
 
 
 def test_the_repair_cuts_the_file_in_place_and_never_rewrites_it(tmp_path: Path, monkeypatch) -> None:
@@ -633,6 +700,10 @@ def test_rewrite_guard_blocks_update_modes_so_inplace_overwrites_fail(tmp_path: 
     if hasattr(os, "ftruncate"):
         with pytest.raises(AssertionError, match="ftruncated for rewriting"):
             os.ftruncate(0, cut_at)
+    with pytest.raises(AssertionError, match="opened for rewriting"):
+        os.open(runs, os.O_WRONLY | os.O_TRUNC)
+    with pytest.raises(AssertionError, match="opened for rewriting"):
+        os.fdopen(0, "w")
     with open(runs, "rb") as handle, pytest.raises(AssertionError, match="file object truncate"):
         handle.truncate(cut_at)
     assert not _open_mode_rewrites("rb")
@@ -705,3 +776,20 @@ def test_the_eval_reads_argus_lens_own_key_first_and_warns_on_the_shared_one(mon
     monkeypatch.setenv("LENS_GEMINI_API_KEY", "own")
     assert prov.api_key("gemini") == "own"
     assert capsys.readouterr().err == ""
+
+
+def test_local_images_picks_deterministic_path_and_warns_on_duplicates(tmp_path: Path, capsys, monkeypatch) -> None:
+    """Duplicate-content files keep the first sorted path regardless of rglob order and warn on stderr."""
+    pytest.importorskip("supabase")
+    import load_fixture
+    from argus_cortex.hashing import sha256_hex
+
+    payload = b"same-image-bytes"
+    a = tmp_path / "a.jpg"
+    b = tmp_path / "b.jpg"
+    a.write_bytes(payload)
+    b.write_bytes(payload)
+    monkeypatch.setattr(Path, "rglob", lambda self, pattern: iter([b, a]))
+    result = load_fixture.local_images(tmp_path)
+    assert result == {sha256_hex(payload): a}
+    assert "duplicate content" in capsys.readouterr().err

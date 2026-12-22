@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import re
 from typing import Any
 from unittest import mock
 
@@ -25,10 +26,19 @@ WHITESPACE = st.text(" \t\r\n\x0b\x0c", max_size=3)
 
 
 def recased(word: str) -> st.SearchStrategy[str]:
-    """*word* in every mix of upper and lower case."""
+    """*word* (ASCII only, so case mapping is one-to-one) in every mix of upper and lower case."""
+    if not word.isascii():
+        raise ValueError(f"recased() requires an ASCII word (got {word!r})")
     return st.lists(st.booleans(), min_size=len(word), max_size=len(word)).map(
         lambda ups: "".join(c.upper() if up else c.lower() for c, up in zip(word, ups, strict=True))
     )
+
+
+def test_recased_rejects_non_ascii_words() -> None:
+    """Non-ASCII characters whose case mapping expands length (e.g. ß, İ) are refused."""
+    for word in ("ß", "İ"):
+        with pytest.raises(ValueError, match="ASCII"):
+            recased(word)
 
 
 # ── inline images (/v1 chat completions) ────────────────────────────────────
@@ -133,23 +143,29 @@ def test_an_inline_image_round_trips_through_a_data_uri(before: list[dict], payl
 
 @given(payload=st.binary(min_size=1, max_size=120), data=st.data())
 def test_an_inline_image_over_the_cap_is_413(payload: bytes, data: Any) -> None:
-    """Bytes up to the cap round-trip; past it (rounded up to a whole base64 group) the answer is 413, undecoded."""
+    """Bytes up to the decoded cap round-trip; past it the answer is 413.
+
+    The character budget rounds the cap up to a whole base64 group, so a payload in ``(cap, whole_groups]``
+    still fits that budget. It is refused on the decoded size. Only a payload past the character budget is
+    refused before a decoded copy is allocated.
+    """
     compat = _compat()
     cap = data.draw(st.integers(1, len(payload) + 6), label="cap")
     part = {"type": "image_url", "image_url": {"url": data.draw(data_uris(payload))}}
-    whole_groups = 3 * ((cap + 2) // 3)  # the cap is checked on the base64 text, which counts in groups of 3 bytes
+    whole_groups = 3 * ((cap + 2) // 3)  # the character budget, which counts in groups of 3 bytes
     with (
         mock.patch.object(compat, "MAX_IMAGE_BYTES", cap),
         mock.patch.object(compat, "_MAX_B64_CHARS", 4 * ((cap + 2) // 3)),
         mock.patch.object(compat.base64, "b64decode", wraps=base64.b64decode) as decode,
     ):
-        if len(payload) <= whole_groups:
+        if len(payload) <= cap:
             assert compat._extract_image_bytes([part]) == payload
             return
         with pytest.raises(Exception) as refused:  # noqa: B017 - _refusal checks the type and the envelope
             compat._extract_image_bytes([part])
         assert _refusal(refused.value) == (413, "image_too_large")
-        assert not decode.called, "an oversized image is refused before its decoded copy is allocated"
+        if len(payload) > whole_groups:
+            assert not decode.called, "an oversized image is refused before its decoded copy is allocated"
 
 
 @given(before=image_free_parts, url=remote_urls, after=content_lists)
@@ -248,6 +264,14 @@ def test_detecting_text_claims_never_raises_and_never_repeats_a_claim(prose: str
     claims = detect_text_claims(prose)
     assert all(isinstance(c, str) and c.strip() for c in claims)
     assert len({c.casefold() for c in claims}) == len(claims)
+    # Inside means on word boundaries, in any case: "Ann" is not inside "Joanne".
+    inside = [
+        (inner, outer)
+        for inner in claims
+        for outer in claims
+        if inner is not outer and re.search(rf"(?<!\w){re.escape(inner)}(?!\w)", outer, re.IGNORECASE)
+    ]
+    assert not inside
 
 
 QUOTE_FREE = [word for word in CLAIM_WORD_LIST if not set(word) & set("\"“”'‘’")]
@@ -304,20 +328,53 @@ def test_reading_more_text_never_unconfirms_a_claim(claim: str, spelling: Any, m
 
 
 def _is_kept_sentences(result: str, sentences: tuple[str, ...]) -> bool:
-    """Whether *result* is one or more of *sentences*, in order, with whitespace (and only that) between them."""
+    """Whether *result* is one or more of *sentences*, in order, with whitespace (and only that) between them.
+
+    Whitespace that a sentence already carries counts as the gap, so ``"A" + " B"`` and ``"A " + "B"`` are kept.
+    Stripping the gap first would eat that whitespace and reject both. A gap that is not whitespace, or
+    whitespace left after the last sentence, is not a sentence and is refused.
+    """
 
     @functools.cache
-    def from_here(at: int, i: int) -> bool:
-        """Whether ``result[at:]`` is whitespace, then some of sentences ``i`` onwards (or nothing at all)."""
+    def from_here(at: int, i: int, prev_has_ws: bool) -> bool:
+        """Whether ``result[at:]`` is some of sentences ``i`` onwards (or nothing at all)."""
         if at == len(result):
             return True
-        rest = result[at:].lstrip()
-        if not rest or rest == result[at:] or i == len(sentences):
-            return False  # trailing whitespace, two sentences run together, or text that is no sentence
-        took = rest.startswith(sentences[i]) and from_here(len(result) - len(rest) + len(sentences[i]), i + 1)
-        return took or from_here(at, i + 1)
+        if i == len(sentences):
+            return False  # text left over that is no sentence, including trailing whitespace
+        if from_here(at, i + 1, prev_has_ws):
+            return True  # this sentence was not kept; a later one may be
+        sentence = sentences[i]
+        if not sentence:
+            return False
+        pos = at
+        while pos < len(result) and result[pos].isspace():
+            pos += 1
+        starts = [start for start in (at, pos) if result.startswith(sentence, start)]
+        for start in dict.fromkeys(starts):
+            gap = result[at:start]
+            if gap and not gap.isspace():
+                continue
+            if not gap and not prev_has_ws and not sentence[0].isspace():
+                continue  # two sentences run together, and neither carries the whitespace
+            if from_here(start + len(sentence), i + 1, sentence[-1].isspace()):
+                return True
+        return False
 
-    return any(result.startswith(first) and from_here(len(first), i + 1) for i, first in enumerate(sentences) if first)
+    return any(
+        result.startswith(first) and from_here(len(first), i + 1, first[-1].isspace())
+        for i, first in enumerate(sentences)
+        if first
+    )
+
+
+def test_kept_sentences_keep_whitespace_a_sentence_already_carries() -> None:
+    """A sentence's own leading or trailing whitespace is the gap; stripping it first rejects a real match."""
+    assert _is_kept_sentences("A B", ("A", " B"))
+    assert _is_kept_sentences("A B", ("A ", "B"))
+    assert _is_kept_sentences("A B", ("A", "B"))
+    assert not _is_kept_sentences("AB", ("A", "B"))
+    assert not _is_kept_sentences("A B ", ("A", "B"))
 
 
 @given(prose=prose_texts, data=st.data())

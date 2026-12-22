@@ -7,6 +7,7 @@ Create an API key in Immich under Account Settings -> API Keys, then:
 ```python
 from argus_lens import ArgusLens
 from argus_lens.connectors import ImmichSink, ImmichSource
+from argus_lens.connectors.immich import LENS_TAG
 
 IMMICH_URL = "http://immich.local:2283"
 API_KEY = "..."
@@ -17,12 +18,30 @@ engine = ArgusLens(backend="hybrid")
 
 # Pass `since` (ISO 8601) to only process assets changed after your last run.
 for ref in source.list_assets(since="2026-07-01T00:00:00Z"):
+    # Keep a description a person wrote: replace only an empty one or one lens wrote (tagged `argus-lens`).
+    state = source.asset_state(ref)
+    if state["description"] and LENS_TAG not in state["tags"]:
+        continue
     result = engine.caption(source.fetch_image(ref))
     keywords = [t.strip() for t in result.raw_tags.split(",") if t.strip()]
-    sink.write(ref, keywords=keywords, description=result.caption_variants["training_prose"])
+    # training_prose is the sentence caption. A tagger-only backend has no prose, and
+    # training_prose then falls back to the shuffled training list: use identity instead.
+    variants = result.caption_variants
+    description = (
+        variants["identity"]
+        if variants["training_prose"] == variants.get("training")
+        else variants["training_prose"]
+    )
+    # Captioning takes a while: re-check right before writing so a person's edit isn't overwritten.
+    state = source.asset_state(ref)
+    if state["description"] and LENS_TAG not in state["tags"]:
+        continue
+    # The tag marks the description as lens's, so the next run may replace it.
+    marker = [LENS_TAG] if description else []
+    sink.write(ref, keywords=[*keywords, *marker], description=description)
 ```
 
-Keywords are upserted as Immich tags (existing tags are reused) and attached to the asset; the description lands in the asset's description field, both searchable in the Immich UI. `ImmichSink.write` replaces the description it is given an asset for: check `ImmichSource.asset_state(ref)` first if a person's description must be kept, as the server does (below). Tag writes are idempotent.
+Keywords are upserted as Immich tags (existing tags are reused) and attached to the asset; the description lands in the asset's description field, both searchable in the Immich UI. The loop does what the server's default `refresh` mode does (below). `ImmichSink.write` itself checks nothing: it replaces the description of any asset it is given, so drop the `asset_state` check only to overwrite every description, a person's included (`overwrite`). Tag writes are idempotent.
 
 ## Captioning from the server
 
@@ -43,6 +62,8 @@ you pick ([ADR 0024](adr/0024-write-prose-as-the-immich-description.md)).
 | `overwrite` | Every asset | Replacing everything, a person's descriptions included |
 
 Lens tells its own descriptions apart by the Immich tag `argus-lens`, which it attaches with every description it writes (you can also filter on it in Immich). An asset that is left alone comes back as a `skipped` line with the reason, before any captioning, and the final line counts them. If lens can't read an asset's current description, it writes nothing to that asset.
+
+A caption takes a while, so lens reads the description again just before writing (except under `overwrite`). One that appeared meanwhile, or lost its `argus-lens` tag, is kept: the line is `skipped` and still carries the computed caption. A failed second read writes nothing.
 
 Two things to know:
 

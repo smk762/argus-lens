@@ -7,7 +7,7 @@
 #            Use "server,openai,replicate" for a light cloud-only image.
 #   VERSION  build version (.git is excluded from the context, so hatch-vcs
 #            cannot infer it — we pretend via setuptools-scm).
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 # eMudhra/emSign (discuss.python.org/t/109576): refresh Debian's trust store and
 # distrust emSign ECC Root CA - G3 plus the Comodo AAA cross-sign root. Unaffected
@@ -42,7 +42,7 @@ PY
 
 WORKDIR /app
 
-ARG EXTRAS=server,local,openai,replicate,lineage
+ARG EXTRAS=server,local-gpu,openai,replicate,lineage
 ARG VERSION=0.0.0
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
@@ -63,5 +63,7 @@ USER lens
 
 EXPOSE 8100
 # Folder browsing/captioning is confined to this root — mount your images here.
+# The old name on purpose: ARGUS_LENS_SOURCE_PATH is read first, so an image default under that name would
+# override a `-e LENS_SOURCE_PATH=...` from before the rename.
 ENV LENS_SOURCE_PATH=/data
 CMD ["argus-lens", "serve", "--host", "0.0.0.0", "--port", "8100", "--cors"]

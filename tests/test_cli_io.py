@@ -39,8 +39,8 @@ def test_caption_output_writes_the_named_file(tmp_path, monkeypatch):
     assert f"Exported to {out}" in res.output
 
 
-def test_caption_output_with_a_directory_is_refused_not_ignored(tmp_path, monkeypatch):
-    """-o on a directory was dropped while the command reported success: it is a usage error before any model."""
+def test_caption_directory_input_with_output_is_refused_not_ignored(tmp_path, monkeypatch):
+    """-o with a directory as the input was dropped while the command reported success: it is a usage error before any model."""
 
     def _no_engine(**_kwargs):
         raise AssertionError("no engine should be built")
@@ -54,6 +54,51 @@ def test_caption_output_with_a_directory_is_refused_not_ignored(tmp_path, monkey
     plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())  # CI renders rich colour
     assert "single image" in plain
     assert not out.exists()
+
+
+def test_caption_output_naming_a_directory_is_refused(tmp_path, monkeypatch):
+    """-o that names an existing directory is a usage error before any model, not a crash after one."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    outdir = tmp_path / "outdir"
+    outdir.mkdir()
+    res = CliRunner().invoke(app, ["caption", str(image), "-f", "jsonl", "-o", str(outdir), "--no-refine"])
+    assert res.exit_code == 2  # click's usage error
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())
+    assert "names a directory" in plain
+
+
+def test_caption_output_refuses_to_overwrite_existing_file_without_flag(tmp_path, monkeypatch):
+    """Single-image --output refuses to overwrite an existing file unless --overwrite is passed."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    out = tmp_path / "mine.json"
+    out.write_text("keep me", encoding="utf-8")
+
+    res = CliRunner().invoke(app, ["caption", str(image), "-f", "json", "-o", str(out), "--no-refine"])
+    assert res.exit_code == 2  # click's usage error
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())
+    assert "--overwrite" in plain
+    assert out.read_text(encoding="utf-8") == "keep me"
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _FakeEngine)
+    res_ok = CliRunner().invoke(
+        app, ["caption", str(image), "-f", "json", "-o", str(out), "--overwrite", "--no-refine"]
+    )
+    assert res_ok.exit_code == 0, res_ok.output
+    assert out.read_text(encoding="utf-8") != "keep me"
 
 
 def _capture_serve(monkeypatch, args):
@@ -159,3 +204,138 @@ def test_ram_vocab_build_saves_partial_descriptions_on_ctrl_c(tmp_path, monkeypa
     assert result.exit_code != 0
     saved = json.loads((out / "descriptions.partial.json").read_text("utf-8"))
     assert saved == {"dress": ["a description"], "hat": []}
+
+
+def test_ram_vocab_build_failed_partial_write_keeps_the_earlier_partial_file(tmp_path, monkeypatch):
+    """A write that fails while the partial file is being rewritten leaves the earlier one (paid for) intact."""
+    import json
+
+    from argus_lens import cli as cli_module
+    from argus_lens.backends._ram import describe
+
+    class _InterruptedWriter:
+        """Fills the first tag, then the user hits Ctrl-C."""
+
+        model_id = "fake"
+        base_url = "http://fake"
+
+        def __init__(self, **_kwargs) -> None:
+            """Accept and ignore the endpoint settings."""
+
+        def describe_all(self, tags, *, on_progress=None, into):
+            """Fill the first tag, then interrupt."""
+            into[tags[0]] = ["new description"]
+            raise KeyboardInterrupt
+
+        def close(self) -> None:
+            """Nothing to close."""
+
+    monkeypatch.setattr(describe, "DescriptionWriter", _InterruptedWriter)
+    source = tmp_path / "tags.txt"
+    source.write_text("dress\nhat\n", "utf-8")
+    out = tmp_path / "pack"
+    out.mkdir()
+    earlier = {"dress": ["paid for earlier"], "hat": []}
+    (out / "descriptions.partial.json").write_text(json.dumps(earlier), "utf-8")
+    # The write of the new partial file fails once the file is open (a lone surrogate cannot be encoded as UTF-8).
+    monkeypatch.setattr(cli_module.json, "dumps", lambda *_a, **_k: "\ud800")
+    result = CliRunner().invoke(app, ["ram-vocab", "build", str(source), "--out", str(out), "--name", "x"])
+    assert result.exit_code != 0
+    assert json.loads((out / "descriptions.partial.json").read_text("utf-8")) == earlier
+    assert sorted(p.name for p in out.iterdir()) == ["descriptions.partial.json"]
+
+
+def test_caption_reads_api_keys_from_files(tmp_path, monkeypatch):
+    """--api-key-file, --verifier-key-file, and --refine-key-file pass trimmed secrets without putting them in argv."""
+    from argus_lens import cli as cli_module
+    from argus_lens import refine as refine_mod
+
+    seen: dict[str, object] = {}
+
+    class _CaptureEngine(_FakeEngine):
+        def __init__(self, **kwargs) -> None:
+            seen["engine"] = kwargs
+
+    class _CaptureRewriter:
+        def __init__(self, **kwargs) -> None:
+            seen["refiner"] = kwargs
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _CaptureEngine)
+    monkeypatch.setattr(
+        cli_module,
+        "_make_verifier",
+        lambda _rec, _url, _mod, key, *_rest: seen.update(verifier_key=key) or None,
+    )
+    monkeypatch.setattr(refine_mod, "OpenAICompatRewriter", _CaptureRewriter)
+    monkeypatch.setattr(refine_mod, "Refiner", lambda rw, **_kw: rw)
+    monkeypatch.delenv("ARGUS_REFINE", raising=False)
+    monkeypatch.delenv("ARGUS_LENS_REFINE", raising=False)
+
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    api_f = tmp_path / "api.key"
+    ver_f = tmp_path / "ver.key"
+    ref_f = tmp_path / "ref.key"
+    api_f.write_text("sk-cloud-123\n", encoding="utf-8")
+    ver_f.write_text("  sk-ver-456\n", encoding="utf-8")
+    ref_f.write_text("sk-ref-789\r\n", encoding="utf-8")
+
+    res = CliRunner().invoke(
+        app,
+        [
+            "caption",
+            str(image),
+            "--api-key-file",
+            str(api_f),
+            "--verifier-key-file",
+            str(ver_f),
+            "--refine-key-file",
+            str(ref_f),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["engine"]["api_key"] == "sk-cloud-123"
+    assert seen["verifier_key"] == "sk-ver-456"
+    assert seen["refiner"]["api_key"] == "sk-ref-789"
+
+
+def test_caption_rejects_both_key_flag_and_key_file(tmp_path, monkeypatch):
+    """Passing both --api-key and --api-key-file is refused with exit code 2 before building an engine."""
+
+    def _no_engine(**_kwargs):
+        raise AssertionError("no engine should be built")
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _no_engine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    key_f = tmp_path / "api.key"
+    key_f.write_text("sk-file\n", encoding="utf-8")
+
+    res = CliRunner().invoke(
+        app, ["caption", str(image), "--api-key", "sk-arg", "--api-key-file", str(key_f), "--no-refine"]
+    )
+    assert res.exit_code == 2
+    plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", res.output).replace("│", " ").split())
+    assert "not both" in plain
+
+
+def test_caption_verifier_key_falls_back_to_env(tmp_path, monkeypatch):
+    """When --verifier-key and --verifier-key-file are omitted, ARGUS_LENS_OPENAI_COMPAT_API_KEY is used."""
+    from argus_lens import cli as cli_module
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(argus_lens, "ArgusLens", _FakeEngine)
+    monkeypatch.setattr(
+        cli_module,
+        "_make_verifier",
+        lambda _rec, _url, _mod, key, *_rest: seen.update(verifier_key=key) or None,
+    )
+    monkeypatch.setenv("ARGUS_LENS_OPENAI_COMPAT_API_KEY", "sk-env-verifier")
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+
+    image = tmp_path / "img.png"
+    image.write_bytes(b"")
+    res = CliRunner().invoke(app, ["caption", str(image), "--no-refine"])
+    assert res.exit_code == 0, res.output
+    assert seen["verifier_key"] == "sk-env-verifier"

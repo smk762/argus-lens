@@ -71,7 +71,7 @@ def _engine(verifier_for, tags: str = "1girl, red_dress", prose: str = "A woman 
     """A GPU-leased hybrid engine whose tags and prose disagree on colour, so the verifier is asked."""
     coordinator = _Coordinator()
     pipeline = HybridPipeline(tag_backend=_StubTag(tags), prose_backend=_StubProse(prose))
-    pipeline.requires_gpu = True  # a local backend: the caption takes a lease
+    pipeline.tag_backend.requires_gpu = True  # a local backend: the caption takes a lease
     verifier = verifier_for(coordinator)
     return ArgusLens(backend=pipeline, coordinator=coordinator, verifier=verifier), coordinator, verifier
 

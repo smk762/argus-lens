@@ -464,7 +464,13 @@ def main() -> None:
     if set(arms) - set(ARMS):
         raise SystemExit(f"Unknown arm in {arms}; choose from {ARMS}")
     wanted = set(filter(None, args.tasks.split(",")))
+    known_ids = {t.id for t in TASKS}
+    unknown = sorted(wanted - known_ids)
+    if unknown:
+        raise SystemExit(f"Unknown task id(s) {unknown}; choose from {sorted(known_ids)}")
     tasks = [task for task in TASKS if not wanted or task.id in wanted]
+    if not tasks:
+        raise SystemExit("No tasks selected")
     price = price_of(args.provider, args.model)
 
     checker = McpClient(args.mcp_url)

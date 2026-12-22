@@ -61,9 +61,31 @@ def _upsert_sql(table: str) -> str:
     )
 
 
+# A JSON column left out of a row is the schema default, never JSON null. Each of these is ``jsonb NOT NULL``.
+_JSON_WHEN_NONE: dict[tuple[str, str], Any] = {
+    ("asset", "exif"): {},
+    ("caption", "profile"): {},
+    ("caption", "metadata"): {},
+    ("caption", "removed_phrases"): [],
+    ("caption", "compaction_notes"): [],
+}
+
+
 def _params(table: str, row: dict[str, Any]) -> dict[str, Any]:
-    """*row* with its JSON columns wrapped for psycopg."""
-    return {k: Jsonb(v) if k in JSON_COLUMNS[table] else v for k, v in row.items()}
+    """*row* with its JSON columns wrapped for psycopg.
+
+    ``None`` is the column's default object or array. These columns are ``jsonb NOT NULL``, so SQL NULL is
+    rejected, and JSON null is not the default the schema names.
+    """
+
+    def _one(key: str, value: Any) -> Any:
+        if key not in JSON_COLUMNS[table]:
+            return value
+        if value is None:
+            value = _JSON_WHEN_NONE[table, key]
+        return Jsonb(value)
+
+    return {k: _one(k, v) for k, v in row.items()}
 
 
 def _select_all(cur: psycopg.Cursor[dict[str, Any]], table: str) -> list[dict[str, Any]]:

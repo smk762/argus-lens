@@ -235,9 +235,6 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
     whether it writes into dest depends on whether the response has closed the clients yet, and its error is never
     retrieved. An orphan is caught on reaching the worker, before it could write.
     """
-    import threading
-    import time
-
     from argus_lens import server
 
     ran: list[str] = []
@@ -251,7 +248,9 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
 
     async def _run(self, fn, *args):
         """Record each download that got as far as the worker thread."""
-        ran.append(args[1].name)
+        paths = [a for a in args if isinstance(a, Path)]
+        assert paths, f"expected a destination Path in {args!r}"
+        ran.append(paths[0].name)
         return await real_run(self, fn, *args)
 
     monkeypatch.setattr(Path, "exists", _exists)
@@ -260,11 +259,19 @@ def test_immich_pull_planning_error_cancels_the_downloads_it_started(
     with TestClient(
         create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path))
     ) as client:
+        created: list = []
+        real_create = __import__("asyncio").create_task
+
+        def _create(coro, *args, **kwargs):
+            task = real_create(coro, *args, **kwargs)
+            created.append(task)
+            return task
+
+        monkeypatch.setattr("asyncio.create_task", _create)
         with contextlib.suppress(OSError):
             client.post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
-        deadline = time.monotonic() + 0.5  # give an orphaned download time to run on the still-open loop
-        while time.monotonic() < deadline and not ran:
-            threading.Event().wait(0.02)
+    assert created, "the first asset's download was scheduled"
+    assert all(task.done() for task in created)
     assert ran == []  # the cancelled download never ran
     assert not (tmp_path / "trip" / "01.jpg").exists()
 
@@ -288,6 +295,33 @@ def test_immich_pull_requires_source_root(immich_env) -> None:
     resp = _client().post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
     assert resp.status_code == 400
     assert "source root" in resp.json()["detail"]
+
+
+def test_immich_pull_refuses_a_dotdot_filename(immich_env, monkeypatch, tmp_path: Path) -> None:
+    """``Path("..").name`` is ``..``, and ``dest / ".."`` is the folder above the pull destination.
+
+    A download that got through would write where ``dest / ".."`` points: ``root`` itself, or a temp file beside
+    it. So the whole tree is compared, dot files included, not one path nothing would write to.
+    """
+    root = tmp_path / "root"
+    root.mkdir()
+    fetched: list[str] = []
+
+    def _fetch(self, ref):
+        fetched.append(ref.id)
+        return _png_bytes()
+
+    monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: [{"id": "a1", "name": ".."}])
+    monkeypatch.setattr(ImmichSource, "fetch_original", _fetch)
+
+    resp = _client(root).post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
+    events = _events(resp)
+    assert events[0]["error"].startswith("filename refused")
+    assert events[-1]["failed"] == 1 and events[-1]["downloaded"] == 0
+    assert fetched == []  # refused before anything was downloaded
+    # Only the (empty) destination folder was made: nothing in it, in root above it, or beside root.
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == ["root", "root/trip"]
+    assert (root / "trip").is_dir()
 
 
 def test_immich_pull_rejects_path_traversal(immich_env, tmp_path: Path) -> None:
@@ -550,6 +584,52 @@ def test_immich_caption_stream_unknown_asset_ids_is_404(immich_env, album_assets
     assert "ghost" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("album", [{"id": "al1"}, {"id": "al1", "assetCount": None}], ids=["missing", "null"])
+def test_immich_caption_stream_missing_asset_count_is_not_an_empty_success(immich_env, monkeypatch, album) -> None:
+    """A caption run must fail when Immich lists the album without an assetCount.
+
+    The failing input is ``GET /api/albums/{id}`` (no ``assets``, missing or null ``assetCount``).
+    ``list_album_assets`` used to coerce that to 0 and return [], so ``POST /immich/caption/stream`` completed
+    with nothing captioned and reported success.
+    """
+
+    class _Resp:
+        """Canned album JSON from the fake Immich client."""
+
+        status_code = 200
+        is_redirect = False
+
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def json(self) -> dict:
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _Client:
+        """Immich HTTP client that answers the album GET and must not be searched."""
+
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def get(self, url: str, headers: dict | None = None, **kwargs: object) -> _Resp:
+            return _Resp(album)
+
+        def post(self, *args: object, **kwargs: object) -> _Resp:
+            raise AssertionError("search must not run without an assetCount")
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("argus_lens.connectors.immich.httpx.Client", _Client)
+    resp = _client().post("/immich/caption/stream", json={"album_id": "al1"})
+    assert resp.status_code == 502
+    assert "KeyError" in resp.json()["detail"]
+    assert "complete" not in resp.text
+
+
 def test_immich_caption_stream_closes_the_clients_when_listing_fails_unexpectedly(immich_env, monkeypatch) -> None:
     """An album listing that fails with something outside _IMMICH_UPSTREAM_ERRORS (a TypeError on a payload of the
     wrong shape) still closes the source and the sink, not only an HTTPException (audit pack-argus-lens-b0c3091447)."""
@@ -643,6 +723,37 @@ def test_immich_write_back_keeps_a_description_unless_the_mode_allows_it(
     }
 
 
+def test_immich_write_back_rechecks_the_description_after_captioning(immich_env, monkeypatch) -> None:
+    """A description that appears, or a lens tag that is removed, while the caption runs is not overwritten."""
+    assets = [{"id": "a1", "name": "1.jpg"}, {"id": "a2", "name": "2.jpg"}]
+    monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: list(assets))
+    seen = {"a1": 0, "a2": 0}
+
+    def _state(self, ref):
+        seen[ref.id] += 1
+        if ref.id == "a1":
+            if seen[ref.id] == 1:
+                return {"description": "", "tags": []}
+            return {"description": "typed while it ran", "tags": []}
+        if seen[ref.id] == 1:
+            return {"description": "a robin on a branch", "tags": ["argus-lens"]}
+        return {"description": "a person's correction", "tags": ["bird"]}
+
+    monkeypatch.setattr(ImmichSource, "asset_state", _state)
+    wrote, fetched = _record_writes(monkeypatch)
+    events = _events(
+        _client().post(
+            "/immich/caption/stream", json={"album_id": "al1", "write_back": True, "write_back_mode": "refresh"}
+        )
+    )
+    assert fetched == ["a1", "a2"]
+    assert wrote == []
+    progress = {e["asset_id"]: e for e in events if e["type"] == "progress"}
+    assert progress["a1"]["skipped"] == "has a description lens did not write"
+    assert progress["a2"]["skipped"] == "has a description lens did not write"
+    assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 0, "skipped": 2}
+
+
 def test_immich_write_back_never_writes_when_the_description_cannot_be_read(
     immich_env, album_assets, monkeypatch
 ) -> None:
@@ -656,7 +767,9 @@ def test_immich_write_back_never_writes_when_the_description_cannot_be_read(
     wrote, fetched = _record_writes(monkeypatch)
     events = _events(_client().post("/immich/caption/stream", json={"album_id": "al1", "write_back": True}))
     assert wrote == [] and fetched == []
-    assert all("nothing was written" in e["error"] for e in events if e["type"] == "progress")
+    progress = [e for e in events if e["type"] == "progress"]
+    assert len(progress) == 2
+    assert all("nothing was written" in e["error"] for e in progress)
     assert events[-1] == {"type": "complete", "total": 2, "captioned": 0, "failed": 2, "skipped": 0}
 
 
@@ -821,8 +934,10 @@ def test_stream_clients_stay_open_until_a_cancelled_worker_thread_returns() -> N
         clients.release()  # the stream's finally
         assert not source.closed and not sink.closed  # the thread is still writing
         finish.set()
+        # The worker thread closes the clients one after the other: wait for both, or this could wake between the
+        # two close() calls and find only the first closed.
         for _ in range(500):
-            if source.closed:
+            if source.closed and sink.closed:
                 break
             await asyncio.sleep(0.01)
         assert source.closed and sink.closed

@@ -64,6 +64,29 @@ def test_registry_evict_frees_idle_and_refuses_in_use():
 # -- LocalBackend.unload --------------------------------------------------------------
 
 
+def test_a_registry_backend_holds_nothing_before_its_first_caption_or_after_unload():
+    """With no key in the registry, an unload frees nothing, so ``holds_models`` says so (pack 1109e487ec)."""
+    backend = _RegistryTagger(ModelRegistry(idle_seconds=3600))
+    backend.load("cpu")
+    assert backend.holds_models is False
+    backend.caption_image(_img())
+    assert backend.holds_models is True
+    backend.unload()
+    assert backend.holds_models is False
+
+
+def test_a_backend_without_a_registry_holds_its_model_until_unload():
+    """A model kept outside the registry is never seen there, so it counts as held."""
+
+    class _Own(LocalBackend):
+        name = "own"
+
+        def caption_image(self, image: Image.Image) -> str:
+            return "x"
+
+    assert _Own().holds_models is True
+
+
 def test_unload_evicts_only_this_backends_keys():
     """unload() evicts the keys this instance acquired, and leaves other models cached."""
     registry = ModelRegistry(idle_seconds=3600)
@@ -408,6 +431,36 @@ def test_a_closed_engine_refuses_to_caption_and_never_reloads():
     assert backend.loads == 1 and not engine.loaded
 
 
+def test_a_closed_engine_does_not_prefetch_weights():
+    """After close(), caption() fails fast before starting prefetch()."""
+    from argus_lens.backends.base import CaptionBackend
+    from argus_lens.engine import ArgusLens, EngineClosed
+
+    class _Prefetching(CaptionBackend):
+        name = "prefetching"
+        requires_gpu = False
+        prefetches = 0
+
+        def prefetch(self) -> None:
+            self.prefetches += 1
+
+        def load(self, device: str = "auto") -> None:
+            pass
+
+        def caption_image(self, image: Image.Image) -> str:
+            return "a person standing"
+
+        def unload(self) -> None:
+            pass
+
+    backend = _Prefetching()
+    engine = ArgusLens(backend=backend, idle_unload_s=60)
+    engine.close()
+    with pytest.raises(EngineClosed):
+        engine.caption(_img())
+    assert backend.prefetches == 0
+
+
 def test_unload_after_the_idle_sweep_reports_nothing_freed():
     """#261: a model the registry's idle sweep already freed is not reported as unloaded a second time."""
     registry = ModelRegistry(idle_seconds=0)
@@ -418,6 +471,33 @@ def test_unload_after_the_idle_sweep_reports_nothing_freed():
     assert engine.unload() is False
     engine.caption(_img())  # reloads lazily, and a resident model is still reported as freed
     assert engine.unload() is True
+
+
+def test_unload_forgets_keys_the_idle_sweep_already_freed():
+    """A key the sweep freed is dropped, so a later unload does not keep treating it as this engine's model."""
+    registry = ModelRegistry(idle_seconds=0)
+    backend = _RegistryTagger(registry)
+    engine = ArgusLens(backend=backend, device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    registry._evict_idle()
+    assert engine.unload() is False
+    assert backend.models_evicted is False
+    assert not backend._registry_keys
+
+
+def test_unload_reports_nothing_freed_while_another_caller_holds_the_model():
+    """evict refuses a model another engine still holds; this unload must not say the VRAM was freed."""
+    registry = ModelRegistry(idle_seconds=3600)
+    backend = _RegistryTagger(registry)
+    engine = ArgusLens(backend=backend, device="cpu", coordinator=_NoLease())
+    engine.caption(_img())
+    key = next(iter(backend._registry_keys))
+    with registry.acquire(key, lambda: object()):
+        assert engine.unload() is False
+        assert registry.is_cached(key)
+        assert engine.loaded
+    assert engine.unload() is True
+    assert not registry.is_cached(key)
 
 
 def test_admin_unload_says_false_for_an_idle_swept_model(monkeypatch):

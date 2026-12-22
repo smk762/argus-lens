@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from PIL import Image
+from structlog.testing import capture_logs
 
 from argus_lens import remote_gpu
 from argus_lens.backends.hybrid import HybridPipeline
@@ -16,7 +17,8 @@ from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens
 from argus_lens.reconcile.verifiers.openai_compat import OpenAICompatVQAVerifier
 from argus_lens.refine.openai_compat import OpenAICompatRewriter
 from argus_lens.refine.refiner import Refiner
-from tests.test_eval import _StubTag
+from argus_lens.types import BackendKind
+from tests.test_eval import _StubProse, _StubTag
 
 _IMG = Image.new("RGB", (8, 8))
 _PROSE_URL = "http://192.168.1.20:11434/v1"
@@ -32,6 +34,7 @@ class _Broker:
         self.grant = grant
         self.held = 0
         self.leases: list[dict[str, Any]] = []
+        self.events: list[tuple[str, str]] = []  # ("acquire" | "release", kind), in the order the engine made them
         self.grants_issued = 0
         self.releases = 0
 
@@ -39,6 +42,8 @@ class _Broker:
     def lease(self, *, caller: str, min_vram_mb: int, **kwargs: Any):  # noqa: ANN201, D102
         assert self.held == 0, f"{caller} leased while another lease was held"
         self.leases.append({"caller": caller, "min_vram_mb": min_vram_mb, **kwargs})
+        kind = str(kwargs.get("kind"))
+        self.events.append(("acquire", kind))
         self.held += 1
         try:
             remote = str(kwargs.get("target") or "").startswith("ollama:")
@@ -47,6 +52,7 @@ class _Broker:
         finally:
             self.held -= 1
             self.releases += 1
+            self.events.append(("release", kind))
 
 
 class _Remote:
@@ -98,11 +104,29 @@ def test_granted_url_keeps_the_configured_path() -> None:
     assert remote_gpu.granted_url(None, _PROSE_URL) is None
 
 
+def test_a_grant_without_a_scheme_is_an_http_url_not_itself() -> None:
+    """``urlsplit("node:11434")`` reads ``node`` as the scheme and ``11434`` as a path, so the grant used to come
+    back unchanged: no URL a client can call, and without the configured ``/v1``
+    (audit pack-argus-lens-3c16c0e646)."""
+    assert remote_gpu.granted_url("node:11434", _PROSE_URL) == "http://node:11434/v1"
+    assert remote_gpu.granted_url("localhost:11434/", _PROSE_URL) == "http://localhost:11434/v1"
+    assert remote_gpu.granted_url("10.0.0.9:8080/api/v1/", _PROSE_URL) == "http://10.0.0.9:8080/api/v1"
+    assert remote_gpu.granted_url("  ", _PROSE_URL) is None
+
+
+@pytest.mark.parametrize("grant", ["ftp://node:11434", "http://", "http:///v1", "http://[::1"])
+def test_a_grant_that_is_no_http_url_falls_back_to_the_configured_one(grant: str) -> None:
+    """Nothing can be called at such a grant: None means the configured URL, and the reason is logged."""
+    with capture_logs() as logs:
+        assert remote_gpu.granted_url(grant, _PROSE_URL) is None
+    assert [e["event"] for e in logs] == ["remote_grant_unusable"]
+
+
 def test_hybrid_leases_its_tag_stage_then_the_remote_prose_separately(monkeypatch, iris_serves) -> None:
     """A local tagger + remote prose: the in-process lease covers the tags only, then prose leases ollama:<model>."""
     prose, fake = _remote_prose(monkeypatch)
     pipeline = HybridPipeline(tag_backend=_StubTag("1girl, blue_dress"), prose_backend=prose)
-    pipeline.requires_gpu = True  # a local tag stage
+    pipeline.tag_backend.requires_gpu = True  # a local tag stage
     broker = _Broker()
     result = ArgusLens(backend=pipeline, coordinator=broker).caption(_IMG)
 
@@ -113,6 +137,28 @@ def test_hybrid_leases_its_tag_stage_then_the_remote_prose_separately(monkeypatc
     assert (remote["min_vram_mb"], remote["model_mb"]) == (8000, 6500)
     assert fake.calls == ["http://10.0.0.9:11434/v1"]  # sent where iris placed it
     assert "blue dress" in result.caption_variants["training_prose"]
+
+
+def test_hybrid_with_a_cloud_prose_leases_its_tag_stage_alone() -> None:
+    """The cloud call needs no GPU: the lease covers the tagger, sized for it, and is released before the call."""
+    broker = _Broker()
+    held_during_prose: list[int] = []
+
+    class _CloudProse(_StubProse):
+        kind = BackendKind.CLOUD
+
+        def caption_image(self, image: Image.Image) -> str:
+            held_during_prose.append(broker.held)
+            return super().caption_image(image)
+
+    tagger = _StubTag("1girl, blue_dress")
+    tagger.name = "wd14"
+    tagger.requires_gpu = True
+    pipeline = HybridPipeline(tag_backend=tagger, prose_backend=_CloudProse("A woman in a blue dress."))
+    ArgusLens(backend=pipeline, coordinator=broker).caption(_IMG)
+
+    assert [(lease["kind"], lease["min_vram_mb"]) for lease in broker.leases] == [("caption", 1500)]
+    assert held_during_prose == [0]
 
 
 def test_a_remote_backend_alone_leases_at_batch_priority_in_a_batch(monkeypatch, iris_serves) -> None:
@@ -153,6 +199,12 @@ def test_the_refiner_leases_its_model_as_refine(monkeypatch, iris_serves) -> Non
     broker = _Broker()
     engine = ArgusLens(backend=prose, coordinator=broker, refiner=Refiner(rewriter))
     engine.caption(_IMG, lease_kind=LEASE_KIND_BATCH)
+    # The caption's own (prose) lease is released before the refine lease is taken, and nothing is left held.
+    # (The refiner makes one rewriter call per lease pair; the order is what matters, not the count.)
+    assert broker.events[:2] == [("acquire", "prose"), ("release", "prose")]
+    refine_events = broker.events[2:]
+    assert refine_events and refine_events == [("acquire", "refine"), ("release", "refine")] * (len(refine_events) // 2)
+    assert len(broker.events) % 2 == 0 and broker.held == 0 and broker.releases == len(broker.leases)
     refines = [lease for lease in broker.leases if lease["kind"] == "refine"]
     assert refines and all(lease["target"] == "ollama:qwen3:8b" for lease in refines)
     assert all(lease["priority"] == "batch" for lease in refines)
@@ -165,7 +217,7 @@ def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves)
     """Reconciling runs after the caption's lease; each VQA question leases ollama:<verifier model>."""
     prose, _ = _remote_prose(monkeypatch, content="A woman in a blue dress.")
     pipeline = HybridPipeline(tag_backend=_StubTag("1girl, red_dress"), prose_backend=prose)
-    pipeline.requires_gpu = True
+    pipeline.tag_backend.requires_gpu = True
     verifier = OpenAICompatVQAVerifier(base_url="http://192.168.1.22:11434/v1", model_id="qwen3-vl:8b-instruct")
     asked: list[str | None] = []
 
@@ -176,9 +228,20 @@ def test_a_vqa_verifier_leases_each_question_as_verify(monkeypatch, iris_serves)
     monkeypatch.setattr(verifier._chat, "ask", ask)
     broker = _Broker()
     ArgusLens(backend=pipeline, coordinator=broker, verifier=verifier).caption(_IMG)
-    kinds = [lease.get("kind") for lease in broker.leases]
-    assert kinds[:2] == ["caption", "prose"] and "verify" in kinds  # each after the last was released
-    assert asked and set(asked) == {"http://10.0.0.9:11434/v1"}
+    # The tag stage's lease and the prose lease are each released before the next is taken, then every question
+    # takes and releases a verify lease of its own: one lease per question asked, none held across two, none left.
+    assert broker.events[:4] == [
+        ("acquire", "caption"),
+        ("release", "caption"),
+        ("acquire", "prose"),
+        ("release", "prose"),
+    ]
+    assert asked and broker.events[4:] == [("acquire", "verify"), ("release", "verify")] * len(asked)
+    assert broker.held == 0 and broker.releases == len(broker.leases)
+    verifies = [lease for lease in broker.leases if lease["kind"] == "verify"]
+    assert len(verifies) == len(asked)
+    assert all(lease["target"] == "ollama:qwen3-vl:8b-instruct" for lease in verifies)
+    assert set(asked) == {"http://10.0.0.9:11434/v1"}
 
 
 def test_iris_unreadable_means_unleased_not_failed(monkeypatch) -> None:
@@ -305,6 +368,19 @@ def test_a_grant_on_a_routable_host_is_handed_back_and_the_configured_url_called
     assert warning["endpoint"] == "http://8.8.8.8:11434" and warning["role"] == "prose"
 
 
+def test_an_unusable_grant_is_handed_back_before_the_configured_url_is_called(monkeypatch, iris_serves) -> None:
+    """The call runs at lens's own URL, so it must not hold the GPU iris granted elsewhere."""
+    prose, fake = _remote_prose(monkeypatch)
+    broker = _Broker(grant="http:///v1")
+    held_at_call: list[int] = []
+    post_json = fake.post_json
+    monkeypatch.setattr(fake, "post_json", lambda *a, **k: held_at_call.append(broker.held) or post_json(*a, **k))
+    ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == [None]
+    assert held_at_call == [0]
+    assert broker.grants_issued == 1 and broker.releases == 1
+
+
 def test_a_call_unleased_because_iris_is_unreachable_is_logged(monkeypatch, iris_serves) -> None:
     """ADR 0017's exception runs the call, but never silently: each unleased call is a countable warning."""
     from structlog.testing import capture_logs
@@ -358,13 +434,38 @@ def test_an_unresolvable_refine_grant_keeps_the_caption_and_starts_the_cooldown(
                 yield grant
 
     _unresolvable(monkeypatch, "node-a")
-    prose, _ = _remote_prose(monkeypatch)
+    prose, prose_remote = _remote_prose(monkeypatch)
+    expected_prose = prose_remote.content
     rewriter = OpenAICompatRewriter(base_url="http://192.168.1.21:11434/v1", model_id="qwen3:8b")
     rewriter._remote = fake = _Remote('{"training_prose": "A woman in a blue dress."}')
     refiner = Refiner(rewriter)
-    result = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner).caption(_IMG)
-    assert result.final_caption and fake.calls == []
-    assert refiner._unavailable_until > 0  # the cooldown started: a ConnectionError, not a parse error
+    # What assembly handed the refiner. Not a second caption() without one: the training variant drops tags at random
+    # (assembly/training.py), so two captions of one image can differ.
+    assembled: list[tuple[str, dict[str, str]]] = []
+    refine = refiner.refine
+
+    def spy(given, *args: Any, **kwargs: Any):  # noqa: ANN001, ANN202
+        assembled.append((given.final_caption, dict(given.caption_variants)))
+        return refine(given, *args, **kwargs)
+
+    monkeypatch.setattr(refiner, "refine", spy)
+    engine = ArgusLens(backend=prose, coordinator=_RefineToNodeA(), refiner=refiner)
+    result = engine.caption(_IMG)
+    # Kept the deterministic captions from that prose, not merely some non-empty string.
+    assert result.final_caption and (result.final_caption, result.caption_variants) == assembled[0]
+    assert result.raw_prose == expected_prose
+    assert fake.calls == []  # the rewriter never ran, so this cannot be a parse of its reply
+    # GrantHostUnresolvable is a ConnectionError: the outage path, not a parse error.
+    error = result.metadata["refine"]["error"]
+    assert error.startswith("GrantHostUnresolvable:")
+    assert issubclass(remote_gpu.GrantHostUnresolvable, ConnectionError)
+    assert not result.metadata["refine"]["accepted"]
+    # Later images skip the endpoint for that cooldown, and still keep the same caption.
+    skipped = engine.caption(_IMG)
+    assert skipped.metadata["refine"]["skipped"] == "unavailable"
+    assert skipped.final_caption and (skipped.final_caption, skipped.caption_variants) == assembled[1]
+    assert "error" not in skipped.metadata["refine"]
+    assert fake.calls == []
 
 
 def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
@@ -375,6 +476,11 @@ def test_host_class_tells_unresolvable_from_routable(monkeypatch) -> None:
     assert remote_gpu._host_class("http://8.8.8.8:11434") == "routable"
     assert remote_gpu._host_class("http://10.0.0.9:11434") == "self_hosted"
     assert not remote_gpu.is_self_hosted("http://node-a:11434")
+    # A scheme-less host:port is still that host. urlsplit would otherwise take the host as the scheme.
+    assert remote_gpu._host_class("10.1.2.3:8188") == "self_hosted"
+    assert remote_gpu._host_class("127.0.0.1:11434") == "self_hosted"
+    assert remote_gpu._host_class("8.8.8.8:443") == "routable"
+    assert remote_gpu._endpoint("10.1.2.3:8188")[2] == 8188
 
 
 def test_a_resolver_try_again_is_asked_once_more(monkeypatch) -> None:

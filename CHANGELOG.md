@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-22
+
+### Added
+
+- `argus-lens caption` reads its keys from files: `--api-key-file`, `--verifier-key-file` and `--refine-key-file`.
+  A key passed as a flag shows in the process list and the shell history.
+
+### Changed
+
+- **WD14 runs on the GPU in the images** ([ADR 0025](docs/adr/0025-run-wd14-on-the-gpu-in-the-images-under-a-lease.md)).
+  They install the new `local-gpu` extra (`onnxruntime-gpu`), where they ran WD14 on the CPU beside an idle GPU:
+  about 12 ms an image instead of 650 ms on an RTX 3090, for about 0.6 GB of VRAM. A `wd14`-only or
+  `hybrid:wd14+openai-compat` request now takes a GPU lease, which those took none of before. `[local]` and
+  `[wd14]` from PyPI keep the CPU build. A hybrid whose prose stage is a cloud or remote model leases its tag
+  stage alone, sized for that stage, and releases it before the prose call.
+- CI runs argus-ci v1.4.0 (all four reusable-workflow pins) and its new suite rules; the eval fixture loader and the
+  curate-index workflow hash with `argus_cortex.hashing` instead of local copies.
+- **Settings are declared and named `ARGUS_LENS_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).
+  Every lens variable is declared in `argus_lens.declared` and read through `Setting.get()`, so the suite file
+  works for all of them, and `.env.example` is generated from the declarations (CI checks it). Renamed:
+  `ARGUS_BACKEND`, `ARGUS_ALLOWED_BACKENDS`, `ARGUS_REFINE_*`, `ARGUS_OPENAI_COMPAT_*`, `ARGUS_IDLE_UNLOAD_S`,
+  `WD14_*`, `RAM_*` and the `LENS_*` settings now start `ARGUS_LENS_`. **The old names still work** as aliases and
+  log a deprecation once; compose files fall back to them on the host too. Vendor keys, `IMMICH_*`, `HF_*`,
+  `CORTEX_*` and the shared GPU/admin names are unchanged.
+- **Python 3.12 is the floor** (was 3.11), because argus-cortex 0.23 needs it. Images run on 3.13:
+  the standalone image is `python:3.13-slim`, and the GPU image stays on
+  `nvidia/cuda:12.6.3-runtime-ubuntu24.04` with uv's CPython 3.13 (Ubuntu 24.04's apt Python is 3.12).
+  The base image's uid 1000 `ubuntu` user is removed so that `lens` keeps that uid.
+- Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`). A set but unrecognised `LENS_READ_ONLY` (`=enabled`) now stops
+  the server at start, naming the variable, where it used to leave the server writable. A world-writable GPU lock
+  directory (the old `/tmp/argus-gpu`) is refused.
+- An Immich original over 50 MiB is now refused, per asset, on pull and on captioning.
+  `IMMICH_MAX_ORIGINAL_BYTES` raises the cap.
+- An Immich write-back reads the description again just before writing, and attaches the tags before the
+  description.
+- The Supabase thumbnail stores re-encode an image without its metadata (the orientation is applied to the
+  pixels), so the key is the sha256 of the stored bytes, not of the bytes passed in. An image that cannot be
+  decoded is refused.
+- The dataset export also drops address, postal code, coordinate, ZIP and time zone fields from `exif`.
+- `workflows/curate_index.py export` skips a source that resolves outside the source root, a symlink included.
+- `caption --output` refuses a directory before the model runs.
+- `caption --output` refuses to replace an existing file unless `--overwrite` is passed.
+- `caption` with no verifier key uses `ARGUS_LENS_OPENAI_COMPAT_API_KEY` for the `--reconcile` verifier, where it
+  sent none. The key goes to whatever host `--verifier-url` names.
+- An empty Replicate output is an error, not an empty caption.
+- An argus-iris grant with no scheme (`node:11434`) is read as `http://node:11434`. One that names no usable host is
+  handed back, and the call goes unleased to its configured URL.
+
+### Security
+
+- Folder browsing, the Immich pull, `caption_fixture` and `curate_index.py export` refuse a name or symlink that
+  leads out of their root or destination folder.
+- The Supabase thumbnail stores refuse a decompression bomb and an unsupported content type with a `ValueError`.
+- An inline `/v1/chat/completions` image one or two bytes over the size cap is now a `413`.
+- The log lines about remote models no longer show part of a password when the URL's userinfo holds an unencoded
+  `/`, `?` or `#`, or the user name when the URL has no scheme.
+- The standalone `docker run` example passes the API token with `--env-file`, not on the command line.
+
+### Fixed
+
+- An Immich album that reports neither its assets nor a count is an error, not an empty run that reports success.
+- A short OCR token no longer confirms a longer name (`pau` does not confirm `Paul`), and a word that is part of a
+  longer token is not reported as a near miss.
+- A model evicted by another tenant between the residency check and the GPU lease is loaded under a lease that asks
+  for its footprint, not one that asks for none.
+- Unloading leaves an engine marked loaded while its model is still held, and does not report the VRAM as freed.
+- The Postgres exporter writes the empty object or array for a missing JSON column instead of failing the row.
+- A failed write of `descriptions.partial.json` no longer destroys the descriptions it already held.
+- A malformed, negative or non-finite `ARGUS_LENS_MODEL_IDLE_SECONDS` logs a warning and uses 300 seconds, where a
+  malformed one stopped lens from importing.
+- A malformed service URL in argus-iris's list no longer breaks the remote-model check, and a failure of that check
+  at startup is logged.
+- The replay backend reconnects only when the connection was lost, not on any SQL or data error.
+- A backend switch that arrives during shutdown is a `503`, not an engine that is never unloaded.
+- A closed engine no longer downloads weights.
+
 ## [0.19.1] - 2026-12-14
 
 ### Changed
@@ -101,7 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking: an Immich write-back no longer replaces a description lens did not write** (#256, ADR 0021).
+- **Breaking: an Immich write-back no longer replaces a description lens did not write. A hand edit of a caption lens wrote keeps the `argus-lens` tag, so the default `refresh` replaces that edit unless the tag is removed** (#256, ADR 0021).
   `POST /immich/caption/stream` takes `write_back_mode`: `missing` writes only to assets with no
   description, `refresh` (the default) also replaces descriptions lens wrote, and `overwrite` is the old behaviour. Lens marks
   each description it writes with the Immich tag `argus-lens`. An asset left alone is a `skipped` progress line,
@@ -240,9 +316,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `up`, give uid 1000 back what the root container wrote:
   `sudo chown -R 1000:1000 ~/.cache/wd14_tagger ~/.cache/huggingface ~/.cache/ram_plus`, plus any root-owned
   `.txt`/`.xmp` sidecars under `LENS_SOURCE_PATH` that you caption again with `overwrite`. The GPU lock directory
-  must be writable by uid 1000. (Superseded: this note used to say `sudo install -d -m 1777 /tmp/argus-gpu`, which
-  leaves the lock open to every local account. Create it for the argus group instead, as the Unreleased "Upgrading"
-  note says: `/run/argus-gpu`, `root:argus` `2770`, made by the tmpfiles.d line `d /run/argus-gpu 2770 root argus -`.)
+  must be writable by uid 1000. Do not use a world-writable `/tmp` directory for it: any local account could plant
+  the lock or hold it and stall every GPU job. Create `/run/argus-gpu`, `root:argus` mode `2770`, with the
+  tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in `/etc/tmpfiles.d/argus-gpu.conf`, then
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`.
   For another uid, set compose's `user:` and make those paths writable by it. The suite settings file
   `/etc/argus/suite.env` stays owned by root, group `argus` (gid 8120), mode 640: the container joins group 8120
   (`group_add`), which is how uid 1000 reads it. The 0.16.0 note that it must be root-owned because the image ran
@@ -832,10 +909,10 @@ Breaking changes, most likely to bite first:
 - **The GPU coordinator is now the suite's shared `argus_cortex.gpu`** (`argus-cortex>=0.4.3,<0.5`).
   `argus_lens.gpu` re-exports it and keeps lens's own per-backend footprint estimates.
   - The `lease` lock defaults to `<tempdir>/argus-gpu.lock` (was `argus-lens-gpu.lock`), the same file
-    argus-curator takes, so the two serialise without configuration on one host. The lock is created
-    `0666` so services running as different container users can share it. *(Superseded: any account
-    that can reach a `0666` lock can hold it and stall every GPU job on the host, so keep it in a
-    `2770` root:argus directory; see [docs/gpu-sharing.md](docs/gpu-sharing.md).)*
+    argus-curator takes, so the two serialise without configuration on one host. Do not use a world-writable
+    lock file to let different container users share it: any account that can reach the file can hold it and
+    stall every GPU job on the host. Keep the lock in `/run/argus-gpu`, `root:argus` mode `2770`, made by the
+    tmpfiles.d line `d /run/argus-gpu 2770 root argus -`; see [docs/gpu-sharing.md](docs/gpu-sharing.md).
   - The lease now honours `min_vram_mb`: after taking the lock it waits until NVML reports that much
     free VRAM, which accounts for ComfyUI/Ollama. Lens asks for its footprint only when the model has
     to load; a resident model takes the lock with no VRAM wait (it would otherwise wait on its own
@@ -1326,7 +1403,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/smk762/argus-lens/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/smk762/argus-lens/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/smk762/argus-lens/compare/v0.17.0...v0.18.0

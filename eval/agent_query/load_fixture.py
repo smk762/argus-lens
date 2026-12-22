@@ -15,13 +15,14 @@ Needs the ``supabase`` extra. The stack's address and secret key come from ``--u
 from __future__ import annotations
 
 import argparse
-import hashlib
 import io
 import os
+import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from argus_cortex.hashing import sha256_hex
 from fixture import Fixture, load
 from PIL import Image
 
@@ -44,16 +45,25 @@ for _handler in (
     _HTTPS_ONLY.add_handler(_handler)
 
 
-def _sha256(data: bytes) -> str:
-    """The sha256 hex digest of *data*."""
-    return hashlib.sha256(data).hexdigest()
-
-
 def local_images(root: Path | None) -> dict[str, Path]:
-    """Every file under *root* keyed by the sha256 of its bytes."""
+    """Every file under *root* keyed by the sha256 of its bytes.
+
+    Paths are sorted so duplicate content resolves deterministically, and each
+    duplicate is reported on stderr.
+    """
     if root is None or not root.is_dir():
         return {}
-    return {_sha256(path.read_bytes()): path for path in root.rglob("*") if path.is_file()}
+    by_hash: dict[str, Path] = {}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest = sha256_hex(path.read_bytes())
+        if digest in by_hash:
+            print(
+                f"warning: duplicate content for {digest[:12]}: keeping {by_hash[digest]}, ignoring {path}",
+                file=sys.stderr,
+            )
+            continue
+        by_hash[digest] = path
+    return by_hash
 
 
 def public_url(photo: dict) -> str:
@@ -77,7 +87,7 @@ def original(photo: dict, local: dict[str, Path]) -> bytes:
         raise SystemExit(f"{photo.get('id', photo.get('sha256'))}: the fixture's url {url!r} is not an https URL")
     with _HTTPS_ONLY.open(url, timeout=120) as response:  # noqa: S310 - https only, checked above
         data = response.read()
-    if _sha256(data) != photo["source_sha256"]:
+    if sha256_hex(data) != photo["source_sha256"]:
         raise SystemExit(f"{photo['url']} no longer matches the fixture's source_sha256")
     return data
 

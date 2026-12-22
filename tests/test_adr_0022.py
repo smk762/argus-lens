@@ -29,3 +29,7 @@ def test_adr_0022_documents_services_cache_staleness_and_unreachable_grant() -> 
     assert "Refiner.refine" in text and "keeps the deterministic captions" in text
     assert "reconcile_verify_failed" in text and "the caption does not fail" in text
     assert "configured URL is still up" in text
+    assert "/caption/batch` does not catch it" in text
+    # Recorded in the reference docs: an accepted ADR is not edited after the fact.
+    server_docs = (_ADR.parents[1] / "server.md").read_text(encoding="utf-8")
+    assert "captions already produced in it are discarded" in server_docs

@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
-import hashlib
 import json
 import os
 import re
@@ -151,15 +150,6 @@ def write_csv(path: Path, header: list[str], rows: Iterable[Iterable[Any]]) -> i
     return count
 
 
-def sha256_file(path: Path) -> str:
-    """Hex SHA-256 of a file's bytes (the stable image id)."""
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def norm_tag(tag: str) -> str:
     """Index form of a tag: lower-case, spaces not underscores (``red_dress`` -> ``red dress``)."""
     return re.sub(r"\s+", " ", tag.replace("_", " ")).strip().lower()
@@ -178,6 +168,8 @@ def layout_regex(layout: str) -> re.Pattern[str]:
 
 def cmd_inventory(args: argparse.Namespace) -> None:
     """Walk the source tree and write manifest.jsonl (one row per file, duplicates marked)."""
+    from argus_cortex.hashing import sha256_file  # the stable image id
+
     root = Path(args.source_root).resolve()
     run = Path(args.run_dir)
     run.mkdir(parents=True, exist_ok=True)
@@ -747,6 +739,22 @@ def _one_path_part(value: object) -> bool:
     return isinstance(value, str) and value not in ("", ".", "..") and not any(s in value for s in separators if s)
 
 
+def _safe_export_row(row: dict[str, Any]) -> bool:
+    """Whether the parts of *row* that name its exported files are each one path part.
+
+    The folder is the name; the stem is ``<shoot_id>_<file stem>_<image_id[:8]>``. The file stem is a path's last
+    part already; an image_id is a hex digest, and :data:`_EXPORT_STEM` prunes only that, so anything else (a
+    separator, a ``..``) is refused here rather than joined under dest.
+    """
+    image_id = row.get("image_id")
+    return (
+        _one_path_part(row["name"])
+        and _one_path_part(str(row["shoot_id"]))
+        and isinstance(image_id, str)
+        and re.fullmatch(r"[0-9a-f]{8}", image_id[:8]) is not None
+    )
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     """Write a kohya-style dataset: image symlinks (or copies) with .txt captions."""
     import shutil
@@ -762,13 +770,14 @@ def cmd_export(args: argparse.Namespace) -> None:
         raise SystemExit(f"--name {bad[0]!r} is not a folder name: it must be one path part, not a path")
     if args.name:
         rows = [r for r in rows if r["name"] in args.name]
-    unsafe = [r for r in rows if not _one_path_part(r["name"]) or not _one_path_part(str(r["shoot_id"]))]
+    unsafe = [r for r in rows if not _safe_export_row(r)]
     for row in unsafe:
         print(
-            f"skipping {row['rel_path']!r}: name {row['name']!r} or shoot_id {row['shoot_id']!r} is not one path part",
+            f"skipping {row['rel_path']!r}: name {row['name']!r} or shoot_id {row['shoot_id']!r} is not one path part,"
+            f" or image_id {row['image_id']!r} does not start with 8 hex digits",
             file=sys.stderr,
         )
-    rows = [r for r in rows if _one_path_part(r["name"]) and _one_path_part(str(r["shoot_id"]))]
+    rows = [r for r in rows if _safe_export_row(r)]
     # Before --ids and --single_person narrow the rows: a person they leave no image of is still in scope, so an
     # earlier export's files for them are pruned rather than left for kohya to train on.
     names_in_scope = set(args.name) if args.name else {r["name"] for r in rows}
@@ -784,28 +793,51 @@ def cmd_export(args: argparse.Namespace) -> None:
             raise SystemExit(
                 f"unknown variant {args.variant!r} for {row['rel_path']!r}; it has {sorted(row['variants'])}"
             )
+    from argus_cortex.fs import PathRefused, safe_join, safe_name
+
     written = missing = outside = 0
     kept: dict[str, set[str]] = defaultdict(set)  # name -> stems this export wrote
     for row in rows:
         caption = row["variants"][args.variant]
-        rel = Path(row["rel_path"])
-        if rel.is_absolute() or ".." in rel.parts:
-            # An absolute path would replace root, and ".." climb out of it: the link would expose a file the
-            # inventory never walked.
+        try:
+            # Resolved, so a symlink under the root that points outside it is refused with the ".." paths.
+            src = safe_join(root, row["rel_path"], label="source")
+        except PathRefused:
             print(f"skipping {row['rel_path']!r}: not a path under the source root", file=sys.stderr)
             outside += 1
             continue
-        src = root / rel
         if not src.is_file():
             # Moved or deleted since the inventory: a link to it would dangle (kohya fails or skips it) and its
             # caption would describe no image. Not kept, so an earlier export's pair for it is pruned below.
             print(f"skipping {row['rel_path']!r}: the source image is missing", file=sys.stderr)
             missing += 1
             continue
-        out_dir = dest / row["name"]
+        try:
+            # safe_name, not safe_join, for the file: the export image is a symlink to the source, and resolving
+            # it would follow that link out of dest. Each segment is one name, so it cannot climb out.
+            person = safe_name(str(row["name"]), pattern=_EXPORT_PART, max_len=255, label="person")
+            stem = safe_name(
+                f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}",
+                pattern=_EXPORT_PART,
+                max_len=250,
+                label="stem",
+            )
+            # The suffix of the inventoried name, not of src: src is resolved, and a symlink's target may have none.
+            suffix = Path(row["rel_path"]).suffix.lower()
+            image_name = safe_name(f"{stem}{suffix}", pattern=_EXPORT_PART, max_len=255, label="export")
+            caption_name = safe_name(f"{stem}.txt", pattern=_EXPORT_PART, max_len=255, label="caption")
+            # The directory is resolved, so a person folder that is a symlink out of dest is refused.
+            out_dir = safe_join(dest, person, label="person")
+        except PathRefused:
+            print(
+                f"skipping {row['rel_path']!r}: export path for {row['name']!r} leaves the destination",
+                file=sys.stderr,
+            )
+            outside += 1
+            continue
+        image_out = out_dir / image_name
+        caption_out = out_dir / caption_name
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = f"{row['shoot_id']}_{Path(row['rel_path']).stem}_{row['image_id'][:8]}"
-        image_out = out_dir / f"{stem}{src.suffix.lower()}"
         # exists() follows links: drop a dangling or stale link, or a stale copy, from an earlier export so it is
         # made again. A symlink export also replaces any copy an earlier --copy export left, stale or not.
         stale_link = image_out.is_symlink() and (
@@ -819,7 +851,7 @@ def cmd_export(args: argparse.Namespace) -> None:
                 shutil.copy2(src, image_out)
             else:
                 os.symlink(src, image_out)
-        (out_dir / f"{stem}.txt").write_text(caption, encoding="utf-8")
+        caption_out.write_text(caption, encoding="utf-8")
         kept[row["name"]].add(stem)
         written += 1
     pruned = _prune_export(dest, names_in_scope, kept)
@@ -829,12 +861,16 @@ def cmd_export(args: argparse.Namespace) -> None:
     if outside:
         note += f", skipped {outside} whose path is outside the source root"
     if unsafe:
-        note += f", skipped {len(unsafe)} whose name or shoot_id is not one path part"
+        note += f", skipped {len(unsafe)} whose name, shoot_id or image_id is not one path part"
     print(f"exported {written} images to {dest} ({args.target}/{args.variant}){note}")
 
 
 # The stem export gives a file: <shoot_id>_<file stem>_<first 8 hex of the image_id>.
 _EXPORT_STEM = re.compile(r"_[0-9a-f]{8}$")
+# One export path segment. No separator, so safe_name refuses a segment that would leave the destination (it
+# refuses "." and ".." itself). Anything else a file name may hold is allowed: brackets, apostrophes, accents
+# stored as combining marks.
+_EXPORT_PART = re.compile(r"[^/\\\x00]+")
 
 
 def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int:
@@ -844,9 +880,17 @@ def _prune_export(dest: Path, names: set[str], kept: dict[str, set[str]]) -> int
     ``--ids``) leaves out must go, not linger from the earlier run. Only files named the way export names them are
     touched; anything else in the folder is left alone.
     """
+    from argus_cortex.fs import PathRefused, safe_join, safe_name
+
     removed = 0
     for name in names:
-        out_dir = dest / name
+        try:
+            # A person directory that is a symlink out of dest is not walked: pruning would delete files there.
+            out_dir = safe_join(
+                dest, safe_name(name, pattern=_EXPORT_PART, max_len=255, label="person"), label="person"
+            )
+        except PathRefused:
+            continue
         if not out_dir.is_dir():
             continue
         for path in out_dir.iterdir():

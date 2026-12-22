@@ -60,9 +60,39 @@ def _in_order(part: list[str], whole: list[str]) -> bool:
     return all(item in left for item in part)
 
 
+def _is_one_verdict_each(kept: list[str], removed: list[str], written: list[str]) -> bool:
+    """Each clause of *written* is the next of *kept* or of *removed*, and both lists are used up."""
+    if len(kept) + len(removed) != len(written):
+        return False
+    # Track reachable `removed` indices at each step `wi`; `kept` index is always `wi - ri`.
+    reachable = {0}
+    for wi, item in enumerate(written):
+        next_reachable: set[int] = set()
+        for ri in reachable:
+            ki = wi - ri
+            if ki < len(kept) and kept[ki] == item:
+                next_reachable.add(ri)
+            if ri < len(removed) and removed[ri] == item:
+                next_reachable.add(ri + 1)
+        if not next_reachable:
+            return False
+        reachable = next_reachable
+    return len(removed) in reachable
+
+
+def test_is_one_verdict_each_handles_shared_items() -> None:
+    """Interleaving check explores both choices when kept and removed share clause text."""
+    assert _is_one_verdict_each(["a"], ["a", "b"], ["a", "b", "a"])
+    assert _is_one_verdict_each(["a", "b"], ["a", "c"], ["a", "c", "a", "b"])
+    assert _is_one_verdict_each([], [], [])
+    assert not _is_one_verdict_each(["b", "a"], ["b", "a"], ["a", "b", "b", "a"])
+    assert not _is_one_verdict_each(["a"], ["b"], ["a"])
+
+
 @given(described=descriptions(), tags=tag_lists, threshold=thresholds)
 @example(described=("it is. red dress", ["it is", "red dress"]), tags="", threshold=0.5)
 @example(described=("it is. red dress", ["it is", "red dress"]), tags="red dress", threshold=0.5)
+@example(described=("red dress. red dress", ["red dress", "red dress"]), tags="red dress", threshold=0.5)
 def test_the_redundancy_filter_accounts_for_every_clause(
     described: tuple[str, list[str]], tags: str, threshold: float
 ) -> None:
@@ -70,7 +100,9 @@ def test_the_redundancy_filter_accounts_for_every_clause(
     description, written = described
     kept, removed = filter_redundant_clauses_detailed(description, tags, threshold=threshold)
     assert Counter(kept) + Counter(removed) == Counter(written)
-    assert not set(kept) & set(removed), "one clause, one verdict"
+    # By occurrence, not by value: a repeated clause may be kept once and removed once, and both lists then
+    # contain it. Each written clause is the next kept or the next removed, in order.
+    assert _is_one_verdict_each(kept, removed, written)
     assert _in_order(kept, written) and _in_order(removed, written)
 
 

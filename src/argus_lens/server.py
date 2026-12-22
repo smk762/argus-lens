@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import math
 import os
+import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -19,10 +21,8 @@ from typing import Any, Literal
 try:
     from argus_cortex.auth import bearer
     from argus_cortex.limits import BadInput, TooLarge, read_upload
-    from argus_cortex.peers import peer_token_env
     from argus_cortex.server import WriteGuard, api_token, api_token_required, cross_site_refuse, env_flag
     from argus_cortex.service import install_health
-    from argus_cortex.settings import Setting
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel
@@ -31,7 +31,7 @@ except ImportError as exc:
 
 import httpx
 import structlog
-from argus_cortex.fs import is_within
+from argus_cortex.fs import PathRefused, safe_name
 from argus_cortex.gpu import aregistered
 from argus_cortex.net import FetchFailed, UrlRefused
 from argus_cortex.xmp import XmpError
@@ -44,6 +44,18 @@ from argus_lens.connectors.base import AssetRef
 from argus_lens.connectors.filesystem import IMAGE_SUFFIXES
 from argus_lens.connectors.immich import LENS_TAG, ImmichSink, ImmichSource
 from argus_lens.connectors.xmp import XmpSink
+from argus_lens.declared import (
+    ALLOWED_BACKENDS,
+    API_TOKEN,
+    CORS_ORIGINS,
+    IDLE_UNLOAD_S,
+    IMMICH_API_KEY,
+    IMMICH_URL,
+    MAX_UPLOAD_MB,
+    READ_ONLY,
+    SOURCE_PATH,
+    TRUSTED_HOSTS,
+)
 from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
 from argus_lens.openai_compat import _EnginePool, create_openai_router
 from argus_lens.remote_gpu import GrantHostUnresolvable
@@ -63,9 +75,11 @@ SUPPORTED_EXTS = IMAGE_SUFFIXES
 _XMP_SINK = XmpSink()  # stateless; shared by every endpoint that writes XMP sidecars
 _COUNT_CAP = 5000  # per-folder recursive image-count ceiling (keeps browsing snappy)
 _PULL_CONCURRENCY = 4  # parallel Immich downloads per /immich/pull request
+# One filename segment. ``Path.name`` leaves ``..`` unchanged, and ``dest / ".."`` is dest's parent.
+_PULL_NAME = re.compile(r"[^/\\]+")
 # The dev frontend (argus-studio) that bare --cors trusts, matching argus-curator.
 _LOCALHOST_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
-# Per-file cap on uploaded images and manifests, in MB (LENS_MAX_UPLOAD_MB).
+# Per-file cap on uploaded images and manifests, in MB (ARGUS_LENS_MAX_UPLOAD_MB).
 DEFAULT_MAX_UPLOAD_MB = 50.0
 # /admin/unload takes Authorization: Bearer $ARGUS_ADMIN_TOKEN. With the variable unset it is closed (503), whatever
 # the bind address: no request tells a caller behind a same-host proxy from a local one (ADR 0019).
@@ -74,12 +88,6 @@ _ADMIN_UNLOAD_PATH = "/admin/unload"
 # Every other route that isn't a read takes Authorization: Bearer $ARGUS_LENS_API_TOKEN, cortex's server.api_token
 # (cortex ADR-0012, lens ADR 0020). With it unset those routes are closed (503) on every bind address;
 # create_app(open_without_token=True) is for tests and an embedder with its own auth. LENS_API_TOKEN, the name lens used first, is still read.
-API_TOKEN = Setting(
-    peer_token_env("lens"),  # ARGUS_LENS_API_TOKEN: one suite-file line configures lens and its callers
-    "Bearer token every route that is not a read needs (each POST but /admin/unload).",
-    aliases=("LENS_API_TOKEN",),
-    secret=True,
-)
 
 
 class CaptionURLRequest(BaseModel):
@@ -171,8 +179,8 @@ def _immich_config() -> tuple[str, str]:
     Returns ``(url, api_key)`` or raises HTTP 503 when either is unset, so the
     server can start (and serve every other endpoint) without Immich.
     """
-    url = os.environ.get("IMMICH_URL")
-    api_key = os.environ.get("IMMICH_API_KEY")
+    url = IMMICH_URL.get()
+    api_key = IMMICH_API_KEY.get()
     if not url or not api_key:
         raise HTTPException(
             status_code=503,
@@ -346,12 +354,26 @@ def _unique_names(names: list[str]) -> list[str]:
 def _resolved_inside(root: Path, path: Path) -> Path | None:
     """*path* with every symlink followed when that is *root* or under it, else ``None``.
 
-    The check is cortex's ``is_within``: the path is resolved until it stops changing, and one that never
-    settles is outside.
+    One resolution is checked and returned. Resolving again after ``is_within`` would hand back a path the
+    check never saw, if a symlink under *root* were retargeted between the two calls.
     """
-    if not is_within(root, path):
+    try:
+        resolved = path.resolve()
+        base = root.resolve()
+    except (OSError, RuntimeError):
         return None
-    return path.resolve()
+    if resolved != base and not resolved.is_relative_to(base):
+        return None
+    # From 3.13 Path.resolve stops at a symlink loop and returns that path as itself, so a second
+    # resolve does not catch it. stat raises ELOOP, which is outside, the same as is_within. The
+    # path returned is the one just checked, not a later resolution.
+    for spelling in (path, resolved):
+        try:
+            os.stat(spelling)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return None
+    return resolved
 
 
 def _resolve_within(root: Path, rel: str) -> Path:
@@ -372,7 +394,7 @@ def _confine_folder(source_root: str | None, folder: str) -> Path:
     if not source_root:
         raise HTTPException(
             status_code=400,
-            detail="no source root configured (set --source-root or LENS_SOURCE_PATH)",
+            detail="no source root configured (set --source-root or ARGUS_LENS_SOURCE_PATH)",
         )
     root = Path(source_root)
     requested = Path(folder)
@@ -643,8 +665,14 @@ def _count_images(directory: Path, cap: int = _COUNT_CAP) -> int:
 def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
     """List sub-directories (with recursive image counts) under root/rel, by paths relative to *root* only."""
     base = _resolve_within(root, rel)
+    try:
+        shown = base.relative_to(root.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="path escapes the source root") from None
+    # The answer names the confined directory, never the raw query: ``personA/../personA`` comes back as ``personA``.
+    shown_s = "" if shown == Path(".") else shown.as_posix()
     if not base.is_dir():
-        raise HTTPException(status_code=404, detail=f"not a directory: {rel or '.'}")
+        raise HTTPException(status_code=404, detail=f"not a directory: {shown_s or '.'}")
 
     folders: list[dict[str, Any]] = []
     direct_images = 0
@@ -652,7 +680,7 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
     try:
         for entry in sorted(base.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_dir() and not entry.name.startswith("."):
-                sub_rel = str(Path(rel) / entry.name) if rel else entry.name
+                sub_rel = str(Path(shown_s) / entry.name) if shown_s else entry.name
                 try:
                     resolved = entry.resolve()
                     if not resolved.is_relative_to(root_resolved):
@@ -679,13 +707,13 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"cannot read directory: {exc}") from exc
 
     parent = None
-    if rel:
-        parent_path = str(Path(rel).parent)
+    if shown_s:
+        parent_path = str(Path(shown_s).parent)
         parent = "" if parent_path == "." else parent_path
 
     # Paths are relative to the source root only: the client never needs (or gets) the server's layout.
     return {
-        "path": rel,
+        "path": shown_s,
         "parent": parent,
         "direct_image_count": direct_images,
         "folders": folders,
@@ -693,14 +721,14 @@ def _browse_folders(root: Path, rel: str) -> dict[str, Any]:
 
 
 def _max_upload_bytes() -> int:
-    """The per-file upload cap from ``LENS_MAX_UPLOAD_MB`` (default 50), in bytes.
+    """The per-file upload cap from ``ARGUS_LENS_MAX_UPLOAD_MB`` (default 50), in bytes.
 
     A value that isn't a positive, finite number fails loudly at startup.
     """
-    raw = os.environ.get("LENS_MAX_UPLOAD_MB", "").strip()
+    raw = MAX_UPLOAD_MB.get() or ""
     mb = float(raw) if raw else DEFAULT_MAX_UPLOAD_MB
     if not (mb > 0 and math.isfinite(mb)):
-        raise ValueError(f"LENS_MAX_UPLOAD_MB must be a positive number, got {raw!r}")
+        raise ValueError(f"ARGUS_LENS_MAX_UPLOAD_MB must be a positive number, got {raw!r}")
     return int(mb * 1024 * 1024)
 
 
@@ -743,14 +771,14 @@ def create_app(
     """Create a FastAPI application for image captioning.
 
     *cors* allows the localhost dev frontend (:3000); *cors_origins* (or
-    ``LENS_CORS_ORIGINS``, comma-separated) allow-lists other origins, and
+    ``ARGUS_LENS_CORS_ORIGINS``, comma-separated) allow-lists other origins, and
     *cors_allow_any* is a credential-less wildcard. Whatever CORS allows, a
     cross-site write (POST from a browser page on another origin) is refused
     unless that origin is named: the caption endpoints write sidecars, and a
     browser sends a cross-site form post without asking. A browser page served from this server's own host:port may write
     when that host is an IP literal or ``localhost``; a server reached by a DNS
     name (``http://morpheus:8100``) must name it in *trusted_hosts* (or
-    ``LENS_TRUSTED_HOSTS``, comma-separated host names, no port), because a
+    ``ARGUS_LENS_TRUSTED_HOSTS``, comma-separated host names, no port), because a
     bare hostname match is what DNS rebinding forges.
 
     ``/admin/unload`` requires ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``. With
@@ -768,14 +796,14 @@ def create_app(
     the variable set the token is required whatever *open_without_token* says.
     ``/health`` reports which holds as ``api_token_required``.
 
-    *read_only* (or ``LENS_READ_ONLY=1``) refuses every request that would
+    *read_only* (or ``ARGUS_LENS_READ_ONLY=1``) refuses every request that would
     write: ``.txt``/``.xmp`` sidecars, Immich pulls to disk and Immich
     write-back are a 403, while captions returned in the response still work.
     ``/health`` advertises it so a UI can disable those controls up front.
 
     *default_backend* captions every request that names no ``backend``. A
     caption request may pick another one (``backend`` field, #107); it is
-    built lazily and kept. *allowed_backends* (or ``ARGUS_ALLOWED_BACKENDS``,
+    built lazily and kept. *allowed_backends* (or ``ARGUS_LENS_ALLOWED_BACKENDS``,
     comma-separated) pins the names a request may pick (the default is always
     allowed), so a shared/public deployment can stop clients loading a
     second model onto its GPU; unset means any registered backend.
@@ -792,7 +820,13 @@ def create_app(
         from argus_lens.remote_gpu import check_remote_models
 
         # A self-hosted remote model iris doesn't manage is a warning (#200); off the loop, never blocking startup.
-        asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
+        future = asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
+
+        def _log_remote_check_error(done: asyncio.Future[Any]) -> None:
+            if not done.cancelled() and (exc := done.exception()) is not None:
+                logger.warning("remote_model_check_failed", error=str(exc))
+
+        future.add_done_callback(_log_remote_check_error)
         async with aregistered(engine.coordinator):
             try:
                 yield
@@ -810,10 +844,10 @@ def create_app(
         ],
     )
 
-    if cors_origins is None and (env_origins := os.environ.get("LENS_CORS_ORIGINS")):
+    if cors_origins is None and (env_origins := CORS_ORIGINS.get()):
         cors_origins = [o.strip() for o in env_origins.split(",") if o.strip()]
     if trusted_hosts is None:
-        trusted_hosts = [h.strip() for h in os.environ.get("LENS_TRUSTED_HOSTS", "").split(",") if h.strip()]
+        trusted_hosts = [h.strip() for h in (TRUSTED_HOSTS.get() or "").split(",") if h.strip()]
 
     # A "*" in the allow-list means --cors-any: anonymous reads from anywhere,
     # never credentials (with credentials Starlette reflects any Origin back,
@@ -848,9 +882,9 @@ def create_app(
     if "refiner" not in kwargs:
         from argus_lens.refine import refiner_from_env
 
-        kwargs["refiner"] = refiner_from_env()  # on by default; ARGUS_REFINE=off disables
+        kwargs["refiner"] = refiner_from_env()  # on by default; ARGUS_LENS_REFINE=off disables
     max_upload = _max_upload_bytes()
-    idle = os.environ.get("ARGUS_IDLE_UNLOAD_S", "").strip()
+    idle = IDLE_UNLOAD_S.get() or ""
     if idle and "idle_unload_s" not in kwargs:
         # Free VRAM after this many idle seconds (e.g. when sharing a GPU with ComfyUI).
         kwargs["idle_unload_s"] = float(idle)
@@ -860,12 +894,12 @@ def create_app(
     if recorder is None:
         from argus_lens.lineage import recorder_from_env
 
-        recorder = recorder_from_env()  # off unless LENS_RECORD_LINEAGE=1 (+ CORTEX_PG_URL)
+        recorder = recorder_from_env()  # off unless ARGUS_LENS_RECORD_LINEAGE=1 (+ CORTEX_PG_URL)
     engine = ArgusLens(backend=default_backend, recorder=recorder, **kwargs)
     # The name clients use for the default: the configured string, or the
     # instance's own name when an embedder passed a backend object.
     default_name = default_backend if isinstance(default_backend, str) else engine.backend.name
-    if allowed_backends is None and (env_allowed := os.environ.get("ARGUS_ALLOWED_BACKENDS", "").strip()):
+    if allowed_backends is None and (env_allowed := ALLOWED_BACKENDS.get()):
         allowed_backends = [b.strip() for b in env_allowed.split(",") if b.strip()]
     # None = any registered backend may be requested; a list pins the set (the
     # default is always usable, listed or not).
@@ -876,6 +910,8 @@ def create_app(
     # land on the lineage tape.
     engines: dict[str, ArgusLens] = {default_name: engine}
     engines_lock = threading.Lock()
+    # Set under engines_lock when shutdown starts: no engine is built once the pool has been snapshotted for closing.
+    shutting_down = threading.Event()
 
     def _engine_for_sync(backend: str | None) -> ArgusLens:
         """Return the engine for a requested *backend* (``None``/empty = the default).
@@ -895,6 +931,10 @@ def create_app(
         with engines_lock:
             if name in engines:
                 return engines[name]
+            if shutting_down.is_set():
+                # Shutdown closes the engines it found. One built now would never be closed or unloaded, and
+                # would record to the lineage recorder shutdown has already closed.
+                raise HTTPException(status_code=503, detail="server is shutting down")
             try:
                 resolved = _resolve_backend(name, **kwargs)
             except Exception as exc:  # unknown name, bad hybrid spec, constructor failure
@@ -922,8 +962,11 @@ def create_app(
         """At shutdown: let running captions finish, unload every model, then close the shared lineage recorder.
 
         The engines drain side by side, so the wait is one drain timeout, not one per engine; the recorder is
-        closed once, after all of them, as they share it.
+        closed once, after all of them, as they share it. A backend switch still building its engine finishes
+        first and is closed with the rest; a switch that arrives later is refused with a ``503``.
         """
+        with engines_lock:
+            shutting_down.set()
         pool = [eng for _, eng in _all_engines()]
         if pool:
             from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
@@ -938,16 +981,16 @@ def create_app(
             recorder.close()
 
     # Root for GET /folders browsing + relative folder captioning (UI folder picker).
-    default_source = source_root or os.environ.get("LENS_SOURCE_PATH")
+    default_source = source_root or SOURCE_PATH.get()
     if read_only is None:
-        read_only = env_flag("LENS_READ_ONLY")  # a mistyped value warns and stays off
+        read_only = env_flag(READ_ONLY)  # a mistyped value raises: the server does not start
 
     def _refuse_if_read_only(writes: bool, what: str) -> None:
         """Raise 403 when *writes* is requested on a read-only server."""
         if read_only and writes:
             raise HTTPException(
                 status_code=403,
-                detail=f"server is read-only (LENS_READ_ONLY): {what} are disabled; retry with writes off",
+                detail=f"server is read-only (ARGUS_LENS_READ_ONLY): {what} are disabled; retry with writes off",
             )
 
     # OpenAI-compatible /v1 endpoints (Frigate GenAI provider).
@@ -972,7 +1015,7 @@ def create_app(
 
     def _immich_configured() -> bool:
         """Whether both Immich variables are set (read per request, as the Immich endpoints do)."""
-        return bool(os.environ.get("IMMICH_URL") and os.environ.get("IMMICH_API_KEY"))
+        return bool(IMMICH_URL.get() and IMMICH_API_KEY.get())
 
     async def _health_fields() -> dict[str, Any]:
         """Lens's own ``/health`` fields, beside cortex's ``ServiceHealth`` ones.
@@ -1084,7 +1127,7 @@ def create_app(
 
         ``default`` names the backend a caption request without ``backend``
         uses; each entry's ``allowed`` says whether a request may pick it on
-        this server (``ARGUS_ALLOWED_BACKENDS``), and ``allowed`` at the top is
+        this server (``ARGUS_LENS_ALLOWED_BACKENDS``), and ``allowed`` at the top is
         that list (``null`` = no pin). A request for a backend that is not
         ``available`` or not ``allowed`` is refused with 400 (#107).
         """
@@ -1156,7 +1199,7 @@ def create_app(
 
         Only ``http(s)://`` URLs are accepted (anything else would be read as a
         server-side path). Non-public hosts are refused unless
-        ``LENS_URL_ALLOWED_HOSTS`` names them (#110).
+        ``ARGUS_LENS_URL_ALLOWED_HOSTS`` names them (#110).
         """
         if not req.image_url.lower().startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="image_url must be an http(s):// URL")
@@ -1459,7 +1502,7 @@ def create_app(
     async def folders(path: str = "") -> dict[str, Any]:
         """Browse mounted folders under the configured source root (UI picker)."""
         if not default_source:
-            raise HTTPException(status_code=400, detail="no source root configured (set LENS_SOURCE_PATH)")
+            raise HTTPException(status_code=400, detail="no source root configured (set ARGUS_LENS_SOURCE_PATH)")
         root = Path(default_source)
         if not root.is_dir():
             raise HTTPException(status_code=400, detail=f"source root is not a directory: {default_source}")
@@ -1629,8 +1672,14 @@ def create_app(
             # Inside the try: a planning error (a filesystem fault on exists()) must still cancel what started.
             try:
                 for asset in assets:
-                    # basename only: an Immich filename can never climb out of dest
-                    name = Path(asset["name"]).name
+                    # basename only: an Immich filename can never climb out of dest.
+                    # ``Path("..").name`` is ``..``, which ``safe_name`` refuses.
+                    raw_name = Path(asset["name"]).name
+                    try:
+                        name = safe_name(raw_name, pattern=_PULL_NAME, max_len=255, label="filename")
+                    except PathRefused:
+                        plans.append((raw_name or "filename", "refused", None))
+                        continue
                     if name in seen_names:
                         # Two assets in this request share a basename: skipping would
                         # silently drop the second one, so report it as a failure
@@ -1650,6 +1699,9 @@ def create_app(
                         line["error"] = (
                             f"filename collision: {name} was already written for another asset in this request"
                         )
+                    elif action == "refused":
+                        failed += 1
+                        line["error"] = f"filename refused: {name} is not a single safe name"
                     elif action == "skip":
                         skipped += 1
                     else:
@@ -1803,8 +1855,8 @@ def create_app(
             ``{"asset_id", "name", "error"}`` when fetching or captioning
             fails. A write-back failure keeps ``final_caption`` and adds
             ``error``: the caption was computed (don't discard GPU work), and
-            Immich may already hold part of the write (the description is set
-            before the tag upsert), so the line must not read as a no-op.
+            Immich may already hold part of the write (the tags are attached
+            before the description is set), so the line must not read as a no-op.
             """
             ref = AssetRef(id=asset["id"])
             if sink is not None:
@@ -1842,12 +1894,24 @@ def create_app(
             caption = _immich_description(result)
             outcome = {"asset_id": asset["id"], "name": asset["name"], "final_caption": caption}
             if sink is not None:
+                # The read before the caption can be stale: a person can write a description while the
+                # GPU run is in flight. Apply the same rule to the state immediately before the PUT.
+                # ``overwrite`` still reads nothing. A failed re-read writes nothing.
+                if req.write_back_mode != "overwrite":
+                    try:
+                        kept = _kept_description(ref)
+                    except Exception as exc:  # noqa: BLE001 - never write when the fresh state is unknown
+                        outcome["error"] = f"could not read the asset's description, so nothing was written: {exc}"
+                        return outcome
+                    if kept is not None:
+                        outcome["skipped"] = kept
+                        return outcome
                 try:
                     # The marker tag goes on only with a description: it says "lens wrote this description".
                     marker = [LENS_TAG] if caption else []
                     sink.write(ref, keywords=[*_parse_keywords(result.raw_tags), *marker], description=caption)
                 except Exception as exc:  # noqa: BLE001 - report per-asset, keep going
-                    outcome["error"] = f"write_back failed (caption computed; description may already be set): {exc}"
+                    outcome["error"] = f"write_back failed (caption computed; tags may already be attached): {exc}"
             return outcome
 
         clients = _SharedClients(source, sink)

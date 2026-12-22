@@ -76,6 +76,24 @@ def test_resolve_min_vram_mb_env_override(monkeypatch) -> None:
     assert resolve_min_vram_mb("florence2") == 2500  # invalid → estimate
 
 
+def test_registry_import_survives_malformed_model_idle_seconds(monkeypatch) -> None:
+    """Malformed, non-finite, or negative MODEL_IDLE_SECONDS falls back to 300.0 instead of crashing import."""
+    import importlib
+
+    import argus_lens.registry as registry
+
+    try:
+        for bad in ("5m", "nan", "inf", "-10"):
+            monkeypatch.setenv("ARGUS_LENS_MODEL_IDLE_SECONDS", bad)
+            monkeypatch.delenv("ARGUS_MODEL_IDLE_SECONDS", raising=False)
+            importlib.reload(registry)
+            assert registry._DEFAULT_IDLE_SECONDS == 300.0, bad
+    finally:
+        monkeypatch.delenv("ARGUS_LENS_MODEL_IDLE_SECONDS", raising=False)
+        monkeypatch.delenv("ARGUS_MODEL_IDLE_SECONDS", raising=False)
+        importlib.reload(registry)
+
+
 # --------------------------------------------------------------------------- #
 # Coordinators
 # --------------------------------------------------------------------------- #

@@ -17,10 +17,15 @@ import httpx
 from PIL import Image
 
 from argus_lens.connectors.base import AssetRef
+from argus_lens.declared import IMMICH_MAX_ORIGINAL_BYTES
 
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
 MAX_REDIRECTS = 5
+# A batch run holds one original per in-flight fetch. This bounds that buffer (same order as the upload and
+# URL-fetch caps). Override with IMMICH_MAX_ORIGINAL_BYTES for larger legitimate originals.
+DEFAULT_MAX_ORIGINAL_BYTES = 50 * 1024 * 1024
+_READ_CHUNK = 64 * 1024
 # The Immich tag lens attaches to every asset it writes a description to. It is how a later run tells its own
 # caption from one a person wrote, and how a person filters lens's captions in Immich.
 LENS_TAG = "argus-lens"
@@ -28,6 +33,51 @@ LENS_TAG = "argus-lens"
 
 class AlbumListingMismatch(ValueError):
     """Immich answered an album's asset listing with more assets than the album holds."""
+
+
+class OriginalTooLarge(ValueError):
+    """An Immich original is larger than the configured download cap."""
+
+
+def _max_original_bytes() -> int:
+    """The original-download cap: ``IMMICH_MAX_ORIGINAL_BYTES``, else :data:`DEFAULT_MAX_ORIGINAL_BYTES`."""
+    raw = IMMICH_MAX_ORIGINAL_BYTES.get() or ""
+    if not raw:
+        return DEFAULT_MAX_ORIGINAL_BYTES
+    try:
+        limit = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"IMMICH_MAX_ORIGINAL_BYTES must be a positive integer, got {raw!r}") from exc
+    if limit <= 0:
+        raise ValueError(f"IMMICH_MAX_ORIGINAL_BYTES must be a positive integer, got {raw!r}")
+    return limit
+
+
+def _read_capped(resp: httpx.Response, limit: int, asset_id: str) -> bytes:
+    """Stream *resp*'s body and stop once it exceeds *limit* bytes.
+
+    A declared ``Content-Length`` over the cap is refused before any body bytes
+    are kept. A missing or understated length is still enforced while reading,
+    so a chunked or lying body cannot grow without bound. The read size is at
+    most one chunk past the cap; the overflow is not retained.
+    """
+    raw_length = resp.headers.get("content-length")
+    if raw_length is not None and raw_length.strip():
+        try:
+            announced = int(raw_length)
+        except ValueError:
+            announced = None
+        if announced is not None and announced > limit:
+            raise OriginalTooLarge(f"asset {asset_id!r} original is {announced} bytes, over the {limit} byte limit")
+    parts: list[bytes] = []
+    total = 0
+    # Chunk no larger than the cap, so a small limit still stops before the next transport read fills a big buffer.
+    for chunk in resp.iter_bytes(chunk_size=min(_READ_CHUNK, limit)):
+        if total + len(chunk) > limit:
+            raise OriginalTooLarge(f"asset {asset_id!r} original exceeds the {limit} byte limit")
+        parts.append(chunk)
+        total += len(chunk)
+    return b"".join(parts)
 
 
 class _ImmichClient:
@@ -140,7 +190,9 @@ class ImmichSource(_ImmichClient):
 
         Immich 2 lists them in ``GET /api/albums/{id}``. Immich 3 dropped
         ``assets`` from that answer, so there they are read by searching for
-        the album (:meth:`_search_album_assets`).
+        the album (:meth:`_search_album_assets`). That search is bounded by
+        ``assetCount``; a missing or null count raises ``KeyError`` rather
+        than being read as an empty album.
         """
         resp = self._http.get(
             self._url(f"/api/albums/{quote(album_id, safe='')}"),
@@ -150,7 +202,13 @@ class ImmichSource(_ImmichClient):
         album = resp.json()
         assets = album.get("assets")
         if assets is None:
-            assets = self._search_album_assets(album_id, int(album.get("assetCount") or 0))
+            # Coercing a missing count to 0 skips the search and returns [], so a caption run processes nothing
+            # and reports success, and the bound that refuses an unbounded search never runs.
+            if album.get("assetCount") is None:
+                raise KeyError(
+                    f"album {album_id!r} has no assetCount; refusing to treat a missing count as an empty album"
+                )
+            assets = self._search_album_assets(album_id, int(album["assetCount"]))
         return [
             {"id": asset["id"], "name": asset.get("originalFileName") or asset["id"]}
             for asset in assets
@@ -233,18 +291,25 @@ class ImmichSource(_ImmichClient):
         httpx strips only ``Authorization`` on a cross-origin hop and would
         forward the custom ``x-api-key`` header, so the key is sent only while
         the target keeps the base URL's scheme, host and port.
+
+        The body is streamed and refused (:class:`OriginalTooLarge`) once it
+        exceeds the configured maximum (:func:`_max_original_bytes`), so one
+        huge original — or a misbehaving redirect target — cannot exhaust
+        memory in a batch run.
         """
         base = httpx.URL(self._base_url)
         url = httpx.URL(self._url(self._asset_path(ref.id, "/original")))
         headers = self._headers(accept="*/*")
+        limit = _max_original_bytes()
         for _ in range(MAX_REDIRECTS + 1):
-            resp = self._http.get(url, headers=headers, follow_redirects=False)
-            if not resp.is_redirect:
+            with self._http.stream("GET", url, headers=headers, follow_redirects=False) as resp:
+                if resp.is_redirect:
+                    url = url.join(resp.headers["location"])
+                    if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+                        headers = {"Accept": "*/*"}
+                    continue
                 resp.raise_for_status()
-                return resp.content
-            url = url.join(resp.headers["location"])
-            if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
-                headers = {"Accept": "*/*"}
+                return _read_capped(resp, limit, ref.id)
         raise httpx.TooManyRedirects(f"more than {MAX_REDIRECTS} redirects fetching asset {ref.id!r}")
 
     def fetch_image(self, ref: AssetRef) -> Image.Image:
@@ -264,17 +329,14 @@ class ImmichSink(_ImmichClient):
         are reused) and attached with ``PUT /api/tags/assets``. The description
         is set via ``PUT /api/assets/{id}``.
 
+        The tag is attached before the description. A failed tag write then leaves
+        the old description in place: a description written first, with no
+        ``argus-lens`` tag, would be treated as a person's on the next ``refresh``
+        and never replaced.
+
         Empty values are skipped rather than written, so an empty *description*
         never clobbers one already set in Immich.
         """
-        if description:
-            resp = self._http.put(
-                self._url(self._asset_path(ref.id)),
-                headers=self._headers(),
-                json={"description": description},
-            )
-            resp.raise_for_status()
-
         if keywords:
             resp = self._http.put(
                 self._url("/api/tags"),
@@ -288,5 +350,13 @@ class ImmichSink(_ImmichClient):
                 self._url("/api/tags/assets"),
                 headers=self._headers(),
                 json={"tagIds": tag_ids, "assetIds": [ref.id]},
+            )
+            resp.raise_for_status()
+
+        if description:
+            resp = self._http.put(
+                self._url(self._asset_path(ref.id)),
+                headers=self._headers(),
+                json={"description": description},
             )
             resp.raise_for_status()

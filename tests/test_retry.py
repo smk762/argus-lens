@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 import weakref
 
 import pytest
 
 from argus_lens import retry
-from argus_lens.retry import OOMDeadlineExceededError, run_with_oom_retry
+from argus_lens.retry import OOMDeadlineExceededError, is_oom_error, run_with_oom_retry
 
 
 def test_zero_interval_survives_many_oom_attempts() -> None:
@@ -29,11 +30,17 @@ def test_zero_interval_survives_many_oom_attempts() -> None:
 def test_clear_gpu_cache_collects_before_emptying(monkeypatch) -> None:
     """gc.collect() runs first, so cycle-held tensors are freed before empty_cache() returns blocks."""
     order: list[str] = []
+    test_thread = threading.current_thread()
+
+    def _record(name: str):
+        """Record *name* only from this test's thread: an idle-sweep thread may collect and empty meanwhile (#285)."""
+        return lambda: order.append(name) if threading.current_thread() is test_thread else None
+
     fake_torch = types.SimpleNamespace(
-        cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=lambda: order.append("empty_cache"))
+        cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=_record("empty_cache"))
     )
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
-    monkeypatch.setattr(retry.gc, "collect", lambda: order.append("collect"))
+    monkeypatch.setattr(retry.gc, "collect", _record("collect"))
     retry.clear_gpu_cache()
     assert order == ["collect", "empty_cache"]
 
@@ -82,3 +89,16 @@ def test_deadline_error_keeps_the_oom_without_its_frames() -> None:
     assert info.value.__cause__ is info.value.last_error
     assert info.value.last_error.__traceback__ is None
     assert info.value.attempts == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # onnxruntime 1.32 at a gpu_mem_limit, as it raised on an RTX 3090.
+        "bfc_arena.cc:360 AllocateRawInternal Available memory of 0 is smaller than requested bytes of 29503488",
+        "bfc_arena.cc Failed to allocate memory for requested buffer of size 29503488",
+    ],
+)
+def test_onnx_runtime_allocation_failures_are_oom(message: str) -> None:
+    """WD14 on the GPU raises these rather than torch's OutOfMemoryError, and they are retried the same way."""
+    assert is_oom_error(RuntimeError(message))

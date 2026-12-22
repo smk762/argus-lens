@@ -190,9 +190,14 @@ def test_failed_load_lets_the_next_acquire_retry():
 def test_free_empties_cuda_cache_and_logs_when_cpu_move_fails(monkeypatch):
     """A model whose .cpu() raises is logged, the other parts are still moved, and empty_cache() runs."""
     emptied: list[bool] = []
-    fake_torch = types.SimpleNamespace(
-        cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=lambda: emptied.append(True))
-    )
+    test_thread = threading.current_thread()
+
+    def _empty_cache() -> None:
+        """Count only this test's call: an earlier test's idle-sweep thread may free a model meanwhile (#285)."""
+        if threading.current_thread() is test_thread:
+            emptied.append(True)
+
+    fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=_empty_cache))
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     registry = ModelRegistry(idle_seconds=3600)
     stuck, ok = _FakeModel("stuck", fail_cpu=True), _FakeModel("ok")

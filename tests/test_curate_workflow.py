@@ -319,6 +319,36 @@ def test_a_symlink_export_replaces_an_earlier_copy(tmp_path) -> None:
     assert out.is_symlink() and out.resolve() == image.resolve()
 
 
+def test_export_does_not_follow_a_person_folder_symlinked_out_of_the_destination(tmp_path, capsys) -> None:
+    """A person folder that is a symlink to a directory outside dest is not written through, and not pruned."""
+    run, _image = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    leftover = outside / "s1_IMG_1_abcdef01.jpg"
+    Image.new("RGB", (8, 8)).save(leftover)
+    (outside / "s1_IMG_1_abcdef01.txt").write_text("keep", encoding="utf-8")
+    dest = tmp_path / "dataset"
+    dest.mkdir()
+    (dest / "alice").symlink_to(outside)
+    curate.main(["export", str(run), str(dest)])
+    assert leftover.read_bytes()
+    assert (outside / "s1_IMG_1_abcdef01.txt").read_text() == "keep"
+    assert "leaves the destination" in capsys.readouterr().err
+
+
+def test_export_does_not_follow_a_symlink_outside_the_source_root(tmp_path, capsys) -> None:
+    """A path under the root that is a symlink to a file outside it is not linked or copied."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    outside = tmp_path / "secret.jpg"
+    Image.new("RGB", (8, 8), "red").save(outside)
+    image.unlink()
+    image.symlink_to(outside)
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in dest.rglob("*") if p.is_file() or p.is_symlink()]
+    assert "outside the source root" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("rel_path", ["/etc/hostname", "../outside.jpg", "alice/../../outside.jpg"])
 def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, capsys) -> None:
     """A rel_path that is absolute or climbs out with .. is skipped, never linked (pack 057a7d7508)."""
@@ -330,6 +360,31 @@ def test_export_never_links_outside_the_source_root(tmp_path, rel_path: str, cap
     curate.main(["export", str(run), str(dest)])
     assert not [p for p in dest.rglob("*") if p.is_file() or p.is_symlink()]
     assert "skipped 1 whose path is outside the source root" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stem", ["portrait [1]", "Mum's 60th", "cat & dog #2", "cafe\u0301", "_DSC0001"])
+def test_export_takes_an_ordinary_file_name(tmp_path, stem: str) -> None:
+    """Brackets, apostrophes and accents stored as combining marks are file names, not paths."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    image.rename(image.with_name(f"{stem}.jpg"))
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace("IMG_1.jpg", json.dumps(f"{stem}.jpg")[1:-1]))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert (dest / "alice" / f"s1_{stem}_abcdef01.jpg").is_symlink()
+    assert (dest / "alice" / f"s1_{stem}_abcdef01.txt").read_text() == "sks, woman"
+
+
+def test_export_keeps_the_suffix_of_a_symlinked_source(tmp_path) -> None:
+    """A source that links to a suffix-less file under the root still exports as an image kohya will pick up."""
+    run, image = _export_run(tmp_path, str(tmp_path / "src"))
+    blob = tmp_path / "src" / "blobs" / "0a1b2c"
+    blob.parent.mkdir()
+    image.rename(blob)
+    image.symlink_to(blob)
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert (dest / "alice" / "s1_IMG_1_abcdef01.jpg").resolve() == blob.resolve()
 
 
 def test_a_copy_export_refreshes_a_copy_whose_source_changed(tmp_path) -> None:
@@ -564,7 +619,7 @@ def test_export_never_writes_or_prunes_outside_the_destination(tmp_path, name: s
     assert bystander.read_text() == "not this run's"
     assert sorted(p for p in tmp_path.rglob("*") if dest not in p.parents) == before
     assert not list(dest.iterdir())
-    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+    assert "skipped 1 whose name, shoot_id or image_id is not one path part" in capsys.readouterr().out
 
 
 def test_export_skips_a_shoot_id_that_is_a_path(tmp_path, capsys) -> None:
@@ -576,7 +631,20 @@ def test_export_skips_a_shoot_id_that_is_a_path(tmp_path, capsys) -> None:
     dest = tmp_path / "dataset"
     curate.main(["export", str(run), str(dest)])
     assert not [p for p in tmp_path.rglob("*.txt")]
-    assert "skipped 1 whose name or shoot_id is not one path part" in capsys.readouterr().out
+    assert "skipped 1 whose name, shoot_id or image_id is not one path part" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("image_id", ["ab/../../x", "/etc/passwd", "..", "NOTHEX12"])
+def test_export_skips_an_image_id_that_would_not_name_one_file(tmp_path, image_id: str, capsys) -> None:
+    """The image_id's first 8 characters end every exported stem: a separator in them would nest the file under a
+    folder that does not exist, and anything but hex is never pruned, so the row is skipped (pack d37e88bf2b)."""
+    run, _ = _export_run(tmp_path, str(tmp_path / "src"))
+    path = run / "captions.sdxl.jsonl"
+    path.write_text(path.read_text().replace('"image_id": "abcdef0123456789"', f'"image_id": {json.dumps(image_id)}'))
+    dest = tmp_path / "dataset"
+    curate.main(["export", str(run), str(dest)])
+    assert not [p for p in tmp_path.rglob("*.txt")]
+    assert "skipped 1 whose name, shoot_id or image_id is not one path part" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", ["ABSOLUTE", "../outside", ".."])

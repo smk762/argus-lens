@@ -386,6 +386,8 @@ class _Proxy:
         self.writers: set[asyncio.StreamWriter] = set()
         self.server: asyncio.Server | None = None
         self.websockets = 0
+        # One list per client connection: sizes returned by read(), not how much the client wrote.
+        self.client_read_sizes: list[list[int]] = []
 
     async def start(self) -> str:
         """Listen on a free local port; return the URL to give the client."""
@@ -409,6 +411,8 @@ class _Proxy:
             up_writer.transport.abort()
             return
         self.writers.add(up_writer)
+        read_sizes: list[int] = []
+        self.client_read_sizes.append(read_sizes)
 
         async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter, count: bool) -> None:
             # Header names are case-insensitive, and read() can split the upgrade line across chunks.
@@ -417,6 +421,7 @@ class _Proxy:
             try:
                 while data := await source.read(65536):
                     if count:
+                        read_sizes.append(len(data))
                         pending += data
                         if needle in pending.lower():
                             self.websockets += 1
@@ -559,11 +564,43 @@ async def test_proxy_forgets_connections_when_a_pump_raises_a_non_os_error(monke
         await upstream.wait_closed()
 
 
+def _upgrade_read_boundaries(read_sizes: list[int], payload: bytes) -> list[int]:
+    """Offsets where a proxy read ended inside the upgrade header.
+
+    The length of a client write is not one of these: loopback TCP may split it, so only sizes ``read()``
+    actually returned count.
+    """
+    needle = b"upgrade: websocket"
+    start = payload.lower().find(needle)
+    if start < 0:
+        return []
+    end = start + len(needle)
+    offset = 0
+    found: list[int] = []
+    for size in read_sizes:
+        offset += size
+        if start < offset < end:
+            found.append(offset)
+        elif offset >= end:
+            break
+    return found
+
+
+def test_upgrade_read_boundary_is_not_the_client_write_length() -> None:
+    """A 65536-byte client write is not a read boundary unless a proxy read actually ended there."""
+    payload = b"x" * 65529 + b"upgrade: websocket" + b"\r\n\r\n"
+    assert _upgrade_read_boundaries([len(payload)], payload) == []
+    assert _upgrade_read_boundaries([65536, len(payload) - 65536], payload) == [65536]
+    # A short read can end inside the header and still leave the read-size offset as its own boundary.
+    assert _upgrade_read_boundaries([65530, 6, len(payload) - 65536], payload) == [65530, 65536]
+
+
 async def test_proxy_counts_a_websocket_upgrade_despite_case_and_split_reads() -> None:
     """An upgrade is counted when its header is any case or split across reads.
 
     Detection used to require the exact bytes ``Upgrade: websocket`` inside one ``read(65536)`` chunk, so a
     lowercase header (what many clients send) or one straddling a read never incremented ``websockets``.
+    One client write is not one proxy read: the read-size case checks the sizes the proxy recorded.
     """
     forwarded: asyncio.Queue[tuple[bytearray, asyncio.Condition]] = asyncio.Queue()
 
@@ -614,8 +651,12 @@ async def test_proxy_counts_a_websocket_upgrade_despite_case_and_split_reads() -
         split_at = 7
         prefix = b"GET / HTTP/1.1\r\n" + b"x" * (65536 - split_at - len(b"GET / HTTP/1.1\r\n"))
         first, second = prefix + mixed[:split_at], mixed[split_at:] + b"\r\n\r\n"
-        assert len(first) == 65536  # the header straddles the proxy's read size
-        assert await send(first, second) == first + second
+        assert len(first) == 65536  # how much the client wrote, not how much one proxy read returned
+        body = await send(first, second)
+        assert body == first + second
+        # send() forwards each part before the next write, so a read ends at len(first) even when
+        # read(65536) returns short. That recorded offset — not the write length — is the boundary.
+        assert 65536 in _upgrade_read_boundaries(proxy.client_read_sizes[-1], body)
         assert proxy.websockets == 3
     finally:
         await proxy.close()
@@ -645,7 +686,7 @@ async def _cleanup(*steps: Callable[[], Awaitable[Any]]) -> None:
     for step in steps:
         try:
             await step()
-        except Exception as error:  # noqa: BLE001 - one cleanup failure must not skip the steps after it
+        except BaseException as error:  # noqa: BLE001 - CancelledError is a BaseException; it must not skip the rest
             errors.append(error)
     if len(errors) == 1:
         raise errors[0]
@@ -685,6 +726,24 @@ def test_a_failing_cleanup_step_does_not_skip_the_rest() -> None:
             )
         assert ran == ["stop", "close", "delete", "proxy"]
         assert [error.args[0] for error in raised.value.exceptions] == ["stop", "close", "proxy"]
+
+    asyncio.run(scenario())
+
+
+def test_a_cancelled_cleanup_step_does_not_skip_the_rest() -> None:
+    """CancelledError is a BaseException: it must not skip the proxy close or the row delete."""
+
+    async def scenario() -> None:
+        ran: list[str] = []
+
+        async def record(name: str, *, cancel: bool = False) -> None:
+            ran.append(name)
+            if cancel:
+                raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await _cleanup(lambda: record("stop", cancel=True), lambda: record("proxy"))
+        assert ran == ["stop", "proxy"]
 
     asyncio.run(scenario())
 
