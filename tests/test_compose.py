@@ -270,6 +270,7 @@ def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> Non
         "install -dm1777 /run/argus-gpu",
         "install -d -m=1777 /run/argus-gpu",
         "install -d -m 01777 /run/argus-gpu",
+        "install -d -g lens-members -m 1777 /run/argus-gpu",  # the "-m" inside a name is not the mode option
         "install -d --mode=1777 /run/argus-gpu",
         "sudo install -d -m 1777 /tmp/argus-gpu",
         "mkdir -m 1777 /run/argus-gpu",

@@ -212,15 +212,16 @@ def _redacted(url: str) -> str:
     """``scheme://host:port`` of *url*, for a log line: never its userinfo, path or query.
 
     ``urlsplit`` ends the host part at the first ``/``, ``?`` or ``#``, so a password holding one of them
-    unencoded (``http://user:pa/ss@host``) leaves ``user:pa`` as the host and no ``@`` to cut at. An ``@`` after
-    the host part can't be told from that, so the host is then not printed at all; nor is it for a URL that
-    won't parse.
+    unencoded (``http://user:pa/ss@host``) leaves ``user:pa`` as the host and no ``@`` to cut at, or the wrong one
+    when the user name is an email (``http://me@corp.com:pa/ss@host``). An ``@`` after the host part can't be told
+    from that, so the host is then not printed at all; nor is it for a URL that won't parse. A URL with no scheme is
+    read as ``host:port``, so its user name is not taken for the scheme.
     """
     try:
-        parts = urlsplit(url)
+        parts = _urlsplit(url)
     except ValueError:
         return "<unparseable url>"
-    if "@" in url and "@" not in parts.netloc:
+    if url.count("@") > parts.netloc.count("@"):
         return f"{parts.scheme}://<redacted>"
     return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
 
@@ -465,7 +466,12 @@ def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority:
                     detail="argus-iris could not be reached, so this call runs unleased at its configured URL: "
                     "iris doesn't see it and may grant the same GPU to another tenant (ADR 0017)",
                 )
-            url = granted_url(getattr(grant, "base_url", None), base_url)
+            granted = getattr(grant, "base_url", None)
+            url = granted_url(granted, base_url)
+            if url is None and granted and granted.strip():
+                # An unusable grant (logged by granted_url) names no Ollama this call will use: hand it back, rather
+                # than hold a GPU iris placed it on while the call runs at the configured URL.
+                held.close()
             where = _host_class(url) if url is not None else "self_hosted"
             if url is not None and where == "unresolvable":
                 # Not the same as a public address: the grant may well be a LAN GPU whose name lens's resolver

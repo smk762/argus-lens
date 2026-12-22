@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.20.0] - 2026-12-21
+## [0.20.0] - 2026-12-22
+
+### Added
+
+- `argus-lens caption` reads its keys from files: `--api-key-file`, `--verifier-key-file` and `--refine-key-file`.
+  A key passed as a flag shows in the process list and the shell history.
 
 ### Changed
 
@@ -43,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dataset export also drops address, postal code, coordinate, ZIP and time zone fields from `exif`.
 - `workflows/curate_index.py export` skips a source that resolves outside the source root, a symlink included.
 - `caption --output` refuses a directory before the model runs.
+- `caption --output` refuses to replace an existing file unless `--overwrite` is passed.
+- `caption` with no verifier key uses `ARGUS_LENS_OPENAI_COMPAT_API_KEY` for the `--reconcile` verifier, where it
+  sent none. The key goes to whatever host `--verifier-url` names.
+- An empty Replicate output is an error, not an empty caption.
+- An argus-iris grant with no scheme (`node:11434`) is read as `http://node:11434`. One that names no usable host is
+  handed back, and the call goes unleased to its configured URL.
 
 ### Security
 
@@ -50,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leads out of their root or destination folder.
 - The Supabase thumbnail stores refuse a decompression bomb and an unsupported content type with a `ValueError`.
 - An inline `/v1/chat/completions` image one or two bytes over the size cap is now a `413`.
+- The log lines about remote models no longer show part of a password when the URL's userinfo holds an unencoded
+  `/`, `?` or `#`, or the user name when the URL has no scheme.
+- The standalone `docker run` example passes the API token with `--env-file`, not on the command line.
 
 ### Fixed
 
@@ -61,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unloading leaves an engine marked loaded while its model is still held, and does not report the VRAM as freed.
 - The Postgres exporter writes the empty object or array for a missing JSON column instead of failing the row.
 - A failed write of `descriptions.partial.json` no longer destroys the descriptions it already held.
+- A malformed, negative or non-finite `ARGUS_LENS_MODEL_IDLE_SECONDS` logs a warning and uses 300 seconds, where a
+  malformed one stopped lens from importing.
+- A malformed service URL in argus-iris's list no longer breaks the remote-model check, and a failure of that check
+  at startup is logged.
+- The replay backend reconnects only when the connection was lost, not on any SQL or data error.
+- A backend switch that arrives during shutdown is a `503`, not an engine that is never unloaded.
+- A closed engine no longer downloads weights.
 
 ## [0.19.1] - 2026-12-14
 

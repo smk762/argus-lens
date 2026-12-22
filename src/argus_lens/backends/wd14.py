@@ -225,10 +225,17 @@ class WD14Backend(LocalBackend):
         self._model_filename = _model_filename(self._repo)
         self.threshold = threshold
         self._registry = registry or get_default_registry()
+        self._cpu_key: str | None = None  # registry key of a loaded session that runs on the CPU
 
     @property
     def requires_gpu(self) -> bool:
-        """True when the session would run on CUDA, so the engine takes a GPU lease for it (ADR 0025)."""
+        """True when the session would run on CUDA, so the engine takes a GPU lease for it (ADR 0025).
+
+        A loaded session that ONNX Runtime put on the CPU needs none. Once it is evicted the next load tries CUDA
+        again, so the answer goes back to what that load would ask for.
+        """
+        if self._cpu_key == self._cache_key(self._device) and self._registry.is_cached(self._cpu_key):
+            return False
         try:
             return self._select_providers(self._device)[0] == "CUDAExecutionProvider"
         except ImportError:
@@ -478,6 +485,9 @@ class WD14Backend(LocalBackend):
         device = self._device
         cache_key = self._cache_key(device)
         with self._acquire(cache_key, lambda: self._loader(device)) as (session, tags, input_name):
+            get_providers = getattr(session, "get_providers", None)
+            on_cpu = get_providers is not None and "CUDAExecutionProvider" not in get_providers()
+            self._cpu_key = cache_key if on_cpu else None
             img_np = self._preprocess(image, self._input_size(session))
             probs = session.run(None, {input_name: img_np})[0][0]
             if len(probs) != len(tags):
