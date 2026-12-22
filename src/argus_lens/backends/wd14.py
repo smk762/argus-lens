@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -99,12 +100,42 @@ def _digests(repo: str) -> tuple[str, str, str]:
 # The key is the file's identity and change stamps: device, inode, size, mtime and ctime. os.utime can put an mtime
 # back, but any write or utime moves the ctime, so a file replaced with same-size bytes is hashed again. The pin
 # it was checked against is part of the key: a file verified against one digest vouches for that digest alone.
-_VERIFIED: set[tuple[str, int, int, int, int, int, str]] = set()
+_MAX_VERIFIED = 64
+_VERIFIED: dict[tuple[str, int, int, int, int, int, str], None] = {}
+_VERIFIED_LOCK = threading.Lock()
 
 
 def _stat_key(path: Path, st: os.stat_result, sha256: str) -> tuple[str, int, int, int, int, int, str]:
     """The :data:`_VERIFIED` key for *path* with stat *st*, checked against pin *sha256*."""
     return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, sha256.lower())
+
+
+def _is_verified(key: tuple[str, int, int, int, int, int, str]) -> bool:
+    """Return True when *key* is cached, refreshing its recency when ``_VERIFIED`` is a dict."""
+    with _VERIFIED_LOCK:
+        if key not in _VERIFIED:
+            return False
+        if isinstance(_VERIFIED, dict):
+            _VERIFIED.pop(key, None)
+            _VERIFIED[key] = None
+        return True
+
+
+def _remember_verified(key: tuple[str, int, int, int, int, int, str]) -> None:
+    """Record *key*, dropping stale entries for the same path and enforcing :data:`_MAX_VERIFIED`."""
+    with _VERIFIED_LOCK:
+        if isinstance(_VERIFIED, dict):
+            for stale in [k for k in _VERIFIED if k[0] == key[0]]:
+                del _VERIFIED[stale]
+            _VERIFIED[key] = None
+            while len(_VERIFIED) > _MAX_VERIFIED:
+                del _VERIFIED[next(iter(_VERIFIED))]
+        else:
+            for stale in [k for k in _VERIFIED if k[0] == key[0]]:
+                _VERIFIED.discard(stale)
+            _VERIFIED.add(key)
+            while len(_VERIFIED) > _MAX_VERIFIED:
+                _VERIFIED.pop()
 
 
 def _check_digest(path: Path, sha256: str) -> None:
@@ -117,7 +148,7 @@ def _check_digest(path: Path, sha256: str) -> None:
         # The stat comes from the handle that is hashed, so the key names the bytes read, and it is taken again
         # after reading: a file changed mid-hash is checked but never cached.
         key = _stat_key(path, os.fstat(fh.fileno()), sha256)
-        if key in _VERIFIED:
+        if _is_verified(key):
             return
         digest = hashlib.sha256()
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
@@ -128,7 +159,7 @@ def _check_digest(path: Path, sha256: str) -> None:
             f"{path}: sha256 {digest.hexdigest()} is not the pinned {sha256}; delete it to download it again"
         )
     if unchanged:
-        _VERIFIED.add(key)
+        _remember_verified(key)
 
 
 def _download_model(dest_dir: Path, repo: str = _HF_REPO) -> None:

@@ -4,16 +4,35 @@ from __future__ import annotations
 
 import re
 
-# install/mkdir take -m/--mode; chmod's first non-option token is the mode.
+# install/mkdir take -m/--mode (including combined short flags like -dm1777); chmod's first non-option token is the mode.
 _COMMAND = re.compile(r"\b(install|mkdir|chmod)\b")
-_INSTALL_MODE = re.compile(r"(?:--mode|-m)(?:=|\s*)([0-7]{3,5})\b")
+_OCTAL_MODE = re.compile(r"(?:0[oO])?[0-7]{3,5}")
+_SYMBOLIC_CLAUSE = re.compile(r"([ugoa]*)([+=])([rwxXst]+)")
+_INSTALL_MODE = re.compile(r"(?:--mode(?:\s+|=)|-[A-Za-z]*m(?:=|\s*))([^\s;|&#]+)")
 _COMMAND_END = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
 _MODE_PUNCT = "`\"'.,;:()"
 
 
 def _other_write(mode: str) -> bool:
     """True when an octal mode sets the other-write bit (world-writable)."""
-    return bool(int(mode, 8) & 0o002)
+    octal = mode[2:] if mode.lower().startswith("0o") else mode
+    return bool(int(octal, 8) & 0o002)
+
+
+def _mode_is_world_writable(mode: str) -> bool:
+    """True when an octal or symbolic mode grants write permission to others."""
+    cleaned = mode.strip(_MODE_PUNCT)
+    if not cleaned:
+        return False
+    if _OCTAL_MODE.fullmatch(cleaned):
+        return _other_write(cleaned)
+    for clause in cleaned.split(","):
+        match = _SYMBOLIC_CLAUSE.fullmatch(clause.strip(_MODE_PUNCT))
+        if match and "w" in match.group(3):
+            who = match.group(1)
+            if not who or "a" in who or "o" in who:
+                return True
+    return False
 
 
 def _command_tail(rest: str) -> str:
@@ -22,7 +41,7 @@ def _command_tail(rest: str) -> str:
 
 
 def _chmod_mode(rest: str) -> str | None:
-    """The octal mode chmod would apply, ignoring leading options.
+    """The mode token chmod would apply, ignoring leading options.
 
     ``--`` only ends the options: the token after it is the mode (``chmod -- 1777 /path``).
     """
@@ -33,9 +52,13 @@ def _chmod_mode(rest: str) -> str | None:
             continue
         if options and token.startswith("-"):
             continue
-        mode = token.split(",", 1)[0].strip(_MODE_PUNCT)
-        if re.fullmatch(r"[0-7]{3,5}", mode):
-            return mode
+        cleaned = token.strip(_MODE_PUNCT)
+        if _OCTAL_MODE.fullmatch(cleaned) or all(
+            _SYMBOLIC_CLAUSE.fullmatch(c.strip(_MODE_PUNCT)) or re.fullmatch(r"[ugoa]*-[rwxXst]+", c.strip(_MODE_PUNCT))
+            for c in cleaned.split(",")
+            if c.strip(_MODE_PUNCT)
+        ):
+            return cleaned
         return None
     return None
 
@@ -43,10 +66,10 @@ def _chmod_mode(rest: str) -> str | None:
 def world_writable_setup(text: str) -> str | None:
     """Return the first line whose install, mkdir, or chmod sets the other-write bit.
 
-    ``1777``, ``0777``, ``777``, and any other octal mode with that bit
-    (``666``, ``707``, ``--mode=1777``, ``-m1777``) count. A prose mention of
-    ``1777`` with no such command does not, and group-only modes such as
-    ``2770`` do not.
+    ``1777``, ``0777``, ``777``, ``0o666``, symbolic forms like ``a+rw`` or
+    ``o+w``, and combined flags (``--mode=1777``, ``-dm1777``, ``-m=1777``)
+    count. A prose mention of ``1777`` with no such command does not, and
+    group-only modes such as ``2770`` or ``g+w`` do not.
     """
     for line in text.splitlines():
         for match in _COMMAND.finditer(line):
@@ -56,6 +79,6 @@ def world_writable_setup(text: str) -> str | None:
             else:
                 found = _INSTALL_MODE.search(rest)
                 mode = found.group(1) if found else None
-            if mode is not None and _other_write(mode):
+            if mode is not None and _mode_is_world_writable(mode):
                 return line
     return None

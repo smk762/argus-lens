@@ -62,7 +62,14 @@ def _leads_inside(path: Path, root: Path) -> bool:
             return False
     except OSError:
         return False  # the OS never confirmed the path is under the root
-    return landed == real_root or landed.startswith(real_root + os.sep)
+    return landed == real_root or landed.startswith(os.path.join(real_root, ""))
+
+
+def test_leads_inside_handles_filesystem_root(tmp_path: Path) -> None:
+    """When root is '/', os.path.join avoids '//' so paths under '/' still count as inside."""
+    fs_root = Path(os.sep)
+    assert _leads_inside(tmp_path, fs_root) is True
+    assert _leads_inside(fs_root, fs_root) is True
 
 
 def _landed(path: Path) -> str:

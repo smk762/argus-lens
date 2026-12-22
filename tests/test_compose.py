@@ -134,6 +134,15 @@ def test_server_docs_distinguish_url_fetch_cap_from_upload_limit() -> None:
     assert "url_fetch.MAX_BYTES" in url_line and "ARGUS_LENS_MAX_UPLOAD_MB" in url_line
 
 
+def test_standalone_docker_example_uses_env_file_not_inline_token() -> None:
+    """docs/docker.md supplies ARGUS_LENS_API_TOKEN via --env-file instead of inline -e."""
+    text = (ROOT / "docs/docker.md").read_text(encoding="utf-8")
+    snippet = next(block for block in re.findall(r"```bash\n(.*?)```", text, re.DOTALL) if "docker run" in block)
+    assert "--env-file" in snippet
+    assert "-e ARGUS_LENS_API_TOKEN=" not in snippet
+    assert "docker inspect" in text
+
+
 def test_the_published_image_installs_the_same_extras_as_the_compose_build() -> None:
     """release.yml publishes Dockerfile.standalone; it lacked [lineage], so the GHCR image could not record (#199)."""
     compose_build = _extras((ROOT / "Dockerfile").read_text(), r'"\$1\[([a-z,-]+)\]"')
@@ -217,6 +226,18 @@ def test_immich_example_names_the_tagger_only_description() -> None:
     assert "use identity instead" in text
 
 
+def test_immich_example_rechecks_asset_state_before_writing() -> None:
+    """The Python example re-checks asset_state after captioning and before sink.write, matching refresh mode."""
+    text = (ROOT / "docs/immich.md").read_text(encoding="utf-8")
+    match = re.search(r"```python\n(.*?)```", text, re.DOTALL)
+    assert match is not None
+    snippet = match.group(1)
+    caption_at = snippet.index("engine.caption(")
+    write_at = snippet.index("sink.write(")
+    assert snippet.index("source.asset_state(ref)") < caption_at
+    assert "source.asset_state(ref)" in snippet[caption_at:write_at]
+
+
 def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
     """The port is published on 127.0.0.1 by default; LENS_BIND_ADDRESS opts into the LAN."""
     ports = _service("docker-compose.yaml")["ports"]
@@ -246,6 +267,9 @@ def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> Non
         "install -d -m 0777 /run/argus-gpu",
         "install -d -m 777 /run/argus-gpu",
         "install -d -m1777 /run/argus-gpu",
+        "install -dm1777 /run/argus-gpu",
+        "install -d -m=1777 /run/argus-gpu",
+        "install -d -m 01777 /run/argus-gpu",
         "install -d --mode=1777 /run/argus-gpu",
         "sudo install -d -m 1777 /tmp/argus-gpu",
         "mkdir -m 1777 /run/argus-gpu",
@@ -254,6 +278,9 @@ def test_the_gpu_lock_directory_is_never_set_up_world_writable(name: str) -> Non
         "chmod 0777 /run/argus-gpu",
         "chmod 777 /run/argus-gpu",
         "chmod -R 666 /run/argus-gpu",
+        "chmod 0o666 /run/argus-gpu/argus-gpu.lock",
+        "chmod a+rw /run/argus-gpu/argus-gpu.lock",
+        "chmod o+w /run/argus-gpu",
         "chmod 707 /run/argus-gpu",
     ],
 )
@@ -297,6 +324,8 @@ def test_a_group_only_or_symbolic_mode_after_the_marker_is_not_flagged(snippet: 
         "d /run/argus-gpu 2770 root argus -",
         "install -d -m 2770 /run/argus-gpu",
         "chmod 2770 /run/argus-gpu",
+        "chmod g+w /run/argus-gpu",
+        "chmod o-w /run/argus-gpu",
         "chmod 755 /run/argus-gpu",
         "chmod 640 /run/argus-gpu/argus-gpu.lock",
         "A world-writable directory (the old `/tmp/argus-gpu`, mode `1777`) is refused",
@@ -322,8 +351,8 @@ def test_changelog_superseded_notes_do_not_quote_a_world_writable_gpu_lock() -> 
     use a world-writable lock and names ``/run/argus-gpu`` ``root:argus`` ``2770`` beside that warning.
     """
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert not re.search(r"install\s+-d\s+-m\s+1777", text)
-    assert "0666" not in text
+    assert world_writable_setup(text) is None
+    assert not re.search(r"\b(?:0o)?0?666\b", text)
 
     def section(heading: str) -> str:
         start = text.index(heading)

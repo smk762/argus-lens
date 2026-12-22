@@ -688,6 +688,9 @@ class ArgusLens:
         """
         from argus_lens.gpu import resolve_min_vram_mb  # noqa: PLC0415
 
+        with self._load_lock:
+            if self._closed:
+                raise EngineClosed("this engine is closed; build a new one to caption")
         self._ensure_prefetched()  # network-bound: never under the GPU lease
         footprint = resolve_min_vram_mb(self._footprint_name())
         use_lease = getattr(self._backend, "requires_gpu", False) and footprint > 0

@@ -441,13 +441,15 @@ def test_a_modal_hedge_agrees_with_its_subject(prose: str, expected: str) -> Non
     "prose",
     [
         "The woman does not appear to be smiling.",
+        "He doesn't appear to be aware.",
         "He doesn't seem to be aware.",
         "It would appear to be dusk.",
+        "They might appear to be tired.",
         "They might seem to be tired.",
     ],
 )
 def test_a_negated_or_modal_appear_to_be_is_left_whole(prose: str) -> None:
-    """After an auxiliary or a negation, "appear to be" -> "are" would be ungrammatical; it is left alone."""
+    """After an auxiliary or a negation, "appear/seem to be" -> "are" would be ungrammatical; it is left alone."""
     assert clean_prose(prose)[0] == prose
 
 

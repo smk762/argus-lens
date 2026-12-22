@@ -185,6 +185,11 @@ def caption(
     if output is not None and output.is_dir():
         # -o must name a file; a directory here fails only after the model has run.
         raise typer.BadParameter("--output names a directory; give a file path", param_hint="--output")
+    if output is not None and output.exists() and not overwrite:
+        raise typer.BadParameter(
+            f"--output path already exists: {output} (pass --overwrite to replace it)",
+            param_hint="--output",
+        )
 
     api_key = _resolve_key(api_key, api_key_file, flag="--api-key", file_flag="--api-key-file")
     verifier_key = _resolve_key(verifier_key, verifier_key_file, flag="--verifier-key", file_flag="--verifier-key-file")
