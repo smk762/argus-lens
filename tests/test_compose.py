@@ -121,6 +121,19 @@ def test_images_run_on_python_313() -> None:
     assert "python3.11" not in gpu
 
 
+def test_gpu_base_uses_native_tls_for_uv() -> None:
+    """uv must use the cleaned system trust store instead of its bundled webpki roots."""
+    gpu = (ROOT / "Dockerfile.gpu-base").read_text(encoding="utf-8")
+    assert gpu.index("UV_NATIVE_TLS=true") < gpu.index("uv python install 3.13")
+
+
+def test_server_docs_distinguish_url_fetch_cap_from_upload_limit() -> None:
+    """docs/server.md clarifies that /caption/url's 50 MB cap is separate from ARGUS_LENS_MAX_UPLOAD_MB."""
+    text = (ROOT / "docs/server.md").read_text(encoding="utf-8")
+    url_line = next(line for line in text.splitlines() if line.startswith("- `POST /caption/url`"))
+    assert "url_fetch.MAX_BYTES" in url_line and "ARGUS_LENS_MAX_UPLOAD_MB" in url_line
+
+
 def test_standalone_docker_example_uses_env_file_not_inline_token() -> None:
     """docs/docker.md supplies ARGUS_LENS_API_TOKEN via --env-file instead of inline -e."""
     text = (ROOT / "docs/docker.md").read_text(encoding="utf-8")

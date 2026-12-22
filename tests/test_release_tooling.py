@@ -97,6 +97,15 @@ def test_make_helper_drops_an_outer_makes_flags(monkeypatch, name: str) -> None:
     assert "Entering directory" not in ran.stdout + ran.stderr
 
 
+def test_smoke_target_cleans_up_temp_venv_on_failure() -> None:
+    """The smoke target uses a shell EXIT trap so a failed install or import check cannot leak the temp venv."""
+    text = (ROOT / "Makefile").read_text(encoding="utf-8")
+    start = text.index("\nsmoke:")
+    recipe = text[start:].split("\n\n", 1)[0]
+    assert "$(eval TMPVENV" not in recipe
+    assert "trap 'rm -rf" in recipe and "EXIT" in recipe
+
+
 def test_ci_workflow_checks_branch_rules() -> None:
     """CI invokes the pinned argus-ci branch-rules reusable workflow."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))

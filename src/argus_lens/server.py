@@ -820,7 +820,13 @@ def create_app(
         from argus_lens.remote_gpu import check_remote_models
 
         # A self-hosted remote model iris doesn't manage is a warning (#200); off the loop, never blocking startup.
-        asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
+        future = asyncio.get_running_loop().run_in_executor(None, check_remote_models, engine)
+
+        def _log_remote_check_error(done: asyncio.Future[Any]) -> None:
+            if not done.cancelled() and (exc := done.exception()) is not None:
+                logger.warning("remote_model_check_failed", error=str(exc))
+
+        future.add_done_callback(_log_remote_check_error)
         async with aregistered(engine.coordinator):
             try:
                 yield

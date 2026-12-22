@@ -120,6 +120,45 @@ def test_a_service_url_that_will_not_parse_matches_nothing() -> None:
     assert remote_gpu._endpoint("http://10.0.0.5:notaport/v1") is None
 
 
+def test_redacted_returns_placeholder_for_malformed_url() -> None:
+    """Logging a malformed bracketed IPv6 URL returns a safe placeholder instead of raising ValueError."""
+    assert remote_gpu._redacted("http://[::1/x") == "<unparseable url>"
+    assert remote_gpu._redacted("http://user:pw@host:11434/v1") == "http://host:11434"
+
+
+def test_lifespan_logs_remote_model_check_failure(monkeypatch) -> None:
+    """An exception from check_remote_models in lifespan is logged rather than lost on a discarded future."""
+    pytest.importorskip("fastapi")
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from argus_lens import server
+    from argus_lens.server import create_app
+
+    from .test_meta_endpoints import _StubBackend
+
+    logged: list[tuple[str, dict]] = []
+
+    class _SpyLogger:
+        def warning(self, event: str, **kwargs) -> None:
+            logged.append((event, kwargs))
+
+        def info(self, *_args, **_kwargs) -> None:
+            pass
+
+    def _boom(_engine) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(remote_gpu, "check_remote_models", _boom)
+    monkeypatch.setattr(server, "logger", _SpyLogger())
+    with TestClient(create_app(open_without_token=True, default_backend=_StubBackend())):
+        deadline = time.monotonic() + 2.0
+        while not logged and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert any(event == "remote_model_check_failed" and "boom" in kw.get("error", "") for event, kw in logged)
+
+
 def _engine() -> ArgusLens:
     """A hybrid with remote prose, an OpenAI-compatible refiner, and a VQA verifier behind a text router."""
     prose = OpenAICompatBackend(base_url="http://ollama.lan:11434/v1", model_id="qwen3-vl:8b")

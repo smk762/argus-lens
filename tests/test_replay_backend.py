@@ -219,6 +219,32 @@ def test_stale_connection_is_replaced_without_deadlock(monkeypatch: pytest.Monke
     assert conns[0].closed is True and len(conns) == 2
 
 
+def test_non_connection_query_error_does_not_close_or_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An SQL/data error leaves a healthy connection open and is raised immediately without retrying."""
+    conns: list = []
+    backend = _owned_backend(monkeypatch, conns)
+    backend.load()
+    calls = 0
+
+    class _BadCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+        def execute(self, *_args) -> None:
+            nonlocal calls
+            calls += 1
+            raise ValueError("bad sql param")
+
+    monkeypatch.setattr(conns[0], "cursor", _BadCursor)
+    with pytest.raises(ValueError, match="bad sql param"):
+        backend.lookup(sha256="0" * 64)
+    assert calls == 1
+    assert conns[0].closed is False and len(conns) == 1
+
+
 def test_unload_leaves_injected_connection_alone() -> None:
     """unload() never closes a connection the backend does not own."""
     conn = _FakeConn({})

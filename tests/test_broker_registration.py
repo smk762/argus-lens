@@ -97,13 +97,18 @@ def test_no_token_goes_to_a_plain_http_broker_that_is_not_allow_listed(broker, m
     else:
         monkeypatch.delenv("ARGUS_GPU_BROKER_TOKEN", raising=False)
     with TestClient(create_app(open_without_token=True, default_backend=_StubBackend())):
-        _wait_for(broker, 1)
-    if not caller_token:
+        if caller_token:
+            time.sleep(0.15)
+        else:
+            _wait_for(broker, 1)
+    if caller_token:
+        assert broker == [], "with a caller token on plain http, lens sends the broker nothing"
+    else:
         assert broker, "without a token to keep back, lens still registers"
-    for request in broker:
-        assert "authorization" not in request.headers, request.url
-        assert "x-argus-admin-token" not in request.headers, request.url
-        assert b"admin-secret" not in request.content
+        for request in broker:
+            assert "authorization" not in request.headers, request.url
+            assert "x-argus-admin-token" not in request.headers, request.url
+            assert b"admin-secret" not in request.content
 
     table = {
         row.split("|")[1].strip(): row

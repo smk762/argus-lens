@@ -501,6 +501,31 @@ def test_main_refuses_to_resume_another_models_runs(tmp_path: Path, monkeypatch:
     assert json.loads((out / "config.json").read_text())["model"] == "model-a"  # the record is not overwritten
 
 
+def test_main_rejects_unknown_task_ids(tmp_path: Path, monkeypatch) -> None:
+    """An unknown id in --tasks exits with an error instead of silently running zero tasks."""
+    out = tmp_path / "run"
+    argv = [
+        "run_eval",
+        "--provider",
+        "anthropic",
+        "--model",
+        "model-a",
+        "--tasks",
+        "no_such_task",
+        "--cap",
+        "1",
+        "--out",
+        str(out),
+        "--mcp-url",
+        "http://stack/mcp",
+        "--db-url",
+        "postgresql://stack",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match="Unknown task id"):
+        run_eval.main()
+
+
 def test_a_cut_off_last_record_is_dropped_so_the_eval_resumes(tmp_path: Path) -> None:
     """A run killed mid-write leaves a partial last line: it is dropped (and cut from the file, so the next append
     starts a fresh line), not a JSONDecodeError that blocks the resume."""
