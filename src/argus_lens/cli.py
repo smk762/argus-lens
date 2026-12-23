@@ -7,7 +7,16 @@ import os
 import sys
 from pathlib import Path
 
-from argus_lens.declared import BACKEND, JUDGE_API_KEY, OPENAI_COMPAT_API_KEY, REFINE_IMAGE, REFINE_VARIANTS
+import httpx
+
+from argus_lens.declared import (
+    BACKEND,
+    JUDGE_API_KEY,
+    OPENAI_COMPAT_API_KEY,
+    OPENAI_COMPAT_BASE_URL,
+    REFINE_IMAGE,
+    REFINE_VARIANTS,
+)
 
 try:
     import typer
@@ -69,6 +78,39 @@ def _resolve_key(value: str | None, key_file: Path | None, *, flag: str, file_fl
     return secret
 
 
+_LOCAL_OLLAMA_URL = "http://localhost:11434/v1"  # the default of both the openai-compat backend and its verifier
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """``(scheme, host, port)`` of *url* as httpx, which sends the request, reads it; None when it names no host."""
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return None
+    return (parsed.scheme, parsed.host, parsed.port) if parsed.host else None
+
+
+def _fallback_verifier_key(verifier_url: str | None) -> str | None:
+    """The openai-compat backend's key, only for a verifier on the endpoint that key was configured for.
+
+    A ``--verifier-url`` elsewhere is refused, so the key never leaves for a host it was not meant for. The
+    built-in local default, which nobody named, just gets no key when the key belongs to another endpoint.
+    """
+    key = OPENAI_COMPAT_API_KEY.get()
+    if not key:
+        return None
+    configured = _origin(OPENAI_COMPAT_BASE_URL.get() or _LOCAL_OLLAMA_URL)
+    if configured is not None and _origin(verifier_url or _LOCAL_OLLAMA_URL) == configured:
+        return key
+    if not verifier_url:
+        return None
+    raise typer.BadParameter(
+        f"{OPENAI_COMPAT_API_KEY.name} is only sent to the host of {OPENAI_COMPAT_BASE_URL.name}; "
+        "pass --verifier-key-file (or --verifier-key) for this one",
+        param_hint="--verifier-url",
+    )
+
+
 @app.command()
 def caption(
     path: Path = Argument(..., help="Image file or directory to caption"),
@@ -127,7 +169,8 @@ def caption(
         None,
         "--verifier-key",
         help="API key for the verifier (unsafe on shared hosts: visible in process list/history; "
-        "prefer ARGUS_LENS_OPENAI_COMPAT_API_KEY or --verifier-key-file)",
+        "prefer --verifier-key-file). Unset: ARGUS_LENS_OPENAI_COMPAT_API_KEY, only when the verifier is on the host "
+        "of ARGUS_LENS_OPENAI_COMPAT_BASE_URL",
     ),
     verifier_key_file: Path | None = Option(
         None,
@@ -193,8 +236,8 @@ def caption(
 
     api_key = _resolve_key(api_key, api_key_file, flag="--api-key", file_flag="--api-key-file")
     verifier_key = _resolve_key(verifier_key, verifier_key_file, flag="--verifier-key", file_flag="--verifier-key-file")
-    if verifier_key is None:
-        verifier_key = OPENAI_COMPAT_API_KEY.get()
+    if verifier_key is None and reconcile:
+        verifier_key = _fallback_verifier_key(verifier_url)
     refine_key = _resolve_key(refine_key, refine_key_file, flag="--refine-key", file_flag="--refine-key-file")
 
     kwargs = {}
