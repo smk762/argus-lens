@@ -475,9 +475,7 @@ def test_missing_csv_in_a_caller_dir_named_like_the_repo_is_not_downloaded(
 
 
 @pytest.mark.parametrize("bad", ["model", "tags"])
-def test_missing_csv_recovery_rechecks_both_digests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
-) -> None:
+def test_missing_csv_recovery_rechecks_both_digests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
     """After a missing-CSV fetch into a private cache, both files are checked again. A download that replaces
     the verified model or writes a bad CSV is refused, not served (pack pack-argus-lens-33cf1667fa)."""
     from argus_lens.backends import _download
