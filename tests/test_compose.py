@@ -338,6 +338,45 @@ def test_group_only_modes_and_prose_are_not_flagged_world_writable(snippet: str)
     assert world_writable_setup(snippet) is None
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "chmod a+w,o-w /run/argus-gpu",
+        "chmod o+w,o=r /run/argus-gpu",
+        "chmod a+rw,o-w /run/argus-gpu",
+        "chmod o+w,o-w /run/argus-gpu",
+        "chmod a=w,o-w /run/argus-gpu",
+        "chmod +w,o-w /run/argus-gpu",
+        "chmod =rw,o=r /run/argus-gpu",
+        "chmod a+w,o=rx /run/argus-gpu",
+        "install -d -m a+w,o-w /run/argus-gpu",
+        "mkdir -m o+w,o=r /run/argus-gpu",
+    ],
+)
+def test_symbolic_revocation_does_not_leave_other_write(snippet: str) -> None:
+    """A clause that mentions w is not world-writable once a later clause clears other-write.
+
+    ``+`` sets, ``-`` clears, ``=`` replaces, left to right. ``a+w,o-w`` and ``o+w,o=r``
+    do not grant other-write, so a safe lock-dir mode must not be flagged (pack 5026f98c9e).
+    """
+    assert world_writable_setup(snippet) is None
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "chmod o-w,o+w /run/argus-gpu",
+        "chmod a-w,o+w /run/argus-gpu",
+        "chmod o=r,o+w /run/argus-gpu",
+        "chmod a=rx,o=w /run/argus-gpu",
+        "chmod u+w,o+w /run/argus-gpu",
+    ],
+)
+def test_a_later_symbolic_clause_that_sets_other_write_is_caught(snippet: str) -> None:
+    """Revocation is not a blanket pass: a later clause can still set the other-write bit."""
+    assert world_writable_setup(snippet), snippet
+
+
 def test_the_gpu_lock_directory_defaults_to_run() -> None:
     """Compose and .env.example name /run/argus-gpu, the directory argus-cortex keeps the lock in (ADR-0014)."""
     volumes = _service("docker-compose.yaml")["volumes"]
