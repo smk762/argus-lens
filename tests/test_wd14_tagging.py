@@ -435,6 +435,71 @@ def test_a_model_without_its_tags_csv_in_a_callers_flat_dir_is_refused_untouched
     assert sorted(p.name for p in tmp_path.iterdir()) == [wd14_mod._MODEL_FILENAME]
 
 
+@pytest.mark.parametrize("via", ["model_dir", "env", "under_default_cache"])
+def test_missing_csv_in_a_caller_dir_named_like_the_repo_is_not_downloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    """A caller flat dir named like the repo is still read-only. A missing CSV must not be fetched there just
+    because the directory name matches, including when that dir sits under the default cache (so its parent is
+    a search root) — that write can replace the verified ONNX (pack pack-argus-lens-33cf1667fa)."""
+    from argus_lens.backends import _download
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    monkeypatch.delenv("WD14_MODEL_DIR", raising=False)
+    monkeypatch.delenv("ARGUS_LENS_WD14_MODEL_DIR", raising=False)
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(wd14_mod, "_DEFAULT_CACHE_DIR", cache)
+    # under_default_cache: the flat dir's parent is the default cache, itself a search root, so a name-only
+    # check (or parent.parent in the search dirs alone) would still write into the caller's directory.
+    flat = (cache if via == "under_default_cache" else tmp_path) / "wd-vit-tagger-v3"
+    flat.mkdir(parents=True)
+    model = flat / wd14_mod._MODEL_FILENAME
+    model.write_bytes(b"the-model")
+    (flat / "notes.txt").write_text("keep")
+    fetched: list[str] = []
+    monkeypatch.setattr(_download, "stream_download", lambda url, dest, **_: fetched.append(url))
+
+    if via == "env":
+        monkeypatch.setenv("ARGUS_LENS_WD14_MODEL_DIR", str(flat))
+        monkeypatch.setenv("WD14_MODEL_DIR", str(flat))
+        backend = WD14Backend()
+    else:
+        backend = WD14Backend(model_dir=flat)
+
+    with pytest.raises(RuntimeError, match="tags CSV not found at .*selected_tags.csv"):
+        backend._ensure_model()
+    assert fetched == []
+    assert model.read_bytes() == b"the-model"
+    assert (flat / "notes.txt").read_text() == "keep"
+    assert not (flat / wd14_mod._TAGS_FILENAME).exists()
+
+
+@pytest.mark.parametrize("bad", ["model", "tags"])
+def test_missing_csv_recovery_rechecks_both_digests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    """After a missing-CSV fetch into a private cache, both files are checked again. A download that replaces
+    the verified model or writes a bad CSV is refused, not served (pack pack-argus-lens-33cf1667fa)."""
+    from argus_lens.backends import _download
+
+    _pin_default_repo_to(monkeypatch, b"the-model", b"the-tags")
+    monkeypatch.delenv("WD14_MODEL_DIR", raising=False)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(wd14_mod, "_DEFAULT_CACHE_DIR", cache)
+    (cache / wd14_mod._MODEL_FILENAME).write_bytes(b"the-model")
+
+    def _corrupt(dest_dir: Path, repo: str = wd14_mod._HF_REPO) -> None:
+        """Stand in for a fetch that replaces a file the first digest check already accepted."""
+        if bad == "model":
+            (dest_dir / wd14_mod._model_filename(repo)).write_bytes(b"replaced-model")
+        (dest_dir / wd14_mod._TAGS_FILENAME).write_bytes(b"bad-tags" if bad == "tags" else b"the-tags")
+
+    monkeypatch.setattr(wd14_mod, "_download_model", _corrupt)
+    with pytest.raises(_download.DigestMismatch):
+        WD14Backend()._ensure_model()
+
+
 def test_download_refuses_a_filename_that_leaves_the_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A repo-derived filename that climbs out of the cache is refused before anything is downloaded."""
     from argus_cortex.fs import PathRefused
