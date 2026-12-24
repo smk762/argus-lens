@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- `GET /health`, which needs no token, reports `source_root` as the folder's name (`images`), not its absolute path on
-  the server. It is still `null` when no root is configured, which is what argus-studio checks.
-
 ### Fixed
 
 - A directory run that fails part-way writes the captions it finished before it raises: `.txt` sidecars, or
@@ -23,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `GET /health`, which needs no token, reports `source_root` as the folder's name (`images`), not its absolute path on
+  the server. It is still `null` when no root is configured, which is what argus-studio checks.
 - `caption --reconcile` sends `ARGUS_LENS_OPENAI_COMPAT_API_KEY` only to a verifier with the scheme, host and port of
   `ARGUS_LENS_OPENAI_COMPAT_BASE_URL` (unset: Ollama on localhost). 0.20.0 sent it to whatever host `--verifier-url`
   named. Any other `--verifier-url` now needs `--verifier-key` or `--verifier-key-file` while that variable is set,

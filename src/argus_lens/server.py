@@ -332,25 +332,6 @@ def _immich_description(result: CaptionResult) -> str:
     return result.final_caption
 
 
-def _unique_names(names: list[str]) -> list[str]:
-    """Return *names* with repeats suffixed ``#2``, ``#3``, … so each is a distinct key.
-
-    The first occurrence of a name keeps it; a suffix never reuses a name that
-    appears literally in the input, so the output has no duplicates.
-    """
-    literal = set(names)
-    used: set[str] = set()
-    out: list[str] = []
-    for name in names:
-        candidate, n = name, 1
-        while candidate in used or (candidate != name and candidate in literal):
-            n += 1
-            candidate = f"{name}#{n}"
-        used.add(candidate)
-        out.append(candidate)
-    return out
-
-
 def _root_label(source_root: str | None) -> str | None:
     """The source root's folder name for an unauthenticated read, ``/`` for the filesystem root, ``None`` for none."""
     if not source_root:
