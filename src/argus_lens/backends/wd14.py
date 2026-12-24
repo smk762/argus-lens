@@ -279,6 +279,17 @@ class WD14Backend(LocalBackend):
                     return candidate
         return None
 
+    def _may_fetch_missing_tags(self, parent: Path) -> bool:
+        """True when a missing tags CSV may be downloaded into *parent*.
+
+        Only the default cache, or a per-repo subdirectory of a known search root (its parent is searched, and
+        it is not itself a search dir). A caller flat dir stays read-only even when its name is the repo dirname.
+        """
+        if parent == self._default_cache_dir():
+            return True
+        search_dirs = self._search_dirs()
+        return parent.name == self._repo_dirname() and parent not in search_dirs and parent.parent in search_dirs
+
     def _ensure_model(self) -> Path:
         """Find model on disk, downloading to the default cache dir if missing."""
         model_path = self._find_model()
@@ -290,10 +301,14 @@ class WD14Backend(LocalBackend):
             tags_path = model_path.parent / _TAGS_FILENAME
             if tags_path.exists():
                 _check_digest(tags_path, tags_sha256)
-            elif model_path.parent == self._default_cache_dir() or model_path.parent.name == self._repo_dirname():
+            elif self._may_fetch_missing_tags(model_path.parent):
                 # A download cut short after the model, or a deleted CSV: the dir holds this repo alone (the
-                # default cache, or a per-repo subdir), so fetch the missing CSV there. The model is kept.
+                # default cache, or a per-repo subdir of a search root), so fetch the missing CSV there.
+                # The model is kept. Name alone is not enough: a caller flat dir can share the repo dirname.
                 _download_model(model_path.parent, self._repo)
+                # The fetch can replace either file: both digests are checked again before the path is used.
+                _check_digest(model_path, model_sha256)
+                _check_digest(tags_path, tags_sha256)
             else:
                 # A caller's flat dir is never written to: say what is missing here, not later in the loader.
                 raise RuntimeError(
