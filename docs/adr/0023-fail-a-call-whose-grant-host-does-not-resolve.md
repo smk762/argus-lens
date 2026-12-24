@@ -35,14 +35,18 @@ then ran unleased, with a warning that blamed a public address, while iris belie
   resolves to a public address. It is handed back, logged as `remote_lease_grant_unresolvable` (never
   `remote_lease_grant_not_self_hosted`), and the call raises `GrantHostUnresolvable`, which names the host. Nothing
   is sent, either to the granted URL or unleased to the configured one.
+- A grant that names nothing to call (`http:///v1`, `ftp://node:11434`) is treated the same: handed back, logged as
+  `remote_lease_grant_unresolvable` and raised as `GrantHostUnresolvable`. Added on 2026-12-24: 0.20.0 ran that call
+  unleased at its configured URL, which is option 2 below another name. A grant with only its scheme missing
+  (`node:11434`) is read as `http://node:11434` and is not one of these.
 - `GrantHostUnresolvable` is a `ConnectionError`, so each caller treats it as it treats an unreachable grant
   ([ADR 0022](0022-keep-the-iris-services-snapshot-when-a-lease-or-grant-fails.md)): prose fails that caption;
   `Refiner.refine` keeps the deterministic captions and starts the unavailable cooldown; verify logs
   `reconcile_verify_failed` and leaves the prose.
 - Operators register each `ollama` service with iris by IP, or by a name lens's resolver knows
   (`docs/gpu-sharing.md`).
-- Checked by `test_remote_leases::test_a_grant_whose_host_does_not_resolve_fails_the_call` and
-  `test_adr_0023`.
+- Checked by `test_remote_leases::test_a_grant_whose_host_does_not_resolve_fails_the_call`,
+  `test_remote_leases::test_a_grant_that_names_no_host_fails_the_call` and `test_adr_0023`.
 
 ## Consequences
 
