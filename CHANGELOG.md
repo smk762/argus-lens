@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A directory run that fails part-way writes the captions it finished before it raises: `.txt` sidecars, or
+  `captions.partial.<format>` beside the single-file formats. They were discarded.
+- `caption_batch` keeps a result for each image when several share a file name (`x.jpg`, `x.jpg#2`), where the last
+  one replaced the others.
+- The idle unload checks again under the lock that the model is still idle, so it no longer frees one that was just
+  used.
+
 ## [0.20.0] - 2026-12-22
 
 ### Added
