@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The idle unload checks again under the lock that the model is still idle, so it no longer frees one that was just
   used.
 
+### Security
+
+- `caption --reconcile` sends `ARGUS_LENS_OPENAI_COMPAT_API_KEY` only to a verifier with the scheme, host and port of
+  `ARGUS_LENS_OPENAI_COMPAT_BASE_URL` (unset: Ollama on localhost). 0.20.0 sent it to whatever host `--verifier-url`
+  named. Any other `--verifier-url` now needs `--verifier-key` or `--verifier-key-file` while that variable is set,
+  and the run is refused without one.
+
 ### Changed
 
 - An argus-iris grant that is not an http(s) URL with a host fails the call with `GrantHostUnresolvable`, as one whose
