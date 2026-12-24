@@ -42,18 +42,30 @@ class _StubBackend(CaptionBackend):
 
 
 def test_health_reports_service_version_and_source_root(tmp_path: Path, monkeypatch) -> None:
-    """GET /health mirrors argus-curator's shape, including the resolved source root."""
+    """GET /health mirrors argus-curator's shape, with the source root by name."""
     monkeypatch.delenv("ARGUS_GPU_COORDINATOR", raising=False)
     client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path)))
     body = client.get("/health").json()
     assert body["status"] == "ok"
     assert body["service"] == "argus-lens"
     assert body["version"] == __version__
-    assert body["source_root"] == str(tmp_path.resolve())
+    assert body["source_root"] == tmp_path.resolve().name
     # GPU residency block (#37): backend name + loaded flag + coordinator.
     assert body["gpu"]["backend"] == "stub"
     assert body["gpu"]["loaded"] is False
     assert body["gpu"]["coordinator"] == "none"
+
+
+def test_health_never_answers_an_absolute_server_path(tmp_path: Path) -> None:
+    """/health needs no token, so like /folders it must not show the host's layout (pack 5f9cc0cfae)."""
+    root = tmp_path / "data" / "images"
+    root.mkdir(parents=True)
+    client = TestClient(create_app(default_backend=_StubBackend(), source_root=str(root)))
+    response = client.get("/health")
+    assert response.status_code == 200 and response.json()["source_root"] == "images"
+    assert str(tmp_path) not in response.text
+    at_the_top = TestClient(create_app(default_backend=_StubBackend(), source_root="/"))
+    assert at_the_top.get("/health").json()["source_root"] == "/"  # a string still: a root is configured
 
 
 def test_health_source_root_is_null_when_unset(monkeypatch) -> None:
@@ -317,7 +329,7 @@ def test_health_is_service_health_and_keeps_every_earlier_field(tmp_path: Path, 
     assert health.checks == {}
     resident = ResidentHealth.model_validate(body)
     assert (resident.model_state, resident.busy) == ("unloaded", False)
-    assert (body["backend"], body["allowed_backends"], body["source_root"]) == ("stub", None, str(tmp_path.resolve()))
+    assert (body["backend"], body["allowed_backends"], body["source_root"]) == ("stub", None, tmp_path.resolve().name)
 
 
 def test_health_answers_200_whatever_the_model_state() -> None:

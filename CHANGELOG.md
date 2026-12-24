@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `GET /health`, which needs no token, reports `source_root` as the folder's name (`images`), not its absolute path on
+  the server. It is still `null` when no root is configured, which is what argus-studio checks.
+
 ## [0.20.0] - 2026-12-22
 
 ### Added
