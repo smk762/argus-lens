@@ -56,7 +56,7 @@ from argus_lens.declared import (
     SOURCE_PATH,
     TRUSTED_HOSTS,
 )
-from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
+from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend, _unique_names
 from argus_lens.openai_compat import _EnginePool, create_openai_router
 from argus_lens.remote_gpu import GrantHostUnresolvable
 from argus_lens.types import (
