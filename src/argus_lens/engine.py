@@ -297,6 +297,36 @@ def _drop_sidecar_collisions(image_paths: list[Path], directory: Path) -> list[P
     return kept
 
 
+def _source_name(source: str | Path | bytes | Image.Image) -> str:
+    """The name :func:`_load_image` gives *source*'s asset, without reading it."""
+    if isinstance(source, Image.Image):
+        return "image"
+    if isinstance(source, bytes):
+        return "bytes"
+    if isinstance(source, str) and source.lower().startswith(("http://", "https://")):
+        return source.rsplit("/", 1)[-1].split("?")[0] or "image"
+    return Path(source).name
+
+
+def _unique_names(names: list[str]) -> list[str]:
+    """Return *names* with repeats suffixed ``#2``, ``#3``, … so each is a distinct key.
+
+    The first occurrence of a name keeps it; a suffix never reuses a name that
+    appears literally in the input, so the output has no duplicates.
+    """
+    literal = set(names)
+    used: set[str] = set()
+    out: list[str] = []
+    for name in names:
+        candidate, n = name, 1
+        while candidate in used or (candidate != name and candidate in literal):
+            n += 1
+            candidate = f"{name}#{n}"
+        used.add(candidate)
+        out.append(candidate)
+    return out
+
+
 def _load_image(source: str | Path | bytes | Image.Image) -> tuple[ImageAsset, Image.Image]:
     """Load an image from various source types.
 
@@ -307,9 +337,9 @@ def _load_image(source: str | Path | bytes | Image.Image) -> tuple[ImageAsset, I
     when it is recoverable (everything except a pre-decoded PIL input).
     """
     if isinstance(source, Image.Image):
-        return ImageAsset(name="image"), source.convert("RGB")
+        return ImageAsset(name=_source_name(source)), source.convert("RGB")
     if isinstance(source, bytes):
-        asset = ImageAsset(name="bytes", sha256=hashlib.sha256(source).hexdigest(), data=source)
+        asset = ImageAsset(name=_source_name(source), sha256=hashlib.sha256(source).hexdigest(), data=source)
         return asset, Image.open(io.BytesIO(source)).convert("RGB")
     # Case-insensitive like the scheme itself (and /caption/url's check): "HTTP://..." is a
     # URL, never a server-side path.
@@ -317,15 +347,32 @@ def _load_image(source: str | Path | bytes | Image.Image) -> tuple[ImageAsset, I
         from argus_lens.url_fetch import fetch_url
 
         content = fetch_url(source)
-        name = source.rsplit("/", 1)[-1].split("?")[0] or "image"
-        asset = ImageAsset(name=name, sha256=hashlib.sha256(content).hexdigest(), uri=source, data=content)
+        asset = ImageAsset(
+            name=_source_name(source), sha256=hashlib.sha256(content).hexdigest(), uri=source, data=content
+        )
         return asset, Image.open(io.BytesIO(content)).convert("RGB")
     path = Path(source)
     if path.exists():
         data = path.read_bytes()
-        asset = ImageAsset(name=path.name, sha256=hashlib.sha256(data).hexdigest(), uri=str(path), data=data)
+        asset = ImageAsset(name=_source_name(path), sha256=hashlib.sha256(data).hexdigest(), uri=str(path), data=data)
         return asset, Image.open(io.BytesIO(data)).convert("RGB")
     raise FileNotFoundError(f"Image not found: {source}")
+
+
+def _export_partial(results: dict[str, CaptionResult], directory: Path, output_format: str) -> None:
+    """Write the captions a failed directory run did finish. Its own failure is logged, not raised: the caller is
+    about to raise the error that ended the run."""
+    from argus_lens.exporters import export_results, export_results_to_file
+
+    try:
+        if output_format == "txt":
+            export_results(results, directory, output_format)
+        else:
+            export_results_to_file(results, directory / f"captions.partial.{output_format}", output_format)
+    except Exception as exc:  # noqa: BLE001 - must not replace the error that ended the run
+        logger.warning("partial_export_failed", captions=len(results), error=str(exc))
+    else:
+        logger.warning("directory_run_failed_partial_export", captions=len(results), format=output_format)
 
 
 class EngineClosed(RuntimeError):
@@ -513,12 +560,21 @@ class ArgusLens:
         (returns ``False``) while an inference is in flight — freeing the model mid-caption would crash the
         running request. Idempotent and thread-safe; reloads lazily next caption.
         """
+        return self._unload()
+
+    def _unload(self, idle_ttl_s: float | None = None) -> bool:
+        """:meth:`unload`, only when idle for *idle_ttl_s* if given: judged under the lock that marks a caption busy,
+        so a caption that ran while this waited for the lock counts as use."""
         with self._load_lock:
             if self._active > 0:
                 logger.info("unload_skipped_active", active=self._active)
                 return False
             if not self._loaded:
                 return False
+            if idle_ttl_s is not None:
+                idle_s = self.idle_s
+                if idle_s is None or idle_s < idle_ttl_s:
+                    return False
             resident = getattr(self._backend, "holds_models", True)
             still_held = False
             try:
@@ -542,11 +598,11 @@ class ArgusLens:
         flight, and measures idleness from the last inference *boundary* (start or end), so a long-running caption
         is never mistaken for idle.
         """
-        if not self._loaded or self._last_used is None or self._active > 0:
+        # A cheap look first, so the reaper neither waits for the lock nor logs a skip while a caption runs.
+        idle_s = self.idle_s
+        if not self._loaded or self._active > 0 or idle_s is None or idle_s < idle_ttl_s:
             return False
-        if (time.monotonic() - self._last_used) >= idle_ttl_s:
-            return self.unload()
-        return False
+        return self._unload(idle_ttl_s)
 
     def vram_status(self) -> dict[str, Any]:
         """Report residency, backend, coordinator, free VRAM, and idle time (#37)."""
@@ -1054,7 +1110,9 @@ class ArgusLens:
 
         Identical images are deduplicated by hash. *names* overrides the result
         keys (one per image) — pass it when the source union loses the filename
-        (e.g. raw upload bytes), so results don't collapse under a shared name.
+        (e.g. raw upload bytes). Without it the key is the file's own name. Images
+        that share a key (``a/x.jpg`` and ``b/x.jpg``) each keep a result: the first
+        is ``x.jpg``, the next ``x.jpg#2``.
 
         *on_miss* controls a replay :class:`ReplayMiss` (an image with no recorded
         caption): with no handler a miss raises and aborts the batch (fail-fast);
@@ -1086,10 +1144,12 @@ class ArgusLens:
         total = len(images)
         results: dict[str, CaptionResult] = {}
         caption_cache: dict[str, tuple[str, str]] = {}
+        given = list(names or [])[:total]
+        keys = _unique_names(given + [_source_name(source) for source in images[len(given) :]])
 
         for idx, source in enumerate(images):
             asset, pil = _load_image(source)
-            name = names[idx] if names and idx < len(names) else asset.name
+            name = keys[idx]
 
             if replay:
                 try:
@@ -1228,6 +1288,12 @@ class ArgusLens:
         *on_miss* is forwarded to :meth:`caption_batch`: with a handler a replay
         miss skips that image (no sidecar) and captioning continues, instead of
         one un-recorded image aborting the whole directory (#48).
+
+        Any other failure (an unreadable image, a backend error, an interrupt)
+        still ends the run and is raised, but the captions finished before it are
+        written first: as ``.txt`` sidecars, so the next run resumes after them,
+        or as ``captions.partial.<format>``, which leaves the ``captions.<format>``
+        of an earlier complete run alone.
         """
         directory = Path(path)
         if not directory.is_dir():
@@ -1243,20 +1309,33 @@ class ArgusLens:
         if not image_paths:
             return {}
 
-        results = self.caption_batch(
-            images=image_paths,
-            names=[p.relative_to(directory).as_posix() for p in image_paths],
-            trigger_word=trigger_word,
-            target_style=target_style,
-            target_category=target_category,
-            target_backend=target_backend,
-            checkpoint=checkpoint,
-            token_budget_override=token_budget_override,
-            hybrid_preset=hybrid_preset,
-            prose_bias=prose_bias,
-            progress=progress,
-            on_miss=on_miss,
-        )
+        finished: dict[str, CaptionResult] = {}
+
+        def _collect(current: int, count: int, name: str, result: CaptionResult) -> None:
+            """Keep each caption as it is made, so a later failure can't discard it."""
+            finished[name] = result
+            if progress is not None:
+                progress(current, count, name, result)
+
+        try:
+            results = self.caption_batch(
+                images=image_paths,
+                names=[p.relative_to(directory).as_posix() for p in image_paths],
+                trigger_word=trigger_word,
+                target_style=target_style,
+                target_category=target_category,
+                target_backend=target_backend,
+                checkpoint=checkpoint,
+                token_budget_override=token_budget_override,
+                hybrid_preset=hybrid_preset,
+                prose_bias=prose_bias,
+                progress=_collect,
+                on_miss=on_miss,
+            )
+        except BaseException:  # an interrupt too: hours of captions may be done
+            if finished:
+                _export_partial(finished, directory, output_format)
+            raise
 
         from argus_lens.exporters import export_results
 

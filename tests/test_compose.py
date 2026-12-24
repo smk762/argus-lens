@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from argus_lens.gpu.lock_dir import world_writable_setup
+from argus_lens.gpu.lock_dir import _chmod_mode, world_writable_setup
 
 yaml = pytest.importorskip("yaml")
 
@@ -121,10 +121,48 @@ def test_images_run_on_python_313() -> None:
     assert "python3.11" not in gpu
 
 
+def _uv_python_install_uses_native_tls(dockerfile: str) -> bool:
+    """True when each stage that runs ``uv python install`` set ``UV_NATIVE_TLS=true`` in an ``ENV`` before it.
+
+    Comment lines are dropped first, as Docker drops them, also between the lines of a continued instruction.
+    """
+    lines = [line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")]
+    native, installs = False, 0
+    for instruction in re.sub(r"\\[ \t]*\n", " ", "\n".join(lines)).splitlines():
+        keyword, _, rest = instruction.strip().partition(" ")
+        if keyword.upper() == "FROM":
+            native = False  # ENV does not cross into another stage
+        elif keyword.upper() == "ENV":
+            for value in re.findall(r"(?:^|\s)UV_NATIVE_TLS=(\S*)", rest):
+                native = value.strip("\"'") == "true"
+        elif keyword.upper() == "RUN" and "uv python install" in rest:
+            installs += 1
+            if not native:
+                return False
+    return installs > 0
+
+
 def test_gpu_base_uses_native_tls_for_uv() -> None:
     """uv must use the cleaned system trust store instead of its bundled webpki roots."""
-    gpu = (ROOT / "Dockerfile.gpu-base").read_text(encoding="utf-8")
-    assert gpu.index("UV_NATIVE_TLS=true") < gpu.index("uv python install 3.13")
+    assert _uv_python_install_uses_native_tls((ROOT / "Dockerfile.gpu-base").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "native"),
+    [
+        ("FROM a\nENV UV_NATIVE_TLS=true\nRUN uv python install 3.13\n", True),
+        ("FROM a\nENV A=1 \\\n    # why\n    UV_NATIVE_TLS=true\nRUN x \\\n && uv python install 3.13\n", True),
+        ("FROM a\n# UV_NATIVE_TLS=true\nRUN uv python install 3.13\n", False),
+        ("FROM a\nENV A=1 \\\n    # UV_NATIVE_TLS=true \\\n    B=2\nRUN uv python install 3.13\n", False),
+        ("FROM a\nARG UV_NATIVE_TLS=true\nRUN uv python install 3.13\n", False),
+        ("FROM a\nENV UV_NATIVE_TLS=true\nFROM b\nRUN uv python install 3.13\n", False),
+        ("FROM a\nRUN uv python install 3.13\nENV UV_NATIVE_TLS=true\n", False),
+        ("FROM a\nENV UV_NATIVE_TLS=true\n", False),
+    ],
+)
+def test_native_tls_counts_only_as_an_env_of_the_same_stage(dockerfile: str, native: bool) -> None:
+    """A comment, an ``ARG``, another stage's ``ENV`` or one after the install leaves uv on its bundled roots."""
+    assert _uv_python_install_uses_native_tls(dockerfile) is native
 
 
 def test_server_docs_distinguish_url_fetch_cap_from_upload_limit() -> None:
@@ -375,6 +413,56 @@ def test_symbolic_revocation_does_not_leave_other_write(snippet: str) -> None:
 def test_a_later_symbolic_clause_that_sets_other_write_is_caught(snippet: str) -> None:
     """Revocation is not a blanket pass: a later clause can still set the other-write bit."""
     assert world_writable_setup(snippet), snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "chmod -x,o+w /run/argus-gpu",
+        "chmod -R -rwx,o+w /run/argus-gpu",
+        "chmod u=,o+w /run/argus-gpu",
+        "chmod go=,a+w /run/argus-gpu",
+    ],
+)
+def test_a_mode_that_starts_by_removing_or_clearing_bits_is_still_read(snippet: str) -> None:
+    """``-x,o+w`` is chmod's mode, not an option, and ``u=`` is a clause: neither may hide a later ``o+w``
+    (packs 7ece661929 and c30093e66c)."""
+    assert world_writable_setup(snippet), snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "chmod -w /run/argus-gpu",
+        "chmod -w 777",  # the mode is -w; 777 is a file
+        "chmod -R -rwx /run/argus-gpu",
+        "chmod go-w /run/argus-gpu",
+        "chmod a-w /run/argus-gpu",
+        "chmod u= /run/argus-gpu",
+        "chmod a+w,o= /run/argus-gpu",
+        "install -d -m a+w,o= /run/argus-gpu",
+        "install -d -m a-w /run/argus-gpu",
+    ],
+)
+def test_removing_or_clearing_bits_is_not_world_writable(snippet: str) -> None:
+    """``-w`` and ``o=`` take write away, before a path that looks octal too (packs 7ece661929 and c30093e66c)."""
+    assert world_writable_setup(snippet) is None
+
+
+@pytest.mark.parametrize(
+    ("rest", "mode"),
+    [
+        (" -w /run/argus-gpu", "-w"),
+        (" -Rv --changes -rwx /run/argus-gpu", "-rwx"),
+        (" -R -v -f -c 2770 /run/argus-gpu", "2770"),
+        (" u= /run/argus-gpu", "u="),
+        (' "" /run/argus-gpu', None),
+        (" ,;: 1777", None),
+    ],
+)
+def test_chmod_mode_is_the_first_token_that_is_no_option(rest: str, mode: str | None) -> None:
+    """A token of punctuation alone is no mode: it used to come back as ``""`` (pack fdd24eed17)."""
+    assert _chmod_mode(rest) == mode
 
 
 def test_the_gpu_lock_directory_defaults_to_run() -> None:
