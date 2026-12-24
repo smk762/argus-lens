@@ -7,7 +7,7 @@ import re
 # install/mkdir take -m/--mode (including combined short flags like -dm1777); chmod's first non-option token is the mode.
 _COMMAND = re.compile(r"\b(install|mkdir|chmod)\b")
 _OCTAL_MODE = re.compile(r"(?:0[oO])?[0-7]{3,5}")
-_SYMBOLIC_CLAUSE = re.compile(r"([ugoa]*)([+=])([rwxXst]+)")
+_SYMBOLIC_CLAUSE = re.compile(r"([ugoa]*)([+=-])([rwxXst]+)")
 _INSTALL_MODE = re.compile(r"(?<![\w-])(?:--mode(?:\s+|=)|-[A-Za-z]*m(?:=|\s*))([^\s;|&#]+)")
 _COMMAND_END = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
 _MODE_PUNCT = "`\"'.,;:()"
@@ -20,19 +20,35 @@ def _other_write(mode: str) -> bool:
 
 
 def _mode_is_world_writable(mode: str) -> bool:
-    """True when an octal or symbolic mode grants write permission to others."""
+    """True when an octal or symbolic mode grants write permission to others.
+
+    Symbolic clauses apply left to right (``+`` sets, ``-`` clears, ``=``
+    replaces). Only the other-write bit left at the end counts.
+    """
     cleaned = mode.strip(_MODE_PUNCT)
     if not cleaned:
         return False
     if _OCTAL_MODE.fullmatch(cleaned):
         return _other_write(cleaned)
+    # Relative to a mode with no bits set: a clause grants other-write only if
+    # applying it leaves that bit on. A later clause can revoke an earlier one.
+    other_write = False
     for clause in cleaned.split(","):
         match = _SYMBOLIC_CLAUSE.fullmatch(clause.strip(_MODE_PUNCT))
-        if match and "w" in match.group(3):
-            who = match.group(1)
-            if not who or "a" in who or "o" in who:
-                return True
-    return False
+        if not match:
+            continue
+        who, op, perms = match.group(1), match.group(2), match.group(3)
+        if who and "a" not in who and "o" not in who:
+            continue
+        grants = "w" in perms
+        if op == "+":
+            other_write = other_write or grants
+        elif op == "-":
+            if grants:
+                other_write = False
+        else:
+            other_write = grants
+    return other_write
 
 
 def _command_tail(rest: str) -> str:

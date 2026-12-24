@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   named. Any other `--verifier-url` now needs `--verifier-key` or `--verifier-key-file` while that variable is set,
   and the run is refused without one.
 
+### Changed
+
+- An argus-iris grant that is not an http(s) URL with a host fails the call with `GrantHostUnresolvable`, as one whose
+  host does not resolve does ([ADR 0023](docs/adr/0023-fail-a-call-whose-grant-host-does-not-resolve.md)). 0.20.0 ran
+  the call unleased at its configured URL, on a GPU iris may be placing other work on. `node:11434` is still read as
+  `http://node:11434`.
+
 ## [0.20.0] - 2026-12-22
 
 ### Added
