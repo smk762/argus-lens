@@ -107,7 +107,7 @@ def _addresses(host: str) -> set[str]:
 
 
 class GrantHostUnresolvable(ConnectionError):
-    """argus-iris granted an Ollama whose host name lens cannot resolve (#260).
+    """argus-iris granted an Ollama whose host name lens cannot resolve (#260), or that names no host to call.
 
     A :class:`ConnectionError`, so the refiner treats it as an outage and starts its cooldown.
     """
@@ -313,8 +313,8 @@ def granted_url(grant: str | None, configured: str) -> str | None:
 
     A grant with no scheme (``node:11434``) is read as ``http://node:11434``: ``urlsplit`` alone takes ``node``
     for the scheme and ``11434`` for a path, and the grant would come back unchanged, as no URL at all. A grant
-    that is still not an http(s) URL with a host is logged and answers None, so the call goes to the configured
-    URL rather than to an address that can't be called.
+    that is still not an http(s) URL with a host is logged and answers None too: :func:`make_remote_lease` hands it
+    back and fails the call (ADR 0023).
     """
     if not grant or not grant.strip():
         return None
@@ -469,9 +469,21 @@ def make_remote_lease(coordinator: Any, serves: Callable[[str], bool], priority:
             granted = getattr(grant, "base_url", None)
             url = granted_url(granted, base_url)
             if url is None and granted and granted.strip():
-                # An unusable grant (logged by granted_url) names no Ollama this call will use: hand it back, rather
-                # than hold a GPU iris placed it on while the call runs at the configured URL.
+                # A grant that names nothing to call (why: granted_url's log line) fails the call as an unresolvable
+                # one does: unleased at the configured URL, it would run on a GPU iris is placing others on (ADR 0023).
+                logger.error(
+                    "remote_lease_grant_unresolvable",
+                    role=role,
+                    target=target,
+                    endpoint=_redacted(granted.strip()),
+                    detail="argus-iris granted an Ollama whose base_url is not an http(s) URL with a host; the call "
+                    "fails. Correct the ollama service iris has registered for this model",
+                )
                 held.close()
+                raise GrantHostUnresolvable(
+                    f"argus-iris granted {_redacted(granted.strip())} for {target}, which is not an http(s) URL with a "
+                    "host: correct the ollama service registered with iris"
+                )
             where = _host_class(url) if url is not None else "self_hosted"
             if url is not None and where == "unresolvable":
                 # Not the same as a public address: the grant may well be a LAN GPU whose name lens's resolver
