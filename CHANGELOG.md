@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ARGUS_LENS_OPENAI_COMPAT_BASE_URL` (unset: Ollama on localhost). 0.20.0 sent it to whatever host `--verifier-url`
   named. Any other `--verifier-url` now needs `--verifier-key` or `--verifier-key-file` while that variable is set,
   and the run is refused without one.
+  **Advisory: rotate the key if you were affected.** Only 0.20.0 is affected, and only `caption` runs that verified
+  with `openai-compat`, had `ARGUS_LENS_OPENAI_COMPAT_API_KEY` set, passed neither `--verifier-key` nor
+  `--verifier-key-file`, and gave a non-default `--verifier-url` on another host than the key's own. That host received
+  the key as a bearer token, so upgrading is not enough: revoke the key at its provider and issue a new one.
 
 ### Changed
 
@@ -74,14 +78,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `workflows/curate_index.py export` skips a source that resolves outside the source root, a symlink included.
 - `caption --output` refuses a directory before the model runs.
 - `caption --output` refuses to replace an existing file unless `--overwrite` is passed.
-- `caption` with no verifier key uses `ARGUS_LENS_OPENAI_COMPAT_API_KEY` for the `--reconcile` verifier, where it
-  sent none. The key goes to whatever host `--verifier-url` names.
 - An empty Replicate output is an error, not an empty caption.
 - An argus-iris grant with no scheme (`node:11434`) is read as `http://node:11434`. One that names no usable host is
   handed back, and the call goes unleased to its configured URL.
 
 ### Security
 
+- **Leaks an API key; fixed in the next release.** `caption` with no verifier key uses
+  `ARGUS_LENS_OPENAI_COMPAT_API_KEY` for the `--reconcile` verifier, where it sent none. The key goes to whatever host
+  `--verifier-url` names. If you ran this version with that variable set and a `--verifier-url` on another host than
+  the key's own, rotate the key.
 - Folder browsing, the Immich pull, `caption_fixture` and `curate_index.py export` refuse a name or symlink that
   leads out of their root or destination folder.
 - The Supabase thumbnail stores refuse a decompression bomb and an unsupported content type with a `ValueError`.

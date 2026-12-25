@@ -269,3 +269,23 @@ def test_stack_targets_stop_when_supabase_status_fails(tmp_path: Path, target: s
     up = _make(target, f"SUPABASE={full}", uv, dry_run=False)
     assert up.returncode == 0, up.stderr
     assert "RAN" in up.stdout
+
+
+def _changelog_entries(version: str, group: str) -> list[str]:
+    """The bullets under one ``### group`` of one ``## [version]`` section, each on a single line."""
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = re.search(rf"^## \[{re.escape(version)}\].*?\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+    assert section, version
+    body = re.search(rf"^### {group}\n(.*?)(?=^### |\Z)", section.group(1), re.M | re.S)
+    return [" ".join(entry.split()) for entry in re.split(r"^- ", body.group(1), flags=re.M)[1:]] if body else []
+
+
+def test_the_0_20_0_verifier_key_leak_is_filed_under_security_with_rotation_advice() -> None:
+    """0.20.0 sent the openai-compat key to any ``--verifier-url`` host. release.yml publishes a version's section as
+    its release notes, so the leak must not read there as an ordinary change (pack 23b9a09c3d)."""
+    key = "ARGUS_LENS_OPENAI_COMPAT_API_KEY"
+    assert not [e for e in _changelog_entries("0.20.0", "Changed") if key in e]
+    leaks = [e for e in _changelog_entries("0.20.0", "Security") if key in e]
+    assert len(leaks) == 1, leaks
+    assert "--verifier-url" in leaks[0]
+    assert "rotate the key" in leaks[0]
