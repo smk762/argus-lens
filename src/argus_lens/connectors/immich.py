@@ -332,16 +332,20 @@ class ImmichSink(_ImmichClient):
         The tag is attached before the description. A failed tag write then leaves
         the old description in place: a description written first, with no
         ``argus-lens`` tag, would be treated as a person's on the next ``refresh``
-        and never replaced.
+        and never replaced. A description is never written without that marker:
+        when *keywords* is empty the marker is still upserted and attached first.
 
         Empty values are skipped rather than written, so an empty *description*
         never clobbers one already set in Immich.
         """
-        if keywords:
+        tags = list(keywords)
+        if description and LENS_TAG not in tags:
+            tags.append(LENS_TAG)
+        if tags:
             resp = self._http.put(
                 self._url("/api/tags"),
                 headers=self._headers(),
-                json={"tags": keywords},
+                json={"tags": tags},
             )
             resp.raise_for_status()
             tag_ids = [tag["id"] for tag in resp.json()]

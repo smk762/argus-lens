@@ -57,7 +57,7 @@ $ argus-lens caption [OPTIONS] {path}
 * `--reconcile <str>`: Fix prose colour/pose vs tags via a verifier: tag-prior, openai-compat, florence, molmo, ocr, pose (with ARGUS_LENS_POSE_URL set, posture also goes to argus-puppet)
 * `--verifier-url <str>`: Base URL for the openai-compat verifier
 * `--verifier-model <str>`: Model id for the verifier
-* `--verifier-key <str>`: API key for the verifier
+* `--verifier-key <str>`: API key for the verifier (unsafe on shared hosts: visible in process list/history; prefer --verifier-key-file). Unset: ARGUS_LENS_OPENAI_COMPAT_API_KEY, only when the verifier is on the host of ARGUS_LENS_OPENAI_COMPAT_BASE_URL
 * `--verifier-device <str>`: Device for florence/molmo verifiers (cpu|cuda)  [default: cpu]
 * `--text-verifier <str>`: Reader for names/quotes the prose claims to read: ocr, florence, openai-compat, molmo [ARGUS_LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]
 * `--ocr-url <str>`: argus-retina OCR server, e.g. http://ocr:8133 [ARGUS_LENS_OCR_URL]

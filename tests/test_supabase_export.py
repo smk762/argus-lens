@@ -169,25 +169,41 @@ def test_checked_in_migration_is_the_generated_one() -> None:
     _functions_are_locked_down(sql)
 
 
+_SQL_OPAQUE = re.compile(
+    r"--[^\n]*|/\*.*?\*/"  # comments
+    r"|(?P<string>\b[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|\$(?P<tag>[A-Za-z_]\w*|)\$.*?\$(?P=tag)\$)"
+    r'|(?P<name>"(?:[^"]|"")*")',
+    flags=re.DOTALL,
+)
+
+
+def _sql_options(sql: str) -> str:
+    """*sql* with comments blanked and each string or function body cut to ``''``, so a match is real syntax."""
+    return _SQL_OPAQUE.sub(lambda m: m["name"] or ("''" if m["string"] else " "), sql)
+
+
 def _functions_are_locked_down(sql: str) -> None:
-    """Every function is invoker-rights, in any capitalisation, and sets its own search_path.
+    """Every function is invoker-rights, in any capitalisation, and sets its own search_path to a fixed value.
+
+    The options may stand before or after the body, and ``TO`` is ``=``. ``SET search_path = DEFAULT`` pins nothing:
+    it takes the role's or the database's path. A comment or a string that reads like the clause isn't one.
 
     PostgreSQL accepts ``security definer``. A check for the uppercase spelling alone lets that through.
     One ``SET search_path`` anywhere in the file does not cover a function that omits it.
     """
     assert not re.search(r"\bSECURITY\s+DEFINER\b", sql, flags=re.IGNORECASE)
-    # One chunk per function, cut at each CREATE: a pattern that ran from a header to the next ``AS $$`` crossed
-    # into the following function when a body was quoted another way, and that function's ``SET search_path``
-    # then stood in for the missing one.
-    chunks = re.split(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b", sql, flags=re.IGNORECASE)[1:]
-    assert len(chunks) >= 4, chunks
-    for chunk in chunks:
-        # The header ends where the body starts: a dollar quote, tagged or not, or a single-quoted string.
-        body = re.search(r"\bAS\s+(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$|')", chunk, flags=re.IGNORECASE)
-        assert body, f"no function body found in: {chunk[:160]}"
-        header = chunk[: body.start()]
-        assert not re.search(r"\bSECURITY\s+DEFINER\b", header, flags=re.IGNORECASE), chunk[:160]
-        assert re.search(r"\bSET\s+search_path\s*=", header, flags=re.IGNORECASE), chunk[:160]
+    # One statement per function, from its CREATE to the ``;`` that ends it: what a later function sets can't stand in
+    # for a missing clause.
+    create = r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b"
+    statements = [chunk.partition(";")[0] for chunk in re.split(create, _sql_options(sql), flags=re.IGNORECASE)[1:]]
+    assert len(statements) >= 4, statements
+    # A function created inside a string (a DO block, say) would be cut away with it, unchecked.
+    for opaque in _SQL_OPAQUE.finditer(sql):
+        assert not (opaque["string"] and re.search(create, opaque["string"], flags=re.IGNORECASE)), opaque[0][:160]
+    for statement in statements:
+        assert re.search(r"\bAS\s+''", statement, flags=re.IGNORECASE), f"no function body found in: {statement[:160]}"
+        values = re.findall(r"\bSET\s+search_path\s*(?:=|\bTO\b)\s*([^\s,]+)", statement, flags=re.IGNORECASE)
+        assert values and all(value.upper() != "DEFAULT" for value in values), statement[:160]
 
 
 def test_definer_guard_rejects_any_capitalisation() -> None:
@@ -253,6 +269,41 @@ def test_search_path_guard_checks_each_function_on_its_own(body: str) -> None:
     # The same body with its own search_path passes, however it is quoted.
     covered = unset.replace("LANGUAGE sql", "LANGUAGE sql SET search_path = ''")
     _functions_are_locked_down("\n".join([covered, *(ok.format(name=n) for n in "abcd")]))
+
+
+@pytest.mark.parametrize(
+    ("function", "pinned"),
+    [
+        ("f() LANGUAGE sql SET search_path TO '' AS $$ SELECT 1 $$", True),
+        ("f() LANGUAGE sql AS $$ SELECT 1 $$ SET search_path = ''", True),
+        ("f() LANGUAGE sql AS 'SELECT 1; SELECT 2' SET search_path TO extensions, public", True),
+        ("f() LANGUAGE sql SET search_path = DEFAULT AS $$ SELECT 1 $$", False),
+        ("f() LANGUAGE sql set search_path to default AS $$ SELECT 1 $$", False),
+        ("f() LANGUAGE sql -- SET search_path = ''\nAS $$ SELECT 1 $$", False),
+        ("f() LANGUAGE sql /* SET search_path = '' */ AS $$ SELECT 1 $$", False),
+        ("f(a text DEFAULT 'SET search_path = x') LANGUAGE sql AS $$ SELECT 1 $$", False),
+        ("f() LANGUAGE sql AS $$ SET search_path = '' $$", False),
+        ("f() LANGUAGE sql AS $a$ SELECT $$ x $$ $a$", False),
+    ],
+)
+def test_search_path_guard_wants_a_clause_that_pins(function: str, pinned: bool) -> None:
+    """``TO`` and a clause after the body count; ``DEFAULT``, a comment, a string and the body itself don't
+    (audit pack-argus-lens-6f7d0d22b2)."""
+    ok = "CREATE FUNCTION lens.{name}() RETURNS int LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;"
+    sql = "\n".join([f"CREATE FUNCTION lens.{function};", *(ok.format(name=n) for n in "abcd")])
+    if pinned:
+        _functions_are_locked_down(sql)
+    else:
+        with pytest.raises(AssertionError):
+            _functions_are_locked_down(sql)
+
+
+def test_search_path_guard_refuses_a_function_created_inside_a_string() -> None:
+    """A DO block's body is one string: a function it creates can't be checked, so it fails rather than pass unseen."""
+    ok = "CREATE FUNCTION lens.{name}() RETURNS int LANGUAGE sql SET search_path = '' AS $$ SELECT 1 $$;"
+    block = "DO $do$ BEGIN CREATE FUNCTION lens.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$; END $do$;"
+    with pytest.raises(AssertionError):
+        _functions_are_locked_down("\n".join([block, *(ok.format(name=n) for n in "abcd")]))
 
 
 def test_search_path_guard_refuses_a_function_with_no_body_it_can_find() -> None:

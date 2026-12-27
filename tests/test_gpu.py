@@ -197,6 +197,34 @@ def test_unload_if_idle() -> None:
     assert not eng._loaded
 
 
+def test_unload_if_idle_judges_idleness_again_under_the_lock() -> None:
+    """A caption that ran while the reaper waited for the lock counts as use: its model stays (pack b7376f720a)."""
+    import time
+
+    b = _LifecycleBackend()
+    eng = ArgusLens(backend=b)
+    eng.caption(_img())
+    eng._last_used = time.monotonic() - 100
+    lock = eng._load_lock
+
+    class _CaptionedMeanwhile:
+        """The engine's lock, taken just after another thread's whole inference."""
+
+        def __enter__(self) -> None:
+            eng._last_used = time.monotonic()
+            lock.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            lock.release()
+
+    eng._load_lock = _CaptionedMeanwhile()
+    assert eng.unload_if_idle(50) is False
+    assert b.unloads == 0 and eng._loaded
+    eng._load_lock = lock
+    eng._last_used = time.monotonic() - 100
+    assert eng.unload_if_idle(50) is True
+
+
 def test_vram_status_shape(monkeypatch) -> None:
     """vram_status reports backend, residency, coordinator, free VRAM, idle time."""
     monkeypatch.delenv("ARGUS_GPU_COORDINATOR", raising=False)

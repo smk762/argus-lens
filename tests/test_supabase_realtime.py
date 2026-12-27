@@ -691,7 +691,7 @@ async def _cleanup(*steps: Callable[[], Awaitable[Any]]) -> None:
     if len(errors) == 1:
         raise errors[0]
     if errors:
-        raise ExceptionGroup("cleanup failed", errors)
+        raise BaseExceptionGroup("cleanup failed", errors)
 
 
 def test_a_failing_cleanup_step_does_not_skip_the_rest() -> None:
@@ -744,6 +744,38 @@ def test_a_cancelled_cleanup_step_does_not_skip_the_rest() -> None:
         with pytest.raises(asyncio.CancelledError):
             await _cleanup(lambda: record("stop", cancel=True), lambda: record("proxy"))
         assert ran == ["stop", "proxy"]
+
+    asyncio.run(scenario())
+
+
+def test_cleanup_groups_cancelled_error_with_other_failures() -> None:
+    """Two cleanup failures, one of them CancelledError, must raise BaseExceptionGroup.
+
+    ExceptionGroup cannot wrap BaseException, so the old wrapper raised TypeError and hid both
+    the cancellation and the other error (audit pack-argus-lens-dce446c872).
+    """
+
+    async def scenario() -> None:
+        ran: list[str] = []
+
+        async def record(name: str, *, cancel: bool = False, fail: bool = False) -> None:
+            ran.append(name)
+            if cancel:
+                raise asyncio.CancelledError()
+            if fail:
+                raise RuntimeError(name)
+
+        with pytest.raises(BaseExceptionGroup) as raised:
+            await _cleanup(
+                lambda: record("stop", cancel=True),
+                lambda: record("close", fail=True),
+                lambda: record("proxy"),
+            )
+        assert ran == ["stop", "close", "proxy"]
+        assert [type(error) for error in raised.value.exceptions] == [
+            asyncio.CancelledError,
+            RuntimeError,
+        ]
 
     asyncio.run(scenario())
 

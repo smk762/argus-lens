@@ -115,8 +115,8 @@ def test_a_grant_without_a_scheme_is_an_http_url_not_itself() -> None:
 
 
 @pytest.mark.parametrize("grant", ["ftp://node:11434", "http://", "http:///v1", "http://[::1"])
-def test_a_grant_that_is_no_http_url_falls_back_to_the_configured_one(grant: str) -> None:
-    """Nothing can be called at such a grant: None means the configured URL, and the reason is logged."""
+def test_a_grant_that_is_no_http_url_names_nothing_to_call(grant: str) -> None:
+    """None, and the reason is logged; the lease then fails the call (test_a_grant_that_names_no_host_fails_the_call)."""
     with capture_logs() as logs:
         assert remote_gpu.granted_url(grant, _PROSE_URL) is None
     assert [e["event"] for e in logs] == ["remote_grant_unusable"]
@@ -368,17 +368,18 @@ def test_a_grant_on_a_routable_host_is_handed_back_and_the_configured_url_called
     assert warning["endpoint"] == "http://8.8.8.8:11434" and warning["role"] == "prose"
 
 
-def test_an_unusable_grant_is_handed_back_before_the_configured_url_is_called(monkeypatch, iris_serves) -> None:
-    """The call runs at lens's own URL, so it must not hold the GPU iris granted elsewhere."""
+@pytest.mark.parametrize("grant", ["http:///v1", "ftp://node:11434", "http://[::1"])
+def test_a_grant_that_names_no_host_fails_the_call(monkeypatch, iris_serves, grant) -> None:
+    """ADR 0023: nothing runs unleased on a GPU iris is placing others on, so the grant goes back and the call fails
+    (pack 3ecf718bff)."""
     prose, fake = _remote_prose(monkeypatch)
-    broker = _Broker(grant="http:///v1")
-    held_at_call: list[int] = []
-    post_json = fake.post_json
-    monkeypatch.setattr(fake, "post_json", lambda *a, **k: held_at_call.append(broker.held) or post_json(*a, **k))
-    ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
-    assert fake.calls == [None]
-    assert held_at_call == [0]
-    assert broker.grants_issued == 1 and broker.releases == 1
+    broker = _Broker(grant=grant)
+    with capture_logs() as logs, pytest.raises(remote_gpu.GrantHostUnresolvable, match="not an http"):
+        ArgusLens(backend=prose, coordinator=broker).caption(_IMG)
+    assert fake.calls == []  # neither the granted URL nor the configured one
+    assert broker.grants_issued == 1 and broker.releases == 1 and broker.held == 0
+    (error,) = [e for e in logs if e["event"] == "remote_lease_grant_unresolvable"]
+    assert error["role"] == "prose" and error["log_level"] == "error"
 
 
 def test_a_call_unleased_because_iris_is_unreachable_is_logged(monkeypatch, iris_serves) -> None:

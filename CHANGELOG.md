@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-27
+
+### Fixed
+
+- A directory run that fails part-way writes the captions it finished before it raises: `.txt` sidecars, or
+  `captions.partial.<format>` beside the single-file formats. They were discarded.
+- `caption_batch` keeps a result for each image when several share a file name (`x.jpg`, `x.jpg#2`), where the last
+  one replaced the others.
+- The idle unload checks again under the lock that the model is still idle, so it no longer frees one that was just
+  used.
+- Immich: a description lens writes always gets the `argus-lens` marker tag first, also when there are no keywords. It
+  was left out then, so lens later took its own text for a person's and never replaced it.
+- WD14: a missing tags CSV is never downloaded into a model directory you named yourself, even one called after the
+  model's repo. After a download, both files' digests are checked again.
+- The check on the GPU lock directory reads `chmod` modes in order (`o+w,o-w` is not world-writable) and no longer
+  misses `-x,o+w` or `u=,o+w`, which are.
+
+### Security
+
+- `GET /health`, which needs no token, reports `source_root` as the folder's name (`images`), not its absolute path on
+  the server. It is still `null` when no root is configured, which is what argus-studio checks.
+- `caption --reconcile` sends `ARGUS_LENS_OPENAI_COMPAT_API_KEY` only to a verifier with the scheme, host and port of
+  `ARGUS_LENS_OPENAI_COMPAT_BASE_URL` (unset: Ollama on localhost). 0.20.0 sent it to whatever host `--verifier-url`
+  named. Any other `--verifier-url` now needs `--verifier-key` or `--verifier-key-file` while that variable is set,
+  and the run is refused without one.
+  **Advisory: rotate the key if you were affected.** Only 0.20.0 is affected, and only `caption` runs that verified
+  with `openai-compat`, had `ARGUS_LENS_OPENAI_COMPAT_API_KEY` set, passed neither `--verifier-key` nor
+  `--verifier-key-file`, and gave a non-default `--verifier-url` on another host than the key's own. That host received
+  the key as a bearer token, so upgrading is not enough: revoke the key at its provider and issue a new one.
+
+### Changed
+
+- An argus-iris grant that is not an http(s) URL with a host fails the call with `GrantHostUnresolvable`, as one whose
+  host does not resolve does ([ADR 0023](docs/adr/0023-fail-a-call-whose-grant-host-does-not-resolve.md)). 0.20.0 ran
+  the call unleased at its configured URL, on a GPU iris may be placing other work on. `node:11434` is still read as
+  `http://node:11434`.
+
 ## [0.20.0] - 2026-12-22
 
 ### Added
@@ -49,14 +86,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `workflows/curate_index.py export` skips a source that resolves outside the source root, a symlink included.
 - `caption --output` refuses a directory before the model runs.
 - `caption --output` refuses to replace an existing file unless `--overwrite` is passed.
-- `caption` with no verifier key uses `ARGUS_LENS_OPENAI_COMPAT_API_KEY` for the `--reconcile` verifier, where it
-  sent none. The key goes to whatever host `--verifier-url` names.
 - An empty Replicate output is an error, not an empty caption.
 - An argus-iris grant with no scheme (`node:11434`) is read as `http://node:11434`. One that names no usable host is
   handed back, and the call goes unleased to its configured URL.
 
 ### Security
 
+- **Leaks an API key; fixed in the next release.** `caption` with no verifier key uses
+  `ARGUS_LENS_OPENAI_COMPAT_API_KEY` for the `--reconcile` verifier, where it sent none. The key goes to whatever host
+  `--verifier-url` names. If you ran this version with that variable set and a `--verifier-url` on another host than
+  the key's own, rotate the key.
 - Folder browsing, the Immich pull, `caption_fixture` and `curate_index.py export` refuse a name or symlink that
   leads out of their root or destination folder.
 - The Supabase thumbnail stores refuse a decompression bomb and an unsupported content type with a `ValueError`.
@@ -1403,7 +1442,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/smk762/argus-lens/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/smk762/argus-lens/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/smk762/argus-lens/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0

@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from argus_lens.connectors import AssetRef, ImmichSink, ImmichSource, Sink, Source
+from argus_lens.connectors.immich import LENS_TAG
 
 
 def _png_bytes(size=(5, 5), color=(0, 0, 255)) -> bytes:
@@ -410,7 +411,13 @@ def test_fetch_original_stops_once_body_exceeds_configured_max(monkeypatch):
 def test_write_sets_description_and_upserts_and_assigns_tags():
     """Sets the description, upserts keywords as tags, and bulk-assigns them to the asset."""
     responses = [
-        _FakeResponse(json_data=[{"id": "t1", "name": "beach"}, {"id": "t2", "name": "sunset"}]),  # PUT /api/tags
+        _FakeResponse(
+            json_data=[
+                {"id": "t1", "name": "beach"},
+                {"id": "t2", "name": "sunset"},
+                {"id": "t3", "name": LENS_TAG},
+            ]
+        ),  # PUT /api/tags
         _FakeResponse(json_data={"count": 1}),  # PUT /api/tags/assets
         _FakeResponse(json_data={"id": "x"}),  # PUT /api/assets/x, after the tag is on
     ]
@@ -427,17 +434,48 @@ def test_write_sets_description_and_upserts_and_assigns_tags():
     ]
     upsert_call, assign_call, desc_call = mock_put.call_args_list
     assert desc_call.kwargs["json"] == {"description": "A sunset at the beach"}
-    assert upsert_call.kwargs["json"] == {"tags": ["beach", "sunset"]}
-    assert assign_call.kwargs["json"] == {"tagIds": ["t1", "t2"], "assetIds": ["x"]}
+    assert upsert_call.kwargs["json"] == {"tags": ["beach", "sunset", LENS_TAG]}
+    assert assign_call.kwargs["json"] == {"tagIds": ["t1", "t2", "t3"], "assetIds": ["x"]}
     assert desc_call.kwargs["headers"]["x-api-key"] == "key"
 
 
 def test_write_percent_encodes_asset_id_in_description_update():
     """Percent-encodes asset IDs when building the asset-update URL."""
-    with patch("httpx.Client.put", return_value=_FakeResponse(json_data={})) as mock_put:
+    responses = [
+        _FakeResponse(json_data=[{"id": "t1", "name": LENS_TAG}]),  # PUT /api/tags
+        _FakeResponse(json_data={"count": 1}),  # PUT /api/tags/assets
+        _FakeResponse(json_data={}),  # PUT /api/assets/...
+    ]
+    with patch("httpx.Client.put", side_effect=responses) as mock_put:
         ImmichSink("http://immich.local", "key").write(AssetRef(id="x/../y"), keywords=[], description="d")
 
     assert mock_put.call_args[0][0] == "http://immich.local/api/assets/x%2F..%2Fy"
+
+
+def test_write_attaches_ownership_tag_before_description_when_keywords_are_empty():
+    """A description with no keywords still gets the argus-lens marker, attached before the write.
+
+    Without that tag a later refresh treats the description as a person's and never replaces it
+    (audit pack-argus-lens-b1a152f2ab).
+    """
+    responses = [
+        _FakeResponse(json_data=[{"id": "t1", "name": LENS_TAG}]),
+        _FakeResponse(json_data={"count": 1}),
+        _FakeResponse(json_data={"id": "x"}),
+    ]
+    with patch("httpx.Client.put", side_effect=responses) as mock_put:
+        ImmichSink("http://immich.local", "key").write(AssetRef(id="x"), keywords=[], description="A woman by a lake")
+
+    urls = [c[0][0] for c in mock_put.call_args_list]
+    assert urls == [
+        "http://immich.local/api/tags",
+        "http://immich.local/api/tags/assets",
+        "http://immich.local/api/assets/x",
+    ]
+    upsert_call, assign_call, desc_call = mock_put.call_args_list
+    assert upsert_call.kwargs["json"] == {"tags": [LENS_TAG]}
+    assert assign_call.kwargs["json"] == {"tagIds": ["t1"], "assetIds": ["x"]}
+    assert desc_call.kwargs["json"] == {"description": "A woman by a lake"}
 
 
 def test_write_skips_empty_description_and_empty_keywords():
@@ -470,6 +508,7 @@ def test_write_raises_on_http_error_and_stops():
 
     mock_put.assert_called_once()  # failed on the tag upsert; the description was not written
     assert mock_put.call_args[0][0] == "http://immich.local/api/tags"
+    assert mock_put.call_args.kwargs["json"] == {"tags": ["a", LENS_TAG]}
 
 
 def test_write_does_not_set_the_description_when_the_tag_write_fails():

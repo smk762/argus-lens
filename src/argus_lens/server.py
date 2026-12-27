@@ -56,7 +56,7 @@ from argus_lens.declared import (
     SOURCE_PATH,
     TRUSTED_HOSTS,
 )
-from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend
+from argus_lens.engine import LEASE_KIND_BATCH, ArgusLens, _resolve_backend, _unique_names
 from argus_lens.openai_compat import _EnginePool, create_openai_router
 from argus_lens.remote_gpu import GrantHostUnresolvable
 from argus_lens.types import (
@@ -332,23 +332,11 @@ def _immich_description(result: CaptionResult) -> str:
     return result.final_caption
 
 
-def _unique_names(names: list[str]) -> list[str]:
-    """Return *names* with repeats suffixed ``#2``, ``#3``, … so each is a distinct key.
-
-    The first occurrence of a name keeps it; a suffix never reuses a name that
-    appears literally in the input, so the output has no duplicates.
-    """
-    literal = set(names)
-    used: set[str] = set()
-    out: list[str] = []
-    for name in names:
-        candidate, n = name, 1
-        while candidate in used or (candidate != name and candidate in literal):
-            n += 1
-            candidate = f"{name}#{n}"
-        used.add(candidate)
-        out.append(candidate)
-    return out
+def _root_label(source_root: str | None) -> str | None:
+    """The source root's folder name for an unauthenticated read, ``/`` for the filesystem root, ``None`` for none."""
+    if not source_root:
+        return None
+    return Path(source_root).resolve().name or "/"
 
 
 def _resolved_inside(root: Path, path: Path) -> Path | None:
@@ -1037,6 +1025,9 @@ def create_app(
         engine; ``gpu.resident`` lists every backend whose model is loaded,
         including ones a request switched to (#107).
 
+        ``source_root`` is the source root's own folder name (``null`` = none
+        configured), never its absolute path: this route needs no token.
+
         ``api_token_required`` tells a client whether its POSTs need
         ``Authorization: Bearer $ARGUS_LENS_API_TOKEN`` (ADR 0020).
         """
@@ -1047,7 +1038,7 @@ def create_app(
             **_resident_health(),
             "backend": default_name,
             "allowed_backends": sorted(allowed) if allowed is not None else None,
-            "source_root": str(Path(default_source).resolve()) if default_source else None,
+            "source_root": _root_label(default_source),
             "api_token_required": api_token_required(API_TOKEN, open_without_token),
             "immich": immich,
             "immich_write_back": immich and not read_only,

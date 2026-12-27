@@ -320,22 +320,67 @@ def test_caption_rejects_both_key_flag_and_key_file(tmp_path, monkeypatch):
     assert "not both" in plain
 
 
-def test_caption_verifier_key_falls_back_to_env(tmp_path, monkeypatch):
-    """When --verifier-key and --verifier-key-file are omitted, ARGUS_LENS_OPENAI_COMPAT_API_KEY is used."""
-    from argus_lens import cli as cli_module
-
+def _run_reconcile(tmp_path, monkeypatch, *args: str, base_url: str | None):
+    """Run ``caption --reconcile openai-compat`` with the backend's key in the env; return the result and engine kwargs."""
     seen: dict[str, object] = {}
-    monkeypatch.setattr(argus_lens, "ArgusLens", _FakeEngine)
-    monkeypatch.setattr(
-        cli_module,
-        "_make_verifier",
-        lambda _rec, _url, _mod, key, *_rest: seen.update(verifier_key=key) or None,
-    )
-    monkeypatch.setenv("ARGUS_LENS_OPENAI_COMPAT_API_KEY", "sk-env-verifier")
-    monkeypatch.setenv("ARGUS_REFINE", "off")
 
+    class _CaptureEngine(_FakeEngine):
+        def __init__(self, **kwargs) -> None:
+            seen.update(kwargs)
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _CaptureEngine)
+    for name in ("ARGUS_OPENAI_COMPAT_BASE_URL", "ARGUS_LENS_OPENAI_COMPAT_BASE_URL", "ARGUS_LENS_POSE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    if base_url:
+        monkeypatch.setenv("ARGUS_LENS_OPENAI_COMPAT_BASE_URL", base_url)
+    monkeypatch.setenv("ARGUS_LENS_OPENAI_COMPAT_API_KEY", "sk-env-verifier")
     image = tmp_path / "img.png"
     image.write_bytes(b"")
-    res = CliRunner().invoke(app, ["caption", str(image), "--no-refine"])
+    argv = ["caption", str(image), "--no-refine", "--reconcile", "openai-compat", *args]
+    return CliRunner().invoke(app, argv), seen
+
+
+@pytest.mark.parametrize(
+    ("base_url", "verifier_url"),
+    [
+        ("https://vlm.example/v1", "https://VLM.example:443/other"),
+        (None, "http://localhost:11434/v1"),
+        (None, None),
+    ],
+)
+def test_caption_verifier_key_falls_back_to_env(tmp_path, monkeypatch, base_url, verifier_url):
+    """With no verifier key, the backend's key goes to a verifier on the backend's own endpoint."""
+    args = ["--verifier-url", verifier_url] if verifier_url else []
+    res, seen = _run_reconcile(tmp_path, monkeypatch, *args, base_url=base_url)
     assert res.exit_code == 0, res.output
-    assert seen["verifier_key"] == "sk-env-verifier"
+    assert seen["verifier"].api_key == "sk-env-verifier"
+
+
+@pytest.mark.parametrize(
+    "verifier_url",
+    [
+        "https://evil.example/v1",
+        "http://vlm.example/v1",
+        "https://vlm.example:8443/v1",
+        "https://vlm.example@evil.example/v1",
+    ],
+)
+def test_caption_refuses_to_send_the_backend_key_to_another_verifier_host(tmp_path, monkeypatch, verifier_url):
+    """Another scheme, host or port needs its own key: the run stops before an engine, and the key is not printed."""
+    args = ["--verifier-url", verifier_url]
+    res, seen = _run_reconcile(tmp_path, monkeypatch, *args, base_url="https://vlm.example/v1")
+    assert res.exit_code == 2, res.output
+    assert not seen
+    assert "sk-env-verifier" not in res.output
+
+    args += ["--verifier-key", "sk-own"]
+    res, seen = _run_reconcile(tmp_path, monkeypatch, *args, base_url="https://vlm.example/v1")
+    assert res.exit_code == 0, res.output
+    assert seen["verifier"].api_key == "sk-own"
+
+
+def test_caption_default_verifier_gets_no_key_configured_for_another_host(tmp_path, monkeypatch):
+    """With no --verifier-url, the local default verifier runs without the key of a backend hosted elsewhere."""
+    res, seen = _run_reconcile(tmp_path, monkeypatch, base_url="https://vlm.example/v1")
+    assert res.exit_code == 0, res.output
+    assert not seen["verifier"].api_key
