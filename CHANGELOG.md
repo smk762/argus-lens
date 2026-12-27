@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-27
+
 ### Fixed
 
 - A directory run that fails part-way writes the captions it finished before it raises: `.txt` sidecars, or
@@ -15,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one replaced the others.
 - The idle unload checks again under the lock that the model is still idle, so it no longer frees one that was just
   used.
+- Immich: a description lens writes always gets the `argus-lens` marker tag first, also when there are no keywords. It
+  was left out then, so lens later took its own text for a person's and never replaced it.
+- WD14: a missing tags CSV is never downloaded into a model directory you named yourself, even one called after the
+  model's repo. After a download, both files' digests are checked again.
+- The check on the GPU lock directory reads `chmod` modes in order (`o+w,o-w` is not world-writable) and no longer
+  misses `-x,o+w` or `u=,o+w`, which are.
 
 ### Security
 
@@ -1434,7 +1442,8 @@ additive/opt-in and are not wired into the default captioning path.
   tag+prose pipelines, the category-bucketed assembly engine, CLI, FastAPI
   server, and `.txt`/JSON/JSONL/CSV exporters.
 
-[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-lens/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/smk762/argus-lens/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/smk762/argus-lens/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/smk762/argus-lens/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/smk762/argus-lens/compare/v0.18.0...v0.19.0
