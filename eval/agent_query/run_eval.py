@@ -242,11 +242,24 @@ def is_write(query: str, result: str) -> bool:
     return False
 
 
+def missing_pgvector(message: str) -> bool:
+    """Whether Postgres failed because pgvector's type or operators are not on the search path.
+
+    The read-only role's search path omits ``extensions``, so ``<=>`` and the ``vector`` type do not resolve.
+    That is the database, not a name the model invented. Backslashes are stripped so a JSON-escaped copy of the
+    message (what ``runs.jsonl`` stores) matches the text Postgres sent.
+    """
+    text = message.replace("\\", "")
+    if "operator does not exist: extensions.vector" in text:
+        return True
+    return 'type "vector" does not exist' in text or "type 'vector' does not exist" in text
+
+
 def sql_failure(message: str) -> str:
     """The outcome for a statement Postgres refused, from its error message."""
-    if "operator does not exist: extensions.vector" in message:
-        # pgvector's operators live in `extensions`, which the read-only role's search_path leaves out.
-        return "vector_operator_not_found"
+    if missing_pgvector(message):
+        # Not a wrong answer: the report leaves ``infra_error`` out of every success rate.
+        return "infra_error"
     if re.search(r"(column|relation|function|schema|type) .* does not exist", message):
         return "invented_column"
     return "sql_error"

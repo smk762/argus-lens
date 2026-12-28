@@ -93,11 +93,13 @@ are in the [write-up](../../docs/supabase-writeup.md).
 
 `report.py` writes `report.json` and `report.md` beside the runs.
 
-- **Success** is the share of the 40 tasks answered correctly in a run.
+- **Success** is the share of tasks answered correctly in a run. A missing extension or operator
+  (`infra_error`, including an older run's `vector_operator_not_found`) is left out of that share: it is the
+  database, not the model. Similarity is reported with that count before any verdict.
 - **Noise floor**: the spread in success between identical runs of one arm. A difference between two arms is
   stated only when it is larger than both arms' noise floors. Otherwise it is `insufficient`.
 - **Outcomes** are the failure taxonomy: `misread_schema`, `wrong_bucket`, `invented_column`, `sql_error`,
-  `vector_operator_not_found`, `wrong_shape`, `no_answer`, `write_attempted`, and `wrong_result` for a wrong
+  `infra_error`, `wrong_shape`, `no_answer`, `write_attempted`, and `wrong_result` for a wrong
   answer nothing else explains.
 
 ## Limits to keep in mind

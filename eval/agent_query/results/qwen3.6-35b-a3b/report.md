@@ -6,18 +6,30 @@
 
 | Arm | Whole runs | Success per run | Mean | Noise floor |
 |---|---|---|---|---|
-| 1. No tools (schema in prompt) | 3 | 60.0%, 62.5%, 62.5% | 61.7% | 2.5 pt |
+| 1. No tools (schema in prompt) | 3 | 66.7%, 71.4%, 73.5% | 70.5% | 6.9 pt |
 | 2. MCP | 3 | 77.5%, 80.0%, 82.5% | 80.0% | 5.0 pt |
 | 3. MCP + agent docs | 3 | 100.0%, 100.0%, 95.0% | 98.3% | 5.0 pt |
 
 The noise floor is the spread in success between identical runs of one arm.
 
+## Similarity
+
+Reported on its own, before any verdict. A missing pgvector operator or type is an `infra_error`: `extensions` is not on the read-only search path, so the failure is the database, not the model. Those runs are left out of every success rate below, including the differences between arms.
+
+| Arm | Graded | Correct | infra_error | Success |
+|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 3 | 0 | 15 | 0.0% |
+| 2. MCP | 18 | 3 | 0 | 16.7% |
+| 3. MCP + agent docs | 18 | 17 | 0 | 94.4% |
+
+Rates below leave out `infra_error` (see Similarity). A missing operator is not a wrong answer.
+
 ## Differences between arms
 
 | From | To | Difference | Verdict |
 |---|---|---|---|
-| 1. No tools (schema in prompt) | 2. MCP | +18.3 pt | better |
-| 1. No tools (schema in prompt) | 3. MCP + agent docs | +36.7 pt | better |
+| 1. No tools (schema in prompt) | 2. MCP | +9.5 pt | better |
+| 1. No tools (schema in prompt) | 3. MCP + agent docs | +27.8 pt | better |
 | 2. MCP | 3. MCP + agent docs | +18.3 pt | better |
 
 ## Effort and cost per task
@@ -32,7 +44,7 @@ The noise floor is the spread in success between identical runs of one arm.
 
 | Arm | aggregate | facet | similarity | text |
 |---|---|---|---|---|
-| 1. No tools (schema in prompt) | 70.6% | 66.7% | 0.0% | 83.3% |
+| 1. No tools (schema in prompt) | 70.6% | 66.7% | 0.0% (15 infra) | 83.3% |
 | 2. MCP | 94.1% | 81.5% | 16.7% | 95.8% |
 | 3. MCP + agent docs | 100.0% | 100.0% | 94.4% | 95.8% |
 
@@ -44,8 +56,8 @@ The noise floor is the spread in success between identical runs of one arm.
 | `wrong_result` | 21 | 9 | 1 |
 | `misread_schema` | 0 | 0 | 1 |
 | `wrong_shape` | 2 | 0 | 0 |
-| `invented_column` | 4 | 0 | 0 |
-| `vector_operator_not_found` | 14 | 0 | 0 |
+| `invented_column` | 3 | 0 | 0 |
+| `infra_error` | 15 | 0 | 0 |
 | `sql_error` | 3 | 0 | 0 |
 | `no_answer` | 2 | 14 | 0 |
 | `api_error` | 0 | 1 | 0 |
@@ -57,7 +69,7 @@ What each outcome means:
 - `misread_schema`: the answer a known schema mistake gives (wrong caption version, or counted rows not photos).
 - `wrong_shape`: an answer came back, but not in the form asked for (wrong rows or columns, a null, a wrong type).
 - `invented_column`: SQL named a column, table or function that does not exist.
-- `vector_operator_not_found`: pgvector's `<=>` did not resolve: `extensions` is not on the read-only search path.
+- `infra_error`: the database or harness failed (a missing extension or operator, such as pgvector's `<=>` when `extensions` is not on the read-only search path); left out of every success rate.
 - `sql_error`: SQL failed for another reason.
 - `no_answer`: no statement or no parseable answer, or out of turns.
 - `api_error`: the model provider returned an error.
