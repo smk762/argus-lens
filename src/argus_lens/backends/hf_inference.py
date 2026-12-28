@@ -8,10 +8,10 @@ from typing import Any
 from argus_cortex.backends import RemoteBackend, RemoteProvider
 from PIL import Image
 
-from argus_lens.backends.base import CloudBackend
+from argus_lens.backends.base import RemoteHTTPBackend
 
 
-class HFInferenceBackend(CloudBackend):
+class HFInferenceBackend(RemoteHTTPBackend):
     """HuggingFace Inference API backend.
 
     Supports any model deployed on the HF Inference API, including
@@ -62,9 +62,3 @@ class HFInferenceBackend(CloudBackend):
         if isinstance(data, dict):
             return data.get("generated_text", "").strip()
         return str(data).strip()
-
-    def unload(self) -> None:
-        """Close the HTTP client and drop the reference."""
-        if self._remote is not None:
-            self._remote.unload()
-            self._remote = None

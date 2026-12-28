@@ -163,8 +163,3 @@ def classify_fragment_detailed(
         return "pose_composition", True
 
     return "identity", False
-
-
-def content_words(text: str) -> frozenset[str]:
-    """Public access to content word extraction."""
-    return _content_words(text)

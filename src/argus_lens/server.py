@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import io
 import json
 import math
-import os
 import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -31,7 +29,7 @@ except ImportError as exc:
 
 import httpx
 import structlog
-from argus_cortex.fs import PathRefused, safe_name
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 from argus_cortex.gpu import aregistered
 from argus_cortex.net import FetchFailed, UrlRefused
 from argus_cortex.xmp import XmpError
@@ -342,34 +340,25 @@ def _root_label(source_root: str | None) -> str | None:
 def _resolved_inside(root: Path, path: Path) -> Path | None:
     """*path* with every symlink followed when that is *root* or under it, else ``None``.
 
-    One resolution is checked and returned. Resolving again after ``is_within`` would hand back a path the
-    check never saw, if a symlink under *root* were retargeted between the two calls.
+    Confinement goes through :func:`argus_cortex.fs.safe_join`, which returns the resolved path it
+    checked. Resolving again after the check would hand back a path the check never saw, if a
+    symlink under *root* were retargeted between the two calls.
     """
+    raw = str(path)
+    if not raw:
+        return None
     try:
-        resolved = path.resolve()
-        base = root.resolve()
-    except (OSError, RuntimeError):
+        return safe_join(root, raw, allow_root=True, allow_absolute=True, label="path")
+    except PathRefused:
         return None
-    if resolved != base and not resolved.is_relative_to(base):
-        return None
-    # From 3.13 Path.resolve stops at a symlink loop and returns that path as itself, so a second
-    # resolve does not catch it. stat raises ELOOP, which is outside, the same as is_within. The
-    # path returned is the one just checked, not a later resolution.
-    for spelling in (path, resolved):
-        try:
-            os.stat(spelling)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                return None
-    return resolved
 
 
 def _resolve_within(root: Path, rel: str) -> Path:
     """Resolve ``rel`` under ``root`` and refuse path traversal escapes."""
-    candidate = _resolved_inside(root, root / rel)
-    if candidate is None:
-        raise HTTPException(status_code=400, detail="path escapes the source root")
-    return candidate
+    try:
+        return safe_join(root, rel or ".", allow_root=True, allow_absolute=True, label="path")
+    except PathRefused:
+        raise HTTPException(status_code=400, detail="path escapes the source root") from None
 
 
 def _confine_folder(source_root: str | None, folder: str) -> Path:
@@ -742,6 +731,90 @@ def _decode_error(data: bytes) -> Exception | None:
 def _decodable(payloads: list[bytes]) -> list[bool]:
     """Whether each of *payloads* decodes as an image (blocking: one worker-thread call checks the whole request)."""
     return [_decode_error(data) is None for data in payloads]
+
+
+@dataclass(frozen=True)
+class _CaptionUploadOptions:
+    """Caption-profile form fields shared by the upload routes."""
+
+    trigger_word: str
+    target_style: str
+    target_category: str
+    target_backend: str
+    backend: str | None
+    hybrid_preset: str | None
+    prose_bias: float | None
+
+
+@dataclass(frozen=True)
+class _ManifestUploadOptions:
+    """Form fields shared by ``/caption/manifest`` and ``/caption/manifest/stream``."""
+
+    trigger_word: str
+    write_sidecar: bool
+    write_xmp: bool
+    xmp_overwrite: bool
+    prose_enrichment: bool
+    export_root: str
+    include_buckets: bool
+    backend: str | None
+
+
+def _caption_upload_options(
+    trigger_word: str = Form(""),
+    target_style: str = Form("photo"),
+    target_category: str = Form("identity"),
+    target_backend: str = Form("sdxl"),
+    backend: str | None = Form(None),
+    hybrid_preset: str | None = Form(None),
+    prose_bias: float | None = Form(None),
+) -> _CaptionUploadOptions:
+    """The caption-profile form fields shared by ``/caption``, ``/caption/batch`` and ``/caption/stream``."""
+    return _CaptionUploadOptions(
+        trigger_word=trigger_word,
+        target_style=target_style,
+        target_category=target_category,
+        target_backend=target_backend,
+        backend=backend,
+        hybrid_preset=hybrid_preset,
+        prose_bias=prose_bias,
+    )
+
+
+def _manifest_upload_options(
+    trigger_word: str = Form(""),
+    write_sidecar: bool = Form(True),
+    write_xmp: bool = Form(False),
+    xmp_overwrite: bool = Form(False),
+    prose_enrichment: bool = Form(True),
+    export_root: str = Form(""),
+    include_buckets: bool = Form(False),
+    backend: str | None = Form(None),
+) -> _ManifestUploadOptions:
+    """The form fields shared by ``/caption/manifest`` and its streaming variant."""
+    return _ManifestUploadOptions(
+        trigger_word=trigger_word,
+        write_sidecar=write_sidecar,
+        write_xmp=write_xmp,
+        xmp_overwrite=xmp_overwrite,
+        prose_enrichment=prose_enrichment,
+        export_root=export_root,
+        include_buckets=include_buckets,
+        backend=backend,
+    )
+
+
+async def _kept_image_uploads(files: list[UploadFile], max_upload: int) -> tuple[list[bytes], list[str]]:
+    """Read *files*, drop those that do not decode, and give remaining uploads unique names."""
+    uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
+    # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
+    ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
+    kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
+    payloads = [data for data, _ in kept]
+    names = [f.filename or "image" for _, f in kept]
+    # Results/errors are keyed by name: two uploads sharing a filename (or
+    # both sent without one) must not collapse into a single entry.
+    return payloads, _unique_names(names)
 
 
 def create_app(
@@ -1147,20 +1220,14 @@ def create_app(
     @app.post("/caption")
     async def caption_image(
         file: UploadFile = File(...),
-        trigger_word: str = Form(""),
-        target_style: str = Form("photo"),
-        target_category: str = Form("identity"),
-        target_backend: str = Form("sdxl"),
-        backend: str | None = Form(None),
-        hybrid_preset: str | None = Form(None),
-        prose_bias: float | None = Form(None),
+        opts: _CaptionUploadOptions = Depends(_caption_upload_options),
     ) -> dict[str, Any]:
         """Caption a single uploaded image and return the structured result.
 
         ``backend`` picks the caption backend for this request (default: the
         server's); an unknown/unavailable/disallowed one is a 400.
         """
-        eng = await _engine_for(backend)
+        eng = await _engine_for(opts.backend)
         data = await _read_upload(file, max_upload, f"upload {file.filename or 'image'!r}")
         # A full decode of a large upload takes seconds: off the event loop, like the caption call.
         error = await asyncio.to_thread(_decode_error, data)
@@ -1173,12 +1240,12 @@ def create_app(
             result = await asyncio.to_thread(
                 eng.caption,
                 data,
-                trigger_word=trigger_word,
-                target_style=target_style,
-                target_category=target_category,
-                target_backend=target_backend,
-                hybrid_preset=hybrid_preset,
-                prose_bias=prose_bias,
+                trigger_word=opts.trigger_word,
+                target_style=opts.target_style,
+                target_category=opts.target_category,
+                target_backend=opts.target_backend,
+                hybrid_preset=opts.hybrid_preset,
+                prose_bias=opts.prose_bias,
             )
         except ReplayMiss as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1234,13 +1301,7 @@ def create_app(
     @app.post("/caption/batch")
     async def caption_batch(
         files: list[UploadFile] = File(...),
-        trigger_word: str = Form(""),
-        target_style: str = Form("photo"),
-        target_category: str = Form("identity"),
-        target_backend: str = Form("sdxl"),
-        backend: str | None = Form(None),
-        hybrid_preset: str | None = Form(None),
-        prose_bias: float | None = Form(None),
+        opts: _CaptionUploadOptions = Depends(_caption_upload_options),
     ) -> dict[str, Any]:
         """Caption multiple uploaded images in one request; unreadable files are skipped.
 
@@ -1248,16 +1309,8 @@ def create_app(
         (``{name: reason}``) rather than failing the whole request, so one
         un-recorded image doesn't discard the captions that did resolve (#48).
         """
-        eng = await _engine_for(backend)
-        uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
-        # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
-        ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
-        kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
-        payloads = [data for data, _ in kept]
-        names = [f.filename or "image" for _, f in kept]
-        # Results/errors are keyed by name: two uploads sharing a filename (or
-        # both sent without one) must not collapse into a single entry.
-        names = _unique_names(names)
+        eng = await _engine_for(opts.backend)
+        payloads, names = await _kept_image_uploads(files, max_upload)
 
         errors: dict[str, str] = {}
 
@@ -1272,12 +1325,12 @@ def create_app(
             payloads,
             names=names,
             on_miss=_record_miss,
-            trigger_word=trigger_word,
-            target_style=target_style,
-            target_category=target_category,
-            target_backend=target_backend,
-            hybrid_preset=hybrid_preset,
-            prose_bias=prose_bias,
+            trigger_word=opts.trigger_word,
+            target_style=opts.target_style,
+            target_category=opts.target_category,
+            target_backend=opts.target_backend,
+            hybrid_preset=opts.hybrid_preset,
+            prose_bias=opts.prose_bias,
         )
         return {
             "results": {k: _result_to_dict(v) for k, v in results.items()},
@@ -1287,24 +1340,11 @@ def create_app(
     @app.post("/caption/stream")
     async def caption_stream(
         files: list[UploadFile] = File(...),
-        trigger_word: str = Form(""),
-        target_style: str = Form("photo"),
-        target_category: str = Form("identity"),
-        target_backend: str = Form("sdxl"),
-        backend: str | None = Form(None),
-        hybrid_preset: str | None = Form(None),
-        prose_bias: float | None = Form(None),
+        opts: _CaptionUploadOptions = Depends(_caption_upload_options),
     ) -> StreamingResponse:
         """Caption uploaded images, streaming one NDJSON result line per image."""
-        eng = await _engine_for(backend)  # before streaming starts, so a bad name is a 400
-        uploads = [(await _read_upload(f, max_upload, f"upload {f.filename or 'image'!r}"), f) for f in files]
-        # Undecodable files are skipped; the decode check runs off the event loop (a full decode per file).
-        ok = await asyncio.to_thread(_decodable, [data for data, _ in uploads])
-        kept = [(data, f) for (data, f), good in zip(uploads, ok, strict=True) if good]
-        payloads = [data for data, _ in kept]
-        names = [f.filename or "image" for _, f in kept]
-        # As in /caption/batch: duplicate filenames get distinct line names.
-        names = _unique_names(names)
+        eng = await _engine_for(opts.backend)  # before streaming starts, so a bad name is a 400
+        payloads, names = await _kept_image_uploads(files, max_upload)
 
         async def _ndjson():
             """Yield one JSON line per captioned image, running inference off the event loop."""
@@ -1312,12 +1352,12 @@ def create_app(
             stream = eng.caption_stream(
                 payloads,
                 names=names,
-                trigger_word=trigger_word,
-                target_style=target_style,
-                target_category=target_category,
-                target_backend=target_backend,
-                hybrid_preset=hybrid_preset,
-                prose_bias=prose_bias,
+                trigger_word=opts.trigger_word,
+                target_style=opts.target_style,
+                target_category=opts.target_category,
+                target_backend=opts.target_backend,
+                hybrid_preset=opts.hybrid_preset,
+                prose_bias=opts.prose_bias,
             )
             sentinel = object()
             while True:
@@ -1339,14 +1379,7 @@ def create_app(
     @app.post("/caption/manifest")
     async def caption_manifest(
         manifest: UploadFile = File(...),
-        trigger_word: str = Form(""),
-        write_sidecar: bool = Form(True),
-        write_xmp: bool = Form(False),
-        xmp_overwrite: bool = Form(False),
-        prose_enrichment: bool = Form(True),
-        export_root: str = Form(""),
-        include_buckets: bool = Form(False),
-        backend: str | None = Form(None),
+        opts: _ManifestUploadOptions = Depends(_manifest_upload_options),
     ) -> dict[str, Any]:
         """Batch-caption an argus-curator JSONL manifest.
 
@@ -1372,11 +1405,11 @@ def create_app(
         otherwise): ``export_root`` must lie inside it, and a row whose image
         resolves outside it is a per-row error, never read or written.
         """
-        _refuse_if_read_only(write_sidecar or write_xmp, "sidecar writes")
-        eng = await _engine_for(backend)
+        _refuse_if_read_only(opts.write_sidecar or opts.write_xmp, "sidecar writes")
+        eng = await _engine_for(opts.backend)
         source = _confine_folder(default_source, ".")  # 400 when no source root is configured
         rows = _parse_manifest(await _read_upload(manifest, max_upload, "manifest"))
-        root = _manifest_export_root(default_source, export_root)
+        root = _manifest_export_root(default_source, opts.export_root)
 
         def _run() -> dict[str, Any]:
             """Caption every manifest row sequentially, collecting results and per-row errors."""
@@ -1387,15 +1420,15 @@ def create_app(
                 outcome = _caption_manifest_row(
                     eng,
                     row,
-                    trigger_word=trigger_word,
-                    write_sidecar=write_sidecar,
-                    write_xmp=write_xmp,
-                    xmp_overwrite=xmp_overwrite,
-                    prose_enrichment=prose_enrichment,
+                    trigger_word=opts.trigger_word,
+                    write_sidecar=opts.write_sidecar,
+                    write_xmp=opts.write_xmp,
+                    xmp_overwrite=opts.xmp_overwrite,
+                    prose_enrichment=opts.prose_enrichment,
                     written=written,
                     source_root=source,
                     export_root=root,
-                    include_buckets=include_buckets,
+                    include_buckets=opts.include_buckets,
                 )
                 (errors if "error" in outcome else results).append(outcome)
             return {
@@ -1412,14 +1445,7 @@ def create_app(
     @app.post("/caption/manifest/stream")
     async def caption_manifest_stream(
         manifest: UploadFile = File(...),
-        trigger_word: str = Form(""),
-        write_sidecar: bool = Form(True),
-        write_xmp: bool = Form(False),
-        xmp_overwrite: bool = Form(False),
-        prose_enrichment: bool = Form(True),
-        export_root: str = Form(""),
-        include_buckets: bool = Form(False),
-        backend: str | None = Form(None),
+        opts: _ManifestUploadOptions = Depends(_manifest_upload_options),
     ) -> StreamingResponse:
         """Streaming variant of /caption/manifest for live progress.
 
@@ -1433,11 +1459,11 @@ def create_app(
         volume with the curator) otherwise; a ``.txt`` sidecar is written next
         to each by default.
         """
-        _refuse_if_read_only(write_sidecar or write_xmp, "sidecar writes")
-        eng = await _engine_for(backend)
+        _refuse_if_read_only(opts.write_sidecar or opts.write_xmp, "sidecar writes")
+        eng = await _engine_for(opts.backend)
         source = _confine_folder(default_source, ".")  # 400 when no source root is configured
         rows = _parse_manifest(await _read_upload(manifest, max_upload, "manifest"))
-        root = _manifest_export_root(default_source, export_root)
+        root = _manifest_export_root(default_source, opts.export_root)
         total = len(rows)
         written: set[Path] = set()
 
@@ -1453,15 +1479,15 @@ def create_app(
                     _caption_manifest_row,
                     eng,
                     row,
-                    trigger_word=trigger_word,
-                    write_sidecar=write_sidecar,
-                    write_xmp=write_xmp,
-                    xmp_overwrite=xmp_overwrite,
-                    prose_enrichment=prose_enrichment,
+                    trigger_word=opts.trigger_word,
+                    write_sidecar=opts.write_sidecar,
+                    write_xmp=opts.write_xmp,
+                    xmp_overwrite=opts.xmp_overwrite,
+                    prose_enrichment=opts.prose_enrichment,
                     written=written,
                     source_root=source,
                     export_root=root,
-                    include_buckets=include_buckets,
+                    include_buckets=opts.include_buckets,
                 )
                 if "error" in outcome:
                     failed += 1

@@ -188,13 +188,6 @@ def write_payload(batch: Sequence[DatasetRows]) -> dict[str, list[dict[str, Any]
     return {table: list(keyed.values()) for table, keyed in tables.items()}
 
 
-def _batches(all_rows: Iterable[DatasetRows], size: int) -> Iterator[list[DatasetRows]]:
-    """*all_rows* in lists of up to *size* (``itertools.batched`` needs Python 3.12)."""
-    rows = iter(all_rows)
-    while batch := list(islice(rows, size)):
-        yield batch
-
-
 def _write_query(client: Any, batch: Sequence[DatasetRows]) -> Any:
     """The client's request builder for writing *batch* (the same call on a sync or an async client)."""
     return client.schema(SCHEMA).rpc(WRITE_FUNCTION, {"datasets": write_payload(batch)})
@@ -289,7 +282,7 @@ class SupabaseDatasetExporter:
         (earlier batches stay).
         """
         written = 0
-        for batch in _batches(all_rows, self._batch):
+        for batch in _chunks(all_rows, self._batch):
             self._send(lambda batch=batch: _write_query(self._client, batch))
             written += len(batch)
         return written
@@ -371,7 +364,7 @@ class AsyncSupabaseDatasetExporter:
     async def write_many(self, all_rows: Iterable[DatasetRows]) -> int:
         """Write every caption, a batch to a request (one transaction each); return how many were written."""
         written = 0
-        for batch in _batches(all_rows, self._batch):
+        for batch in _chunks(all_rows, self._batch):
             await self._send(lambda batch=batch: _write_query(self._client, batch))
             written += len(batch)
         return written

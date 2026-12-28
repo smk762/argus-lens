@@ -9,10 +9,10 @@ from typing import Any
 from argus_cortex.backends import RemoteBackend, RemoteProvider
 from PIL import Image
 
-from argus_lens.backends.base import CloudBackend
+from argus_lens.backends.base import RemoteHTTPBackend
 
 
-class NVIDIANIMBackend(CloudBackend):
+class NVIDIANIMBackend(RemoteHTTPBackend):
     """NVIDIA NIM API backend.
 
     Supports Kosmos-2, Llama 3.2 Vision, Gemma 3, and other models
@@ -77,9 +77,3 @@ class NVIDIANIMBackend(CloudBackend):
 
         data = self._remote.post_json("/chat/completions", payload)
         return data["choices"][0]["message"]["content"].strip()
-
-    def unload(self) -> None:
-        """Close the HTTP client and drop the reference."""
-        if self._remote is not None:
-            self._remote.unload()
-            self._remote = None

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
-import hashlib
 import importlib.util
 import inspect
 import io
@@ -17,6 +16,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import structlog
+from argus_cortex.hashing import sha256_hex
 from PIL import Image
 
 from argus_lens.assembly.composer import compose_caption_result
@@ -174,7 +174,7 @@ def _resolve_backend(
 
 def _image_hash(data: bytes) -> str:
     """Short SHA-256 fingerprint for deduplication."""
-    return hashlib.sha256(data).hexdigest()[:20]
+    return sha256_hex(data)[:20]
 
 
 @dataclass(frozen=True)
@@ -340,7 +340,7 @@ def _load_image(source: str | Path | bytes | Image.Image) -> tuple[ImageAsset, I
     if isinstance(source, Image.Image):
         return ImageAsset(name=_source_name(source)), source.convert("RGB")
     if isinstance(source, bytes):
-        asset = ImageAsset(name=_source_name(source), sha256=hashlib.sha256(source).hexdigest(), data=source)
+        asset = ImageAsset(name=_source_name(source), sha256=sha256_hex(source), data=source)
         return asset, Image.open(io.BytesIO(source)).convert("RGB")
     # Case-insensitive like the scheme itself (and /caption/url's check): "HTTP://..." is a
     # URL, never a server-side path.
@@ -348,14 +348,12 @@ def _load_image(source: str | Path | bytes | Image.Image) -> tuple[ImageAsset, I
         from argus_lens.url_fetch import fetch_url
 
         content = fetch_url(source)
-        asset = ImageAsset(
-            name=_source_name(source), sha256=hashlib.sha256(content).hexdigest(), uri=source, data=content
-        )
+        asset = ImageAsset(name=_source_name(source), sha256=sha256_hex(content), uri=source, data=content)
         return asset, Image.open(io.BytesIO(content)).convert("RGB")
     path = Path(source)
     if path.exists():
         data = path.read_bytes()
-        asset = ImageAsset(name=_source_name(path), sha256=hashlib.sha256(data).hexdigest(), uri=str(path), data=data)
+        asset = ImageAsset(name=_source_name(path), sha256=sha256_hex(data), uri=str(path), data=data)
         return asset, Image.open(io.BytesIO(data)).convert("RGB")
     raise FileNotFoundError(f"Image not found: {source}")
 

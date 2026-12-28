@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 import structlog
+from argus_cortex.fs import fsync_dir
 
 logger = structlog.get_logger()
 
@@ -22,20 +23,6 @@ def _umask() -> int:
     mask = os.umask(0o022)
     os.umask(mask)
     return mask
-
-
-def _fsync_dir(directory: Path) -> None:
-    """Best-effort fsync of *directory* so a rename into it survives a crash (no-op where unsupported)."""
-    try:
-        fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 class DigestMismatch(ValueError):
@@ -97,7 +84,7 @@ def stream_download(
         # mkstemp creates 0600; give the file the mode a plain open() would (shared caches).
         os.chmod(tmp, 0o666 & ~_umask())
         tmp.replace(dest)
-        _fsync_dir(dest.parent)
+        fsync_dir(dest.parent)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

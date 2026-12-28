@@ -294,7 +294,9 @@ def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     directory = Path(sys.argv[1])
-    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text().splitlines() if line]
+    # Split on "\n" only: JSONL's row separator. str.splitlines() would also
+    # split inside rows on U+2028/U+2029/U+0085, which JSON strings may contain raw.
+    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text().split("\n") if line]
     report = summarise(runs, json.loads((directory / "config.json").read_text()))
     (directory / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     (directory / "report.md").write_text(markdown(report))
