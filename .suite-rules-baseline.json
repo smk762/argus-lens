@@ -14,13 +14,19 @@
   "cortex-copy",
   "cortex-fs-copy",
   "cortex-private-import",
+  "cortex-read-copy",
   "cortex-util-copy",
+  "credential-plain-http",
   "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",
   "handler-scans-all",
   "handrolled-health",
+  "http-middleware",
+  "inline-atomic-write",
+  "insightface-import",
   "inter-path-join",
+  "jsonl-splitlines",
   "missing-timeout",
   "model-call-bypass",
   "peer-url-fallback",
@@ -37,15 +43,9 @@
  ],
  "entries": [
   {
-   "rule": "cortex-fs-copy",
-   "path": "src/argus_lens/server.py",
-   "text": "def _confine_folder(source_root: str | None, folder: str) -> Path:",
-   "count": 1
-  },
-  {
-   "rule": "cortex-fs-copy",
-   "path": "src/argus_lens/server.py",
-   "text": "def _resolve_within(root: Path, rel: str) -> Path:",
+   "rule": "cortex-read-copy",
+   "path": "workflows/curate_index.py",
+   "text": "def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:",
    "count": 1
   },
   {
@@ -55,39 +55,33 @@
    "count": 1
   },
   {
-   "rule": "data-path-join",
-   "path": "eval/agent_query/caption_fixture.py",
-   "text": "matches = list((images / category).rglob(glob.escape(Path(filename).name)))",
+   "rule": "credential-plain-http",
+   "path": "src/argus_lens/connectors/immich.py",
+   "text": "return {\"x-api-key\": self._api_key, \"Accept\": accept}",
    "count": 1
   },
   {
-   "rule": "data-path-join",
-   "path": "workflows/curate_index.py",
-   "text": "args.copy or not image_out.exists() or Path(os.readlink(image_out)) != src",
+   "rule": "credential-plain-http",
+   "path": "src/argus_lens/remote_gpu.py",
+   "text": "headers = {\"Authorization\": f\"Bearer {token}\"} if token else {}",
    "count": 1
   },
   {
-   "rule": "data-path-join",
-   "path": "workflows/curate_index.py",
-   "text": "if not image_out.exists():",
+   "rule": "jsonl-splitlines",
+   "path": "eval/agent_query/fixture.py",
+   "text": "grouped = [json.loads(line) for line in (directory / \"rows.jsonl\").read_text().splitlines() if line]",
    "count": 1
   },
   {
-   "rule": "data-path-join",
-   "path": "workflows/curate_index.py",
-   "text": "image_out.unlink()",
+   "rule": "jsonl-splitlines",
+   "path": "eval/agent_query/report.py",
+   "text": "runs = [json.loads(line) for line in (directory / \"runs.jsonl\").read_text().splitlines() if line]",
    "count": 1
   },
   {
-   "rule": "data-path-join",
-   "path": "workflows/curate_index.py",
-   "text": "old_copy = not image_out.is_symlink() and image_out.is_file()",
-   "count": 1
-  },
-  {
-   "rule": "data-path-join",
-   "path": "workflows/curate_index.py",
-   "text": "shutil.copy2(src, image_out)",
+   "rule": "jsonl-splitlines",
+   "path": "src/argus_lens/eval/dataset.py",
+   "text": "for line_no, line in enumerate(manifest.read_text(encoding=\"utf-8\").splitlines(), start=1):",
    "count": 1
   },
   {

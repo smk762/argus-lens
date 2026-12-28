@@ -467,6 +467,8 @@ def _needs_review(subjects: dict[str, Any], vlm_count: int | None) -> list[str]:
 
 def cmd_assemble(args: argparse.Namespace) -> None:
     """Compose captions for each target from raw.jsonl (no inference unless refining)."""
+    from argus_cortex.fs import safe_name
+
     from argus_lens.assembly.composer import compose_caption_result
     from argus_lens.types import resolve_target_profile
 
@@ -508,7 +510,7 @@ def cmd_assemble(args: argparse.Namespace) -> None:
             reasons = _needs_review(result.metadata["subjects"], rec.get("vlm_count"))
             if reasons:
                 review[rec["sha256"]] = (rows[-1], result.metadata["subjects"], reasons)
-        written = write_jsonl(run / f"captions.{target}.jsonl", rows)
+        written = write_jsonl(run / safe_name(f"captions.{target}.jsonl", label="target"), rows)
         refined = sum(1 for r in rows if r["refine"] and r["refine"]["accepted"])
         print(f"{target}: {written} captions" + (f", {refined} refined" if refiner else ""))
     write_csv(
