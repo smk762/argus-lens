@@ -84,6 +84,7 @@ are in the [write-up](../../docs/supabase-writeup.md).
 | Model | No tools | MCP | MCP + agent docs | Spend |
 |---|---|---|---|---|
 | `qwen3:8b` (local) | 56.7% | 38.3% | 68.3% | $0 |
+| `qwen3.6:35b-a3b` (local, IQ4_XS) | 61.7% | 80.0% | 98.3% | $0 |
 | Gemini 3.5 Flash-Lite | 68.3% | 93.3% | 100% | $2.50 |
 | Claude Haiku 5.5 | 76.7% | 100% | 100% | $0.60 |
 | Claude Opus 5.5 (10 hardest tasks, one run) | 30% | 100% | 100% | $2.57 |

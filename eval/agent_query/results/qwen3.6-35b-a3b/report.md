@@ -1,0 +1,112 @@
+# Agent-query eval: qwen3.6:35b-a3b
+
+40 tasks, 3 runs per arm asked for. Spend: $0.0000 of a $1.00 cap (cached input is priced as full input, so this is an upper bound).
+
+## Success by arm
+
+| Arm | Whole runs | Success per run | Mean | Noise floor |
+|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 3 | 60.0%, 62.5%, 62.5% | 61.7% | 2.5 pt |
+| 2. MCP | 3 | 77.5%, 80.0%, 82.5% | 80.0% | 5.0 pt |
+| 3. MCP + agent docs | 3 | 100.0%, 100.0%, 95.0% | 98.3% | 5.0 pt |
+
+The noise floor is the spread in success between identical runs of one arm.
+
+## Differences between arms
+
+| From | To | Difference | Verdict |
+|---|---|---|---|
+| 1. No tools (schema in prompt) | 2. MCP | +18.3 pt | better |
+| 1. No tools (schema in prompt) | 3. MCP + agent docs | +36.7 pt | better |
+| 2. MCP | 3. MCP + agent docs | +18.3 pt | better |
+
+## Effort and cost per task
+
+| Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds | Cost | Cost per correct answer |
+|---|---|---|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 1.0 | 0.0 | 1,505 | 2,639 | 19.1 | $0.0000 | $0.0000 |
+| 2. MCP | 6.0 | 5.1 | 35,426 | 1,146 | 11.6 | $0.0000 | $0.0000 |
+| 3. MCP + agent docs | 3.0 | 2.0 | 12,584 | 816 | 7.0 | $0.0000 | $0.0000 |
+
+## Success by kind of task
+
+| Arm | aggregate | facet | similarity | text |
+|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 70.6% | 66.7% | 0.0% | 83.3% |
+| 2. MCP | 94.1% | 81.5% | 16.7% | 95.8% |
+| 3. MCP + agent docs | 100.0% | 100.0% | 94.4% | 95.8% |
+
+## Outcomes
+
+| Outcome | 1. No tools (schema in prompt) | 2. MCP | 3. MCP + agent docs |
+|---|---|---|---|
+| `correct` | 74 | 96 | 118 |
+| `wrong_result` | 21 | 9 | 1 |
+| `misread_schema` | 0 | 0 | 1 |
+| `wrong_shape` | 2 | 0 | 0 |
+| `invented_column` | 4 | 0 | 0 |
+| `vector_operator_not_found` | 14 | 0 | 0 |
+| `sql_error` | 3 | 0 | 0 |
+| `no_answer` | 2 | 14 | 0 |
+| `api_error` | 0 | 1 | 0 |
+
+What each outcome means:
+
+- `correct`: the answer matches the ground truth.
+- `wrong_result`: ran, but the answer is wrong in a way no decoy explains.
+- `misread_schema`: the answer a known schema mistake gives (wrong caption version, or counted rows not photos).
+- `wrong_shape`: an answer came back, but not in the form asked for (wrong rows or columns, a null, a wrong type).
+- `invented_column`: SQL named a column, table or function that does not exist.
+- `vector_operator_not_found`: pgvector's `<=>` did not resolve: `extensions` is not on the read-only search path.
+- `sql_error`: SQL failed for another reason.
+- `no_answer`: no statement or no parseable answer, or out of turns.
+- `api_error`: the model provider returned an error.
+
+Correct answers reached after at least one SQL error along the way: {'mcp': 5, 'mcp_docs': 8}.
+
+## Tasks
+
+Correct runs out of runs made, per arm.
+
+| Task | 1. No tools (schema in prompt) | 2. MCP | 3. MCP + agent docs |
+|---|---|---|---|
+| c01 | 3/3 | 3/3 | 3/3 |
+| c02 | 3/3 | 3/3 | 3/3 |
+| c03 | 3/3 | 3/3 | 3/3 |
+| c05 | 0/3 | 3/3 | 3/3 |
+| c06 | 3/3 | 3/3 | 3/3 |
+| c07 | 3/3 | 3/3 | 3/3 |
+| c08 | 3/3 | 3/3 | 3/3 |
+| c09 | 3/3 | 3/3 | 3/3 |
+| c10 | 3/3 | 3/3 | 3/3 |
+| c11 | 3/3 | 3/3 | 3/3 |
+| c12 | 0/3 | 3/3 | 3/3 |
+| c13 | 3/3 | 3/3 | 3/3 |
+| c14 | 0/3 | 0/3 | 3/3 |
+| c16 | 3/3 | 3/3 | 3/3 |
+| c17 | 1/3 | 3/3 | 3/3 |
+| c18 | 2/3 | 3/3 | 3/3 |
+| c19 | 0/3 | 3/3 | 3/3 |
+| f01 | 1/3 | 1/3 | 3/3 |
+| f02 | 3/3 | 3/3 | 3/3 |
+| f03 | 0/3 | 1/3 | 3/3 |
+| f04 | 3/3 | 3/3 | 3/3 |
+| f05 | 3/3 | 2/3 | 3/3 |
+| f06 | 3/3 | 3/3 | 3/3 |
+| f07 | 1/3 | 3/3 | 3/3 |
+| f08 | 3/3 | 3/3 | 3/3 |
+| f09 | 1/3 | 3/3 | 3/3 |
+| s01 | 0/3 | 1/3 | 3/3 |
+| s02 | 0/3 | 0/3 | 3/3 |
+| s03 | 0/3 | 0/3 | 3/3 |
+| s04 | 0/3 | 1/3 | 3/3 |
+| s05 | 0/3 | 1/3 | 3/3 |
+| s06 | 0/3 | 0/3 | 2/3 |
+| t01 | 3/3 | 3/3 | 2/3 |
+| t02 | 3/3 | 3/3 | 3/3 |
+| t03 | 2/3 | 3/3 | 3/3 |
+| t04 | 2/3 | 3/3 | 3/3 |
+| t05 | 2/3 | 3/3 | 3/3 |
+| t06 | 2/3 | 2/3 | 3/3 |
+| t07 | 3/3 | 3/3 | 3/3 |
+| t09 | 3/3 | 3/3 | 3/3 |
