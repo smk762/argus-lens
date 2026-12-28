@@ -22,7 +22,7 @@ from typing import Any
 from argus_cortex.backends import RemoteBackend, RemoteProvider
 from PIL import Image
 
-from argus_lens.backends.base import CloudBackend
+from argus_lens.backends.base import RemoteHTTPBackend
 from argus_lens.declared import (
     OPENAI_COMPAT_API_KEY,
     OPENAI_COMPAT_BASE_URL,
@@ -122,7 +122,7 @@ def _extract_content(data: Any) -> str:
     return content.strip()
 
 
-class OpenAICompatBackend(CloudBackend):
+class OpenAICompatBackend(RemoteHTTPBackend):
     """Caption via any OpenAI-compatible ``/chat/completions`` endpoint.
 
     The endpoint and model are resolved from (in order) constructor arguments,
@@ -242,12 +242,6 @@ class OpenAICompatBackend(CloudBackend):
         # Under an engine's caption, an Ollama iris serves is leased (ollama:<model>) and maybe placed elsewhere (#200).
         with remote_call("prose", self.model_id, self._base_url) as url:
             return _extract_content(self._remote.post_json("/chat/completions", payload, base_url=url))
-
-    def unload(self) -> None:
-        """Close the HTTP client and drop the reference."""
-        if self._remote is not None:
-            self._remote.unload()
-            self._remote = None
 
     def is_available(self) -> bool:
         """Always configurable — an endpoint is always resolved (defaults to Ollama).

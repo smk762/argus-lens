@@ -292,6 +292,16 @@ def test_load_dataset_rejects_bad_manifest(tmp_path: Path) -> None:
         raise AssertionError("expected ValueError for a manifest row missing 'image'")
 
 
+def test_load_dataset_keeps_a_row_whose_caption_holds_unicode_line_separators(tmp_path: Path) -> None:
+    """U+2028/U+2029/U+0085 inside a JSON string don't split a JSONL row (only '\\n' does)."""
+    _write_image(tmp_path / "img.png")
+    manifest = tmp_path / "golden.jsonl"
+    rows = [{"image": "img.png", "target_caption": f"a{sep}b"} for sep in ("\u2028", "\u2029", "\x85")]
+    manifest.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    items = load_dataset(manifest)
+    assert [item.target_caption for item in items] == [r["target_caption"] for r in rows]
+
+
 # --------------------------------------------------------------------------- #
 # Runner end-to-end (stub backend, no models)
 # --------------------------------------------------------------------------- #

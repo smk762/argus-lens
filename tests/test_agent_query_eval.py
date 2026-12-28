@@ -874,3 +874,41 @@ def test_local_images_picks_deterministic_path_and_warns_on_duplicates(tmp_path:
     result = load_fixture.local_images(tmp_path)
     assert result == {sha256_hex(payload): a}
     assert "duplicate content" in capsys.readouterr().err
+
+
+def test_fixture_load_keeps_a_row_whose_caption_holds_unicode_line_separators(tmp_path: Path) -> None:
+    """U+2028/U+2029/U+0085 inside a JSON string don't split a fixture JSONL row (only '\\n' does)."""
+    import shutil
+
+    src = EVAL / "fixture"
+    dest = tmp_path / "fixture"
+    shutil.copytree(src, dest)
+    rows = dest / "rows.jsonl"
+    lines = rows.read_text(encoding="utf-8").split("\n")
+    first = json.loads(lines[0])
+    first["caption"][0]["final_caption"] = "a\u2028b"
+    lines[0] = json.dumps(first, ensure_ascii=False)
+    rows.write_text("\n".join(lines), encoding="utf-8")
+    loaded = fixture_module.load(dest)
+    assert loaded.caption[0]["final_caption"] == "a\u2028b"
+
+
+def test_report_main_keeps_a_run_whose_reply_holds_unicode_line_separators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """U+2028/U+2029/U+0085 inside a JSON string don't split a runs.jsonl row (only '\\n' does)."""
+    import shutil
+
+    src = EVAL / "results" / "qwen3.6-35b-a3b"
+    dest = tmp_path / "run"
+    shutil.copytree(src, dest)
+    runs_path = dest / "runs.jsonl"
+    lines = [line for line in runs_path.read_text(encoding="utf-8").split("\n") if line]
+    first = json.loads(lines[0])
+    first["reply"] = "a\u2028b"
+    lines[0] = json.dumps(first, ensure_ascii=False)
+    runs_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["report.py", str(dest)])
+    report.main()
+    written = json.loads((dest / "report.json").read_text(encoding="utf-8"))
+    assert written["arms"]

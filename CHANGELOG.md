@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `workflows/curate_index.py assemble` refuses a `--target` that is not a plain file name, so its captions file can't land outside the run folder.
+- Eval JSONL manifests, and the agent-query fixture and report, keep a row whose text holds U+2028 as one line. `str.splitlines()` treated that character as a break and reported the row as invalid JSON.
+
+### Changed
+
+- Caption hashing, source-root confinement and download directory fsync use the matching `argus_cortex` helpers. Upload caption routes share one set of form fields; the OpenAPI shape is unchanged.
 
 ## [0.20.1] - 2026-12-27
 

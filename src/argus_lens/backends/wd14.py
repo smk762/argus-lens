@@ -140,24 +140,27 @@ def _remember_verified(key: tuple[str, int, int, int, int, int, str]) -> None:
 
 def _check_digest(path: Path, sha256: str) -> None:
     """Raise :class:`DigestMismatch` unless the file at *path* has SHA-256 *sha256*."""
-    import hashlib
+    from argus_cortex.hashing import sha256_file
 
     from argus_lens.backends._download import DigestMismatch
 
     with path.open("rb") as fh:
-        # The stat comes from the handle that is hashed, so the key names the bytes read, and it is taken again
-        # after reading: a file changed mid-hash is checked but never cached.
+        # The stat comes from the opened handle, and it is taken again after hashing: a file changed
+        # mid-hash is checked but never cached. The digest itself is cortex's streaming file hash.
         key = _stat_key(path, os.fstat(fh.fileno()), sha256)
         if _is_verified(key):
             return
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
+        digest = sha256_file(path)
         unchanged = _stat_key(path, os.fstat(fh.fileno()), sha256) == key
-    if digest.hexdigest() != sha256.lower():
-        raise DigestMismatch(
-            f"{path}: sha256 {digest.hexdigest()} is not the pinned {sha256}; delete it to download it again"
-        )
+        try:
+            named = path.stat()
+        except OSError:
+            unchanged = False
+        else:
+            held = os.fstat(fh.fileno())
+            unchanged = unchanged and named.st_ino == held.st_ino and named.st_dev == held.st_dev
+    if digest != sha256.lower():
+        raise DigestMismatch(f"{path}: sha256 {digest} is not the pinned {sha256}; delete it to download it again")
     if unchanged:
         _remember_verified(key)
 

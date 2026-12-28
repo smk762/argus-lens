@@ -307,3 +307,19 @@ class CloudBackend(CaptionBackend):
     def system_prompt(self) -> str:
         """Effective system prompt: constructor override or the default."""
         return self._system_prompt or self.default_system_prompt
+
+
+class RemoteHTTPBackend(CloudBackend):
+    """A cloud backend whose HTTP client is cortex's :class:`~argus_cortex.backends.RemoteBackend`.
+
+    ``openai-compat``, ``nvidia-nim`` and ``hf-inference`` share this unload: close the client
+    and drop the reference so a later caption opens a new one.
+    """
+
+    _remote: Any = None
+
+    def unload(self) -> None:
+        """Close the HTTP client and drop the reference."""
+        if self._remote is not None:
+            self._remote.unload()
+            self._remote = None

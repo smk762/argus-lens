@@ -88,7 +88,9 @@ def _items_from_manifest(manifest: Path) -> list[EvalItem]:
     """Parse a JSONL manifest into items, naming the offending line on error."""
     items: list[EvalItem] = []
     manifest_dir = manifest.parent
-    for line_no, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), start=1):
+    # Split on "\n" only: JSONL's row separator. str.splitlines() would also
+    # split inside rows on U+2028/U+2029/U+0085, which JSON strings may contain raw.
+    for line_no, line in enumerate(manifest.read_text(encoding="utf-8").split("\n"), start=1):
         line = line.strip()
         if not line:
             continue

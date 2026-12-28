@@ -49,12 +49,6 @@
    "count": 1
   },
   {
-   "rule": "cortex-util-copy",
-   "path": "src/argus_lens/backends/_download.py",
-   "text": "def _fsync_dir(directory: Path) -> None:",
-   "count": 1
-  },
-  {
    "rule": "credential-plain-http",
    "path": "src/argus_lens/connectors/immich.py",
    "text": "return {\"x-api-key\": self._api_key, \"Accept\": accept}",
@@ -64,24 +58,6 @@
    "rule": "credential-plain-http",
    "path": "src/argus_lens/remote_gpu.py",
    "text": "headers = {\"Authorization\": f\"Bearer {token}\"} if token else {}",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
-   "path": "eval/agent_query/fixture.py",
-   "text": "grouped = [json.loads(line) for line in (directory / \"rows.jsonl\").read_text().splitlines() if line]",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
-   "path": "eval/agent_query/report.py",
-   "text": "runs = [json.loads(line) for line in (directory / \"runs.jsonl\").read_text().splitlines() if line]",
-   "count": 1
-  },
-  {
-   "rule": "jsonl-splitlines",
-   "path": "src/argus_lens/eval/dataset.py",
-   "text": "for line_no, line in enumerate(manifest.read_text(encoding=\"utf-8\").splitlines(), start=1):",
    "count": 1
   },
   {

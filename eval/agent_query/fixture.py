@@ -44,7 +44,9 @@ def read_npy(path: Path) -> list[list[float]]:
 
 def load(directory: Path = FIXTURE) -> Fixture:
     """Read the fixture in *directory*."""
-    grouped = [json.loads(line) for line in (directory / "rows.jsonl").read_text().splitlines() if line]
+    # Split on "\n" only: JSONL's row separator. str.splitlines() would also
+    # split inside rows on U+2028/U+2029/U+0085, which JSON strings may contain raw.
+    grouped = [json.loads(line) for line in (directory / "rows.jsonl").read_text().split("\n") if line]
     assets: dict[str, dict[str, Any]] = {}
     for group in grouped:
         assets.setdefault(group["asset"][0]["sha256"], group["asset"][0])
