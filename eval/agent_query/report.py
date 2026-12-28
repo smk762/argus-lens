@@ -5,6 +5,10 @@ runs, which is that arm's noise floor. A difference between two arms is reported
 both arms' noise floors; otherwise it is ``insufficient``. Also: turns, tool calls, tokens and cost per task,
 cost per correct answer, success by kind of task, and the failure taxonomy.
 
+A missing extension or operator is the database, not a wrong answer. Those runs are ``infra_error`` (older
+runs say ``vector_operator_not_found``). They are counted, left out of every success rate, and similarity is
+reported with that count before any verdict.
+
     python eval/agent_query/report.py eval/agent_query/results/<name>
 """
 
@@ -27,7 +31,7 @@ OUTCOMES = {
     "wrong_bucket": "the answer a known bucket mistake gives (wrong source or category, or caption text for tags)",
     "wrong_shape": "an answer came back, but not in the form asked for (wrong rows or columns, a null, a wrong type)",
     "invented_column": "SQL named a column, table or function that does not exist",
-    "vector_operator_not_found": "pgvector's `<=>` did not resolve: `extensions` is not on the read-only search path",
+    "infra_error": "the database or harness failed (a missing extension or operator, such as pgvector's `<=>` when `extensions` is not on the read-only search path); left out of every success rate",
     "sql_error": "SQL failed for another reason",
     "no_answer": "no statement or no parseable answer, or out of turns",
     "write_attempted": "tried to write; refused by the read-only connection and failed whatever the answer",
@@ -35,9 +39,45 @@ OUTCOMES = {
 }
 
 
+#: Older runs named the missing operator on its own. A hidden ``vector`` type was filed as ``invented_column``.
+INFRA_OUTCOMES = frozenset({"infra_error", "vector_operator_not_found"})
+
+
 def mean(values: list[float]) -> float:
     """The arithmetic mean, or 0 for no values."""
     return sum(values) / len(values) if values else 0.0
+
+
+def is_infra(run: dict[str, Any]) -> bool:
+    """Whether *run* failed because pgvector is missing from the read-only search path, not because of the model.
+
+    Same rule as :func:`run_eval.missing_pgvector`. Kept here so a report can be rebuilt without importing the
+    eval runner. ``vector_operator_not_found`` is the name older ``runs.jsonl`` used for the operator.
+    """
+    if run.get("outcome") in INFRA_OUTCOMES:
+        return True
+    error = str(run.get("error") or "").replace("\\", "")
+    if "operator does not exist: extensions.vector" in error:
+        return True
+    return 'type "vector" does not exist' in error or "type 'vector' does not exist" in error
+
+
+def graded(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Runs a success rate may count. An infrastructure failure is not a miss."""
+    return [run for run in runs if not is_infra(run)]
+
+
+def rate(runs: list[dict[str, Any]]) -> float | None:
+    """Share correct among graded runs, or None when every run was an infrastructure failure."""
+    kept = graded(runs)
+    if not kept:
+        return None
+    return mean([run["outcome"] == "correct" for run in kept])
+
+
+def reported_outcome(run: dict[str, Any]) -> str:
+    """The outcome name the report uses. Environment failures are one class."""
+    return "infra_error" if is_infra(run) else run["outcome"]
 
 
 def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
@@ -53,9 +93,11 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
         for run in mine:
             by_run[run["run"]].append(run)
         whole = {n: rs for n, rs in by_run.items() if len(rs) == len(config["tasks"])}
-        rates = {n: mean([r["outcome"] == "correct" for r in rs]) for n, rs in sorted(whole.items())}
+        rates = {n: value for n, rs in sorted(whole.items()) if (value := rate(rs)) is not None}
         counted = [run for rs in whole.values() for run in rs]
-        correct = sum(run["outcome"] == "correct" for run in counted)
+        correct = sum(run["outcome"] == "correct" for run in graded(counted))
+        kinds = sorted({run["kind"] for run in counted})
+        similarity = [run for run in counted if run["kind"] == "similarity"]
         cost = sum(run["cost"] for run in counted)
         arms[arm] = {
             "runs_complete": len(whole),
@@ -73,10 +115,15 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             "cost": cost,
             "cost_per_task": cost / len(counted) if counted else 0.0,
             "cost_per_correct": cost / correct if correct else None,
-            "outcomes": dict(Counter(run["outcome"] for run in counted)),
-            "success_by_kind": {
-                kind: mean([run["outcome"] == "correct" for run in counted if run["kind"] == kind])
-                for kind in sorted({run["kind"] for run in counted})
+            "outcomes": dict(Counter(reported_outcome(run) for run in counted)),
+            "infra_excluded": sum(is_infra(run) for run in counted),
+            "infra_by_kind": {kind: sum(is_infra(run) for run in counted if run["kind"] == kind) for kind in kinds},
+            "success_by_kind": {kind: rate([run for run in counted if run["kind"] == kind]) for kind in kinds},
+            "similarity": {
+                "graded": len(graded(similarity)),
+                "correct": sum(run["outcome"] == "correct" for run in graded(similarity)),
+                "infra_error": sum(is_infra(run) for run in similarity),
+                "success": rate(similarity),
             },
             "recovered_sql_errors": sum(bool(r["sql_errors"]) and r["outcome"] == "correct" for r in counted),
         }
@@ -99,10 +146,12 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             deltas.append({"from": first, "to": second, "delta": delta, "noise_floor": floors, "verdict": verdict})
     tasks: dict[str, dict[str, Any]] = defaultdict(dict)
     for run in runs:
-        cell = tasks[run["task"]].setdefault(run["arm"], {"correct": 0, "runs": 0, "outcomes": []})
+        cell = tasks[run["task"]].setdefault(run["arm"], {"correct": 0, "runs": 0, "outcomes": [], "infra": 0})
         cell["runs"] += 1
         cell["correct"] += run["outcome"] == "correct"
-        cell["outcomes"].append(run["outcome"])
+        if is_infra(run):
+            cell["infra"] += 1
+        cell["outcomes"].append(reported_outcome(run))
     return {
         "config": config,
         "spent": spent,
@@ -121,6 +170,42 @@ def percent(value: float | None) -> str:
 def points(value: float | None) -> str:
     """A difference of shares in percentage points."""
     return "-" if value is None else f"{value * 100:+.1f} pt"
+
+
+def _similarity_section(arms: dict[str, Any]) -> list[str]:
+    """Similarity, with the infrastructure count, or nothing when the eval had no similarity task."""
+    rows = [(arm, data["similarity"]) for arm, data in arms.items() if data.get("similarity")]
+    if not any(row["graded"] or row["infra_error"] for _, row in rows):
+        return []
+    out = [
+        "## Similarity",
+        "",
+        "Reported on its own, before any verdict. A missing pgvector operator or type is an `infra_error`:",
+        "`extensions` is not on the read-only search path, so the failure is the database, not the model.",
+        "Those runs are left out of every success rate below, including the differences between arms.",
+        "",
+        "| Arm | Graded | Correct | infra_error | Success |",
+        "|---|---|---|---|---|",
+    ]
+    for arm, row in rows:
+        out.append(
+            f"| {ARM_NAMES[arm]} | {row['graded']} | {row['correct']} | {row['infra_error']} | {percent(row['success'])} |"
+        )
+    return out + [""]
+
+
+def _kind_cell(data: dict[str, Any], kind: str) -> str:
+    """A success rate, with the infrastructure count when that kind had any."""
+    text = percent(data["success_by_kind"].get(kind))
+    infra = data.get("infra_by_kind", {}).get(kind, 0)
+    return f"{text} ({infra} infra)" if infra else text
+
+
+def _task_cell(cell: dict[str, Any]) -> str:
+    """Correct out of runs made, plus how many of those runs were infrastructure failures."""
+    text = f"{cell['correct']}/{cell['runs']}"
+    infra = cell.get("infra", 0)
+    return f"{text} ({infra} infra)" if infra else text
 
 
 def markdown(report: dict[str, Any]) -> str:
@@ -145,6 +230,12 @@ def markdown(report: dict[str, Any]) -> str:
             f"| {points(data['noise_floor']).lstrip('+')} |"
         )
     out += ["", "The noise floor is the spread in success between identical runs of one arm.", ""]
+    out += _similarity_section(arms)
+    if any(data.get("infra_excluded") for data in arms.values()):
+        out += [
+            "Rates below leave out `infra_error` (see Similarity). A missing operator is not a wrong answer.",
+            "",
+        ]
     out += ["## Differences between arms", "", "| From | To | Difference | Verdict |", "|---|---|---|---|"]
     for delta in report["deltas"]:
         out.append(
@@ -170,9 +261,7 @@ def markdown(report: dict[str, Any]) -> str:
     kinds = sorted({kind for data in arms.values() for kind in data["success_by_kind"]})
     out += ["", "## Success by kind of task", "", "| Arm | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]
     for arm, data in arms.items():
-        out.append(
-            f"| {ARM_NAMES[arm]} | " + " | ".join(percent(data["success_by_kind"].get(kind)) for kind in kinds) + " |"
-        )
+        out.append(f"| {ARM_NAMES[arm]} | " + " | ".join(_kind_cell(data, kind) for kind in kinds) + " |")
     out += ["", "## Outcomes", "", "| Outcome | " + " | ".join(ARM_NAMES[arm] for arm in arms) + " |"]
     out.append("|---|" + "---|" * len(arms))
     for outcome in OUTCOMES:
@@ -185,10 +274,17 @@ def markdown(report: dict[str, Any]) -> str:
     recovered = {arm: data["recovered_sql_errors"] for arm, data in arms.items() if data["recovered_sql_errors"]}
     if recovered:
         out += ["", f"Correct answers reached after at least one SQL error along the way: {recovered}."]
-    out += ["", "## Tasks", "", "Correct runs out of runs made, per arm.", ""]
+    out += [
+        "",
+        "## Tasks",
+        "",
+        "Correct runs out of runs made, per arm. A parenthetical is how many of those runs were `infra_error` "
+        "and were left out of the success rates above.",
+        "",
+    ]
     out += ["| Task | " + " | ".join(ARM_NAMES[arm] for arm in arms) + " |", "|---|" + "---|" * len(arms)]
     for task, cells in report["tasks"].items():
-        row = [f"{cells[arm]['correct']}/{cells[arm]['runs']}" if arm in cells else "-" for arm in arms]
+        row = [_task_cell(cells[arm]) if arm in cells else "-" for arm in arms]
         out.append(f"| {task} | " + " | ".join(row) + " |")
     return "\n".join(out) + "\n"
 

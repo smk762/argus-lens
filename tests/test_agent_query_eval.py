@@ -172,9 +172,10 @@ def test_rows_are_parsed_from_the_untrusted_data_notice() -> None:
 
 
 def test_a_failed_statement_is_classified_by_its_message() -> None:
-    assert run_eval.sql_failure("operator does not exist: extensions.vector <=> extensions.vector") == (
-        "vector_operator_not_found"
-    )
+    assert run_eval.sql_failure("operator does not exist: extensions.vector <=> extensions.vector") == "infra_error"
+    assert run_eval.sql_failure('type "vector" does not exist') == "infra_error"
+    # What runs.jsonl stores is the same message, JSON-escaped.
+    assert run_eval.sql_failure('{"message": "type \\"vector\\" does not exist"}') == "infra_error"
     assert run_eval.sql_failure("column c.headcount does not exist") == "invented_column"
     assert run_eval.sql_failure('relation "lens.photo" does not exist') == "invented_column"
     assert run_eval.sql_failure('syntax error at or near "FROM"') == "sql_error"
@@ -225,6 +226,86 @@ def test_report_states_a_delta_only_above_the_noise_floor() -> None:
     assert verdicts[("mcp", "mcp_docs")].startswith("insufficient")  # -12.5 points against a 25 point floor
     assert summary["arms"]["mcp"]["cost_per_correct"] == pytest.approx(0.01)
     assert "insufficient" in report.markdown(summary)
+
+
+def test_a_missing_operator_is_infra_and_left_out_of_the_success_rate() -> None:
+    """A missing pgvector operator is the database, not a wrong answer, so it is not a miss.
+
+    The input is a run record: ``vector_operator_not_found`` is what older runs stored, and ``infra_error`` is
+    what ``sql_failure`` writes now. ``summarise`` is what turns that record into the headline rate and the
+    verdict. Counting the operator failure would make the first SQL run 0.5 rather than 1.0, and the delta
+    between arms would be twice as large.
+    """
+    config = {"tasks": ["a", "s"], "runs": 2, "cap": 1.0, "model": "m"}
+    runs = [
+        _run("sql", 1, "a", "correct"),
+        {**_run("sql", 1, "s", "vector_operator_not_found"), "kind": "similarity"},
+        _run("sql", 2, "a", "wrong_result"),
+        {**_run("sql", 2, "s", "invented_column"), "kind": "similarity", "error": 'type "vector" does not exist'},
+        _run("mcp", 1, "a", "correct"),
+        {**_run("mcp", 1, "s", "correct"), "kind": "similarity"},
+        _run("mcp", 2, "a", "correct"),
+        {**_run("mcp", 2, "s", "wrong_result"), "kind": "similarity"},
+    ]
+    summary = report.summarise(runs, config)
+    sql = summary["arms"]["sql"]
+    assert sql["success_by_run"] == {1: 1.0, 2: 0.0}
+    assert sql["success_mean"] == pytest.approx(0.5)
+    assert sql["outcomes"] == {"correct": 1, "infra_error": 2, "wrong_result": 1}
+    assert sql["success_by_kind"]["aggregate"] == pytest.approx(0.5)
+    assert sql["success_by_kind"]["similarity"] is None
+    assert sql["similarity"] == {"graded": 0, "correct": 0, "infra_error": 2, "success": None}
+    assert sql["infra_excluded"] == 2
+    text = report.markdown(summary)
+    assert text.index("## Similarity") < text.index("## Differences between arms")
+    before = text.split("## Differences between arms")[0]
+    assert "infra_error" in before and "| 1. No tools (schema in prompt) | 0 | 0 | 2 | - |" in before
+    # mcp is 1.0 and 0.5. The delta is 0.25, not the 0.5 it would be if the operator counted as a miss.
+    verdicts = {(item["from"], item["to"]): item["delta"] for item in summary["deltas"]}
+    assert verdicts[("sql", "mcp")] == pytest.approx(0.25)
+
+
+def test_qwen_sql_similarity_is_not_scored_as_a_model_miss() -> None:
+    """The committed qwen runs are what ``report.py`` turns into the cited report.
+
+    14 SQL task-runs failed with ``vector_operator_not_found``, on the similarity tasks, because pgvector's
+    operator is not on the read-only search path. One more similarity run hit the same fault as a missing
+    ``vector`` type and was filed as ``invented_column``. Neither is a wrong answer: the fresh summary and the
+    published ``report.json`` must leave them out of the success denominator and show the infra count before
+    a verdict.
+    """
+    directory = EVAL / "results" / "qwen3.6-35b-a3b"
+    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text().splitlines() if line]
+    config = json.loads((directory / "config.json").read_text())
+    fresh = report.summarise(runs, config)
+    sql_runs = [run for run in runs if run["arm"] == "sql" and run["outcome"] != "cap_reached"]
+    operators = [run for run in sql_runs if run["outcome"] == "vector_operator_not_found"]
+    assert len(operators) == 14
+    assert all(run["kind"] == "similarity" for run in operators)
+    sql = fresh["arms"]["sql"]
+    assert "vector_operator_not_found" not in sql["outcomes"]
+    assert sql["outcomes"]["infra_error"] == 15  # 14 operators, plus the hidden vector type
+    assert sql["similarity"]["infra_error"] == 15
+    assert sql["similarity"]["graded"] == 3
+    assert sql["similarity"]["correct"] == 0
+    assert sql["success_mean"] == pytest.approx((24 / 36 + 25 / 35 + 25 / 34) / 3)
+    assert sql["success_mean"] > 74 / 120  # the old rate, which counted the operator failures as misses
+    text = report.markdown(fresh)
+    assert text.index("## Similarity") < text.index("## Differences between arms")
+    assert "15" in text.split("## Differences between arms")[0]
+
+    published = json.loads((directory / "report.json").read_text())
+    published_sql = published["arms"]["sql"]
+    assert "vector_operator_not_found" not in published_sql["outcomes"]
+    assert published_sql["outcomes"]["infra_error"] == sql["outcomes"]["infra_error"]
+    assert published_sql["outcomes"]["invented_column"] == sql["outcomes"]["invented_column"]
+    assert published_sql["similarity"] == sql["similarity"]
+    assert published_sql["success_mean"] == pytest.approx(sql["success_mean"])
+    assert published_sql["success_by_run"]["1"] == pytest.approx(sql["success_by_run"][1])
+    assert published_sql["success_by_kind"]["similarity"] == pytest.approx(sql["success_by_kind"]["similarity"])
+    # The published verdicts are the ones drawn after the exclusion, not the old 18-point gap.
+    assert published["deltas"][0]["from"] == "sql"
+    assert published["deltas"][0]["delta"] == pytest.approx(fresh["deltas"][0]["delta"])
 
 
 def test_a_partial_run_and_a_capped_record_are_left_out_of_the_rates() -> None:

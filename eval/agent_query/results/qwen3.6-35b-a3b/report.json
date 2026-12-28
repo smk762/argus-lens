@@ -71,10 +71,10 @@
    "noise_floor": 0.025000000000000022,
    "outcomes": {
     "correct": 74,
-    "invented_column": 4,
+    "invented_column": 3,
     "no_answer": 2,
     "sql_error": 3,
-    "vector_operator_not_found": 14,
+    "infra_error": 15,
     "wrong_result": 21,
     "wrong_shape": 2
    },
@@ -90,11 +90,17 @@
     "text": 0.8333333333333334
    },
    "success_by_run": {
-    "1": 0.6,
-    "2": 0.625,
-    "3": 0.625
+    "1": 0.6666666666666666,
+    "2": 0.7142857142857143,
+    "3": 0.7352941176470589
    },
-   "success_mean": 0.6166666666666667,
+   "similarity": {
+     "correct": 0,
+     "graded": 3,
+     "infra_error": 15,
+     "success": 0.0
+    },
+    "success_mean": 0.7054154995331466,
    "tool_calls_per_task": 0.0,
    "turns_per_task": 1.0
   }
@@ -164,7 +170,7 @@
  },
  "deltas": [
   {
-   "delta": 0.18333333333333324,
+   "delta": 0.0945845004668533,
    "from": "sql",
    "noise_floor": [
     0.025000000000000022,
@@ -174,7 +180,7 @@
    "verdict": "better"
   },
   {
-   "delta": 0.3666666666666667,
+   "delta": 0.2779178338001868,
    "from": "sql",
    "noise_floor": [
     0.025000000000000022,
