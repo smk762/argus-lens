@@ -12,8 +12,9 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlparse
 
 import structlog
 from PIL import Image
@@ -304,7 +305,7 @@ def _source_name(source: str | Path | bytes | Image.Image) -> str:
     if isinstance(source, bytes):
         return "bytes"
     if isinstance(source, str) and source.lower().startswith(("http://", "https://")):
-        return source.rsplit("/", 1)[-1].split("?")[0] or "image"
+        return PurePosixPath(urlparse(source).path).name or "image"
     return Path(source).name
 
 
