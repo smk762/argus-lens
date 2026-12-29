@@ -912,3 +912,8 @@ def test_report_main_keeps_a_run_whose_reply_holds_unicode_line_separators(
     report.main()
     written = json.loads((dest / "report.json").read_text(encoding="utf-8"))
     assert written["arms"]
+
+
+def test_infra_outcomes_is_subset_of_outcomes() -> None:
+    """Every outcome named in INFRA_OUTCOMES is documented in OUTCOMES."""
+    assert report.INFRA_OUTCOMES.issubset(report.OUTCOMES)

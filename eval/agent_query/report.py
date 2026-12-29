@@ -39,8 +39,10 @@ OUTCOMES = {
 }
 
 
-#: Older runs named the missing operator on its own. A hidden ``vector`` type was filed as ``invented_column``.
-INFRA_OUTCOMES = frozenset({"infra_error", "vector_operator_not_found"})
+#: Outcomes that represent infrastructure failures, excluded from every success rate.
+INFRA_OUTCOMES = frozenset({"infra_error"})
+#: Older ``runs.jsonl`` files named the missing pgvector operator on its own; mapped to ``infra_error``.
+_LEGACY_INFRA_OUTCOMES = frozenset({"vector_operator_not_found"})
 
 
 def mean(values: list[float]) -> float:
@@ -54,7 +56,7 @@ def is_infra(run: dict[str, Any]) -> bool:
     Same rule as :func:`run_eval.missing_pgvector`. Kept here so a report can be rebuilt without importing the
     eval runner. ``vector_operator_not_found`` is the name older ``runs.jsonl`` used for the operator.
     """
-    if run.get("outcome") in INFRA_OUTCOMES:
+    if run.get("outcome") in INFRA_OUTCOMES or run.get("outcome") in _LEGACY_INFRA_OUTCOMES:
         return True
     error = str(run.get("error") or "").replace("\\", "")
     if "operator does not exist: extensions.vector" in error:
