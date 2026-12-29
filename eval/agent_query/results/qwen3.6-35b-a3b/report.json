@@ -233,6 +233,7 @@
    "verdict": "better"
   }
  ],
+ "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
  "spent": 0.0,
  "spent_note": "cached input is priced as full input, so this is an upper bound",
  "tasks": {
@@ -1516,5 +1517,6 @@
     "runs": 3
    }
   }
- }
+ },
+ "verdict_note": "verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval)"
 }

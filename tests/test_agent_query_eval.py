@@ -922,7 +922,6 @@ def test_report_main_keeps_a_run_whose_reply_holds_unicode_line_separators(
     )
 
 
-
 def test_infra_outcomes_is_subset_of_outcomes() -> None:
     """Every outcome named in INFRA_OUTCOMES is documented in OUTCOMES."""
     assert report.INFRA_OUTCOMES.issubset(report.OUTCOMES)
@@ -955,7 +954,6 @@ def test_report_main_reads_and_writes_utf8(tmp_path: Path, monkeypatch: pytest.M
     assert all(enc == "utf-8" for _, enc in encodings), encodings
 
 
-
 def test_qwen_report_json_has_no_stale_legacy_outcomes() -> None:
     """Published qwen report.json tallies only canonical OUTCOMES in both arms and per-task outcomes."""
     published = json.loads((EVAL / "results" / "qwen3.6-35b-a3b" / "report.json").read_text(encoding="utf-8"))
@@ -965,3 +963,11 @@ def test_qwen_report_json_has_no_stale_legacy_outcomes() -> None:
         for arm, cell in arms.items():
             assert set(cell["outcomes"]) <= set(report.OUTCOMES), (task, arm, cell["outcomes"])
 
+
+def test_report_documents_noise_floor_and_indicative_verdicts() -> None:
+    """Published report.json and report.md document noise_floor and note that small-run verdicts are indicative."""
+    published = json.loads((EVAL / "results" / "qwen3.6-35b-a3b" / "report.json").read_text(encoding="utf-8"))
+    assert "noise_floor_note" in published and published["noise_floor_note"]
+    assert "verdict_note" in published and "indicative" in published["verdict_note"]
+    md = (EVAL / "results" / "qwen3.6-35b-a3b" / "report.md").read_text(encoding="utf-8")
+    assert "indicative" in md

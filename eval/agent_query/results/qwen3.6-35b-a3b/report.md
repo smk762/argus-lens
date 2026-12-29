@@ -34,6 +34,8 @@ Rates below leave out `infra_error` (see Similarity). A missing operator is not 
 | 1. No tools (schema in prompt) | 3. MCP + agent docs | +27.8 pt | better |
 | 2. MCP | 3. MCP + agent docs | +18.3 pt | better |
 
+Note: verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval).
+
 ## Effort and cost per task
 
 | Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds | Cost | Cost per correct answer |

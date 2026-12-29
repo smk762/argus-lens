@@ -158,6 +158,11 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
         "config": config,
         "spent": spent,
         "spent_note": "cached input is priced as full input, so this is an upper bound",
+        "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
+        "verdict_note": (
+            "verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts "
+            "(not a formal statistical significance test or confidence interval)"
+        ),
         "arms": arms,
         "deltas": deltas,
         "tasks": dict(sorted(tasks.items())),
@@ -243,6 +248,8 @@ def markdown(report: dict[str, Any]) -> str:
         out.append(
             f"| {ARM_NAMES[delta['from']]} | {ARM_NAMES[delta['to']]} | {points(delta['delta'])} | {delta['verdict']} |"
         )
+    if verdict_note := report.get("verdict_note"):
+        out += ["", f"Note: {verdict_note}."]
     out += [
         "",
         "## Effort and cost per task",
