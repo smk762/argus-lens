@@ -14,7 +14,9 @@ The noise floor is the spread in success between identical runs of one arm.
 
 ## Similarity
 
-Reported on its own, before any verdict. A missing pgvector operator or type is an `infra_error`: `extensions` is not on the read-only search path, so the failure is the database, not the model. Those runs are left out of every success rate below, including the differences between arms.
+Reported on its own, before any verdict. A missing pgvector operator or type is an `infra_error`:
+`extensions` is not on the read-only search path, so the failure is the database, not the model.
+Those runs are left out of every success rate below, including the differences between arms.
 
 | Arm | Graded | Correct | infra_error | Success |
 |---|---|---|---|---|
@@ -78,7 +80,7 @@ Correct answers reached after at least one SQL error along the way: {'mcp': 5, '
 
 ## Tasks
 
-Correct runs out of runs made, per arm.
+Correct runs out of runs made, per arm. A parenthetical is how many of those runs were `infra_error` and were left out of the success rates above.
 
 | Task | 1. No tools (schema in prompt) | 2. MCP | 3. MCP + agent docs |
 |---|---|---|---|
@@ -108,12 +110,12 @@ Correct runs out of runs made, per arm.
 | f07 | 1/3 | 3/3 | 3/3 |
 | f08 | 3/3 | 3/3 | 3/3 |
 | f09 | 1/3 | 3/3 | 3/3 |
-| s01 | 0/3 | 1/3 | 3/3 |
-| s02 | 0/3 | 0/3 | 3/3 |
-| s03 | 0/3 | 0/3 | 3/3 |
-| s04 | 0/3 | 1/3 | 3/3 |
-| s05 | 0/3 | 1/3 | 3/3 |
-| s06 | 0/3 | 0/3 | 2/3 |
+| s01 | 0/3 (2 infra) | 1/3 | 3/3 |
+| s02 | 0/3 (3 infra) | 0/3 | 3/3 |
+| s03 | 0/3 (3 infra) | 0/3 | 3/3 |
+| s04 | 0/3 (3 infra) | 1/3 | 3/3 |
+| s05 | 0/3 (3 infra) | 1/3 | 3/3 |
+| s06 | 0/3 (1 infra) | 0/3 | 2/3 |
 | t01 | 3/3 | 3/3 | 2/3 |
 | t02 | 3/3 | 3/3 | 3/3 |
 | t03 | 2/3 | 3/3 | 3/3 |

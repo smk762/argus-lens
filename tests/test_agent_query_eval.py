@@ -954,3 +954,14 @@ def test_report_main_reads_and_writes_utf8(tmp_path: Path, monkeypatch: pytest.M
     assert len(encodings) == 4
     assert all(enc == "utf-8" for _, enc in encodings), encodings
 
+
+
+def test_qwen_report_json_has_no_stale_legacy_outcomes() -> None:
+    """Published qwen report.json tallies only canonical OUTCOMES in both arms and per-task outcomes."""
+    published = json.loads((EVAL / "results" / "qwen3.6-35b-a3b" / "report.json").read_text(encoding="utf-8"))
+    for arm, data in published["arms"].items():
+        assert set(data["outcomes"]) <= set(report.OUTCOMES), arm
+    for task, arms in published["tasks"].items():
+        for arm, cell in arms.items():
+            assert set(cell["outcomes"]) <= set(report.OUTCOMES), (task, arm, cell["outcomes"])
+
