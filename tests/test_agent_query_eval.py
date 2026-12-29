@@ -911,7 +911,16 @@ def test_report_main_keeps_a_run_whose_reply_holds_unicode_line_separators(
     monkeypatch.setattr(sys, "argv", ["report.py", str(dest)])
     report.main()
     written = json.loads((dest / "report.json").read_text(encoding="utf-8"))
-    assert written["arms"]
+    # Verify the modified row round-tripped intact and was counted in its arm and task totals.
+    reloaded = [json.loads(line) for line in runs_path.read_text(encoding="utf-8").split("\n") if line]
+    assert reloaded[0]["reply"] == "a\u2028b"
+    expected_total = sum(1 for row in reloaded if row["outcome"] != "cap_reached")
+    actual_total = sum(sum(arm["outcomes"].values()) for arm in written["arms"].values())
+    assert actual_total == expected_total
+    assert written["tasks"][first["task"]][first["arm"]]["runs"] == sum(
+        1 for row in reloaded if row["task"] == first["task"] and row["arm"] == first["arm"]
+    )
+
 
 
 def test_infra_outcomes_is_subset_of_outcomes() -> None:
