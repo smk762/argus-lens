@@ -101,6 +101,27 @@ def test_caption_output_refuses_to_overwrite_existing_file_without_flag(tmp_path
     assert out.read_text(encoding="utf-8") != "keep me"
 
 
+def test_caption_directory_exits_nonzero_on_replay_misses(tmp_path, monkeypatch):
+    """A directory replay run finishes the batch, reports misses, and exits 1 instead of 0."""
+    from argus_lens.backends.replay import ReplayMiss
+
+    class _ReplayDirEngine(_FakeEngine):
+        def caption_directory(self, directory, *, on_miss=None, **_kwargs):
+            if on_miss is not None:
+                on_miss("missing.png", ReplayMiss(uri="missing.png"))
+            return {"good.png": CaptionResult(final_caption="a cat")}
+
+    monkeypatch.setattr(argus_lens, "ArgusLens", _ReplayDirEngine)
+    monkeypatch.setenv("ARGUS_REFINE", "off")
+    (tmp_path / "good.png").write_bytes(b"")
+    (tmp_path / "missing.png").write_bytes(b"")
+
+    res = CliRunner().invoke(app, ["caption", str(tmp_path), "--backend", "replay", "--no-refine"])
+    assert res.exit_code == 1
+    assert "Captioned 1 images" in res.output
+    assert "1 image(s) had no recorded caption (replay miss)" in res.output
+
+
 def _capture_serve(monkeypatch, args):
     """Run `serve` with uvicorn/create_app stubbed; return the uvicorn.run kwargs."""
     seen = {}
