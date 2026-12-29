@@ -49,18 +49,6 @@
    "count": 1
   },
   {
-   "rule": "credential-plain-http",
-   "path": "src/argus_lens/connectors/immich.py",
-   "text": "return {\"x-api-key\": self._api_key, \"Accept\": accept}",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
-   "path": "src/argus_lens/remote_gpu.py",
-   "text": "headers = {\"Authorization\": f\"Bearer {token}\"} if token else {}",
-   "count": 1
-  },
-  {
    "rule": "model-call-bypass",
    "path": "eval/agent_query/providers.py",
    "text": "response = self._http.post(\"/api/chat\", json=body)",
