@@ -298,10 +298,10 @@ def main() -> None:
     directory = Path(sys.argv[1])
     # Split on "\n" only: JSONL's row separator. str.splitlines() would also
     # split inside rows on U+2028/U+2029/U+0085, which JSON strings may contain raw.
-    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text().split("\n") if line]
-    report = summarise(runs, json.loads((directory / "config.json").read_text()))
-    (directory / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
-    (directory / "report.md").write_text(markdown(report))
+    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text(encoding="utf-8").split("\n") if line]
+    report = summarise(runs, json.loads((directory / "config.json").read_text(encoding="utf-8")))
+    (directory / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    (directory / "report.md").write_text(markdown(report), encoding="utf-8")
     print(markdown(report))
 
 

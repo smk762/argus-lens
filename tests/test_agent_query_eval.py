@@ -917,3 +917,31 @@ def test_report_main_keeps_a_run_whose_reply_holds_unicode_line_separators(
 def test_infra_outcomes_is_subset_of_outcomes() -> None:
     """Every outcome named in INFRA_OUTCOMES is documented in OUTCOMES."""
     assert report.INFRA_OUTCOMES.issubset(report.OUTCOMES)
+
+
+def test_report_main_reads_and_writes_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """report.main passes encoding='utf-8' to every Path.read_text / Path.write_text call."""
+    import shutil
+
+    src = EVAL / "results" / "qwen3.6-35b-a3b"
+    dest = tmp_path / "run"
+    shutil.copytree(src, dest)
+    orig_read = Path.read_text
+    orig_write = Path.write_text
+    encodings: list[tuple[str, str | None]] = []
+
+    def _checked_read(self: Path, *args, **kwargs) -> str:
+        encodings.append(("read:" + self.name, kwargs.get("encoding")))
+        return orig_read(self, *args, **kwargs)
+
+    def _checked_write(self: Path, data: str, *args, **kwargs) -> int:
+        encodings.append(("write:" + self.name, kwargs.get("encoding")))
+        return orig_write(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _checked_read)
+    monkeypatch.setattr(Path, "write_text", _checked_write)
+    monkeypatch.setattr(sys, "argv", ["report.py", str(dest)])
+    report.main()
+    assert len(encodings) == 4
+    assert all(enc == "utf-8" for _, enc in encodings), encodings
+
