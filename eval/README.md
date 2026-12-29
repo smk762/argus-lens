@@ -39,6 +39,19 @@ request per unique claim per image.
 $ argus-lens eval ./golden --backend hybrid --judge-model qwen2.5vl:7b -o scorecard.json
 ```
 
+The judge can also run later, for example when the captioning model leaves no GPU memory for it.
+Caption first, then pass the saved scorecard to `--judge-saved` with the same images:
+
+```console
+$ argus-lens eval ./golden --backend hybrid -o captions.json
+$ argus-lens eval ./golden --judge-saved captions.json --judge-model qwen2.5vl:7b -o scorecard.json
+```
+
+Images are matched by the sha256 of their bytes, so the two steps can run on different machines. If a
+captioned image is missing, the command stops before calling the judge. Nothing is captioned again:
+the other metrics are kept from the saved scorecard, and an earlier judge's results are replaced.
+Scorecards written before this option existed lack the raw output and hashes, so they are refused.
+
 ## Manifest format
 
 One JSON object per line. Only `image` is required; everything else is optional.

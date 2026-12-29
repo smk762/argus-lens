@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from argus_lens.eval.dataset import EvalItem, load_dataset
 from argus_lens.eval.report import compare_to_baseline, format_scorecard
-from argus_lens.eval.runner import ItemResult, Scorecard, run_eval
+from argus_lens.eval.runner import ItemResult, Scorecard, judge_saved, run_eval
 
 __all__ = [
     "EvalItem",
@@ -22,6 +22,7 @@ __all__ = [
     "Scorecard",
     "compare_to_baseline",
     "format_scorecard",
+    "judge_saved",
     "load_dataset",
     "run_eval",
 ]

@@ -13,7 +13,7 @@ from argus_lens.eval.dataset import EvalItem, load_dataset
 from argus_lens.eval.faithfulness import OpenAICompatJudge, faithfulness, parse_score, split_claims
 from argus_lens.eval.metrics import compute_metrics
 from argus_lens.eval.report import compare_to_baseline, format_scorecard
-from argus_lens.eval.runner import run_eval
+from argus_lens.eval.runner import judge_saved, run_eval
 from argus_lens.reconcile.verifiers import openai_compat
 from argus_lens.types import CaptionResult
 from tests.test_eval import _stub_engine, _write_image
@@ -354,3 +354,95 @@ def test_split_claims_drops_a_trigger_with_underscores() -> None:
         "A woman stands",
     ]
     assert split_claims("ohwx  style, a barn", trigger_word=" OHWX_style ") == ["a barn"]
+
+
+# --------------------------------------------------------------------------- #
+# Judging a saved scorecard
+# --------------------------------------------------------------------------- #
+
+
+def _two_images(root: Path) -> Path:
+    root.mkdir()
+    _write_image(root / "one.png")
+    _write_image(root / "two.png", (10, 200, 10))
+    return root
+
+
+def test_judging_a_saved_run_matches_judging_it_live(tmp_path: Path) -> None:
+    """A saved run, its images moved and renamed, gets the scorecard a live judge gives."""
+    images = _two_images(tmp_path / "there")
+    engine = _stub_engine(tags="red_dress, ohwx", prose="A woman in a red dress. A dragon flies overhead.")
+    live = run_eval(engine, load_dataset(images), judge=_KeywordJudge(), judge_threshold=40.0, trigger_word="ohwx")
+    # The live run with its verdicts removed, not a second run: training tag dropout varies between captionings.
+    saved = json.loads(json.dumps(live.to_dict()))
+    for row in saved["per_item"]:
+        row["metrics"]["faithfulness"] = None
+    here = tmp_path / "here"
+    images.rename(here)
+    (here / "one.png").rename(here / "zzz.png")
+
+    judge = _KeywordJudge()
+    later = judge_saved(saved, load_dataset(here), judge, judge_threshold=40.0)
+
+    assert later.to_dict() == live.to_dict()
+    assert later.aggregates["unsupported_rate_raw_mean"] > 0
+    assert len(judge.calls) == 2
+
+
+def test_judging_a_saved_run_keeps_its_errors_and_records_judge_failures(tmp_path: Path) -> None:
+    """An image that failed to caption stays an error; a judge outage is counted, not raised."""
+    images = _two_images(tmp_path / "set")
+    (images / "bad.png").write_bytes(b"not an image")
+    saved = run_eval(_stub_engine(tags="red_dress", prose="a red dress"), load_dataset(images)).to_dict()
+
+    out = judge_saved(saved, load_dataset(images), _BrokenJudge())
+
+    assert (out.n, out.n_errors, out.aggregates["faithfulness_errors"]) == (3, 1, 2)
+
+
+def test_a_saved_run_that_cannot_be_judged_is_refused_before_any_judge_call(tmp_path: Path) -> None:
+    """A changed image, a scorecard from before the option, or another JSON file raises ValueError."""
+    images = _two_images(tmp_path / "set")
+    saved = run_eval(_stub_engine(tags="red_dress", prose="a red dress"), load_dataset(images)).to_dict()
+    old = json.loads(json.dumps(saved))
+    for row in old["per_item"]:
+        del row["image_sha256"]
+    judge = _KeywordJudge()
+
+    with pytest.raises(ValueError, match="predates"):
+        judge_saved(old, load_dataset(images), judge)
+    with pytest.raises(ValueError, match="not a scorecard"):
+        judge_saved({"aggregates": {}}, load_dataset(images), judge)
+    _write_image(images / "two.png", (0, 0, 0))
+    with pytest.raises(ValueError, match="1 captioned image"):
+        judge_saved(saved, load_dataset(images), judge)
+    assert judge.calls == []
+
+
+def test_cli_judges_a_saved_scorecard_without_building_a_captioner(tmp_path: Path, monkeypatch) -> None:
+    """``eval --judge-saved`` writes a judged scorecard; bad option pairs exit 1."""
+    pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    from argus_lens.cli import app
+
+    images = _two_images(tmp_path / "set")
+    report, out = tmp_path / "saved.json", tmp_path / "judged.json"
+    engine = _stub_engine(tags="red_dress", prose="A red dress. A dragon.")
+    report.write_text(json.dumps(run_eval(engine, load_dataset(images)).to_dict()), encoding="utf-8")
+    monkeypatch.setattr(OpenAICompatJudge, "score_claims", lambda _self, _image, claims: [5.0] * len(claims))
+
+    def _no_engine(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("captioner built")
+
+    monkeypatch.setattr("argus_lens.ArgusLens", _no_engine)
+    base = ["eval", str(images), "--judge-saved", str(report)]
+
+    done = CliRunner().invoke(app, [*base, "--judge-model", "j", "-o", str(out)])
+    assert done.exit_code == 0, done.output
+    judged = json.loads(out.read_text(encoding="utf-8"))
+    assert judged["config"]["judge_model"] == "j"
+    assert judged["aggregates"]["unsupported_rate_final_mean"] == 1.0
+
+    assert CliRunner().invoke(app, base).exit_code == 1
+    assert CliRunner().invoke(app, [*base, "--judge-model", "j", "--clip"]).exit_code == 1

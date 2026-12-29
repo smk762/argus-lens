@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `argus-lens eval --judge-saved <scorecard>` scores a saved run's captions with `--judge-model` without captioning
+  again, so the judge needn't share a GPU, or a machine, with the captioning model. For this, scorecards now also hold
+  each image's sha256, raw prose and raw tags, and the trigger word.
+
 ### Fixed
 
 - `workflows/curate_index.py assemble` refuses a `--target` that is not a plain file name, so its captions file can't land outside the run folder.

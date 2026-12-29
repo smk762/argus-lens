@@ -522,6 +522,11 @@ def eval_command(
     judge_threshold: float = Option(
         50.0, "--judge-threshold", min=0, max=100, help="Judge scores (0-100) below this mark a claim unsupported"
     ),
+    judge_report: Path | None = Option(
+        None,
+        "--judge-saved",
+        help="Judge the captions in this saved scorecard (--output) instead of captioning; needs --judge-model",
+    ),
     verbose: bool = Option(False, "--verbose", "-v", help="Per-image progress"),
 ) -> None:
     """Score caption quality over a dataset and print a scorecard.
@@ -531,27 +536,40 @@ def eval_command(
     ``expected_tags`` / ``target_caption`` additionally unlocks tag-coverage
     recall and reference CLIPScore. ``--judge-model`` adds faithfulness: the
     share of claims, before and after assembly, that a vision judge says the
-    image doesn't support.
+    image doesn't support. ``--judge-saved`` judges an earlier run's captions
+    without captioning again, so the judge needn't run beside the captioner; the
+    images are matched by content, and the captioning options are ignored.
     """
     from dataclasses import replace
 
     from argus_lens import ArgusLens
-    from argus_lens.eval import compare_to_baseline, format_scorecard, load_dataset, run_eval
+    from argus_lens.eval import compare_to_baseline, format_scorecard, judge_saved, load_dataset, run_eval
     from argus_lens.eval.metrics import try_build_clip_scorer
     from argus_lens.eval.report import format_comparison
 
+    if judge_report and not judge_model:
+        typer.echo("--judge-saved needs --judge-model", err=True)
+        raise typer.Exit(1)
+    if judge_report and clip:
+        typer.echo("--clip can't be added to a saved scorecard: use it on the captioning run", err=True)
+        raise typer.Exit(1)
+
+    def _read_scorecard(file: Path, label: str) -> dict:
+        """Load a scorecard JSON object, or exit with a message naming *label*."""
+        try:
+            loaded = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            typer.echo(f"Could not read {label.lower()} {file}: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        if not isinstance(loaded, dict):
+            typer.echo(f"{label} must be a JSON object, got {type(loaded).__name__}", err=True)
+            raise typer.Exit(1)
+        return loaded
+
     # Read the baseline before the (possibly long, GPU/API-costly) run, so a bad
     # --baseline fails fast instead of after the scorecard has been computed.
-    base: dict | None = None
-    if baseline:
-        try:
-            base = json.loads(baseline.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            typer.echo(f"Could not read baseline {baseline}: {exc}", err=True)
-            raise typer.Exit(1) from exc
-        if not isinstance(base, dict):
-            typer.echo(f"Baseline must be a JSON object, got {type(base).__name__}", err=True)
-            raise typer.Exit(1)
+    base = _read_scorecard(baseline, "Baseline") if baseline else None
+    saved = _read_scorecard(judge_report, "Saved scorecard") if judge_report else None
 
     try:
         dataset = load_dataset(path)
@@ -566,27 +584,6 @@ def eval_command(
             replace(it, target_style=style, target_category=category, target_backend=target_backend) for it in dataset
         ]
 
-    kwargs = {}
-    if api_key:
-        kwargs["api_key"] = api_key
-    if base_url:
-        kwargs["base_url"] = base_url
-    if model_id:
-        if backend in ("florence2", "blip2"):
-            kwargs["florence_model_id" if backend == "florence2" else "model_id"] = model_id
-        else:
-            kwargs["model_id"] = model_id
-    verifier = _make_verifier(
-        reconcile, verifier_url, verifier_model, verifier_key, verifier_device, text_verifier, ocr_url
-    )
-    engine = ArgusLens(backend=backend, verifier=verifier, **kwargs)
-
-    clip_scorer = None
-    if clip:
-        clip_scorer = try_build_clip_scorer(device=clip_device)
-        if clip_scorer is None:
-            typer.echo("CLIPScore skipped: install argus-lens[eval] (torch + transformers)", err=True)
-
     def _progress(current: int, total: int, item: object) -> None:
         """Echo per-image progress when verbose."""
         typer.echo(f"  [{current}/{total}] {getattr(item, 'image', '')}")
@@ -597,17 +594,47 @@ def eval_command(
 
         judge = OpenAICompatJudge(model_id=judge_model, base_url=judge_url, api_key=judge_key or JUDGE_API_KEY.get())
 
-    scorecard = run_eval(
-        engine,
-        dataset,
-        clip_scorer=clip_scorer,
-        trigger_word=trigger,
-        hybrid_preset=hybrid_preset,
-        prose_bias=prose_bias,
-        judge=judge,
-        judge_threshold=judge_threshold,
-        progress=_progress if verbose else None,
-    )
+    if saved is not None and judge is not None:
+        try:
+            scorecard = judge_saved(
+                saved, dataset, judge, judge_threshold=judge_threshold, progress=_progress if verbose else None
+            )
+        except ValueError as exc:
+            typer.echo(f"Could not judge {judge_report}: {exc}", err=True)
+            raise typer.Exit(1) from exc
+    else:
+        kwargs = {}
+        if api_key:
+            kwargs["api_key"] = api_key
+        if base_url:
+            kwargs["base_url"] = base_url
+        if model_id:
+            if backend in ("florence2", "blip2"):
+                kwargs["florence_model_id" if backend == "florence2" else "model_id"] = model_id
+            else:
+                kwargs["model_id"] = model_id
+        verifier = _make_verifier(
+            reconcile, verifier_url, verifier_model, verifier_key, verifier_device, text_verifier, ocr_url
+        )
+        engine = ArgusLens(backend=backend, verifier=verifier, **kwargs)
+
+        clip_scorer = None
+        if clip:
+            clip_scorer = try_build_clip_scorer(device=clip_device)
+            if clip_scorer is None:
+                typer.echo("CLIPScore skipped: install argus-lens[eval] (torch + transformers)", err=True)
+
+        scorecard = run_eval(
+            engine,
+            dataset,
+            clip_scorer=clip_scorer,
+            trigger_word=trigger,
+            hybrid_preset=hybrid_preset,
+            prose_bias=prose_bias,
+            judge=judge,
+            judge_threshold=judge_threshold,
+            progress=_progress if verbose else None,
+        )
 
     typer.echo(format_scorecard(scorecard))
 

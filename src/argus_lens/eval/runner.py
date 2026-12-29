@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PIL import Image
 
 from argus_lens.eval.faithfulness import DEFAULT_THRESHOLD
-from argus_lens.eval.metrics import compute_metrics
+from argus_lens.eval.metrics import compute_metrics, judge_caption
+from argus_lens.types import CaptionResult
 
 if TYPE_CHECKING:
     from argus_lens.engine import ArgusLens
@@ -20,11 +24,18 @@ if TYPE_CHECKING:
 
 @dataclass
 class ItemResult:
-    """Per-image outcome: the captioned metrics, or an error string."""
+    """Per-image outcome: the captioned metrics, or an error string.
+
+    The raw output and the image file's sha256 let :func:`judge_saved` score the
+    caption later, on a machine where the image has another path.
+    """
 
     image: str
     metrics: dict = field(default_factory=dict)
     final_caption: str = ""
+    raw_prose: str = ""
+    raw_tags: str = ""
+    image_sha256: str | None = None
     error: str | None = None
 
 
@@ -140,7 +151,8 @@ def run_eval(
     total = len(dataset)
     for idx, item in enumerate(dataset):
         try:
-            pil = Image.open(item.image).convert("RGB")
+            data = Path(item.image).read_bytes()
+            pil = Image.open(io.BytesIO(data)).convert("RGB")
             result = engine.caption(
                 pil,
                 trigger_word=trigger_word,
@@ -159,7 +171,16 @@ def run_eval(
                 judge_threshold=judge_threshold,
                 trigger_word=trigger_word,
             )
-            per_item.append(ItemResult(image=str(item.image), metrics=metrics, final_caption=result.final_caption))
+            per_item.append(
+                ItemResult(
+                    image=str(item.image),
+                    metrics=metrics,
+                    final_caption=result.final_caption,
+                    raw_prose=result.raw_prose,
+                    raw_tags=result.raw_tags,
+                    image_sha256=hashlib.sha256(data).hexdigest(),
+                )
+            )
         except Exception as exc:  # noqa: BLE001 - report per-image, keep the run going
             per_item.append(ItemResult(image=str(item.image), error=str(exc)))
         if progress is not None:
@@ -169,6 +190,7 @@ def run_eval(
         "backend": getattr(engine, "_backend", None) and engine._backend.name,
         "hybrid_preset": hybrid_preset,
         "prose_bias": prose_bias,
+        "trigger_word": trigger_word,  # not a claim, so a later judge has to know it
         "clip_enabled": clip_scorer is not None,
         # Unsupported rates are only comparable between runs with the same judge
         # and threshold, so both go in the baseline surface.
@@ -178,6 +200,82 @@ def run_eval(
     return Scorecard(
         n=total,
         n_labelled=sum(1 for i in dataset if i.has_labels),
+        n_errors=sum(1 for r in per_item if r.error is not None),
+        aggregates=_aggregate(per_item),
+        per_item=per_item,
+        config=config,
+    )
+
+
+def _saved_items(saved: dict[str, Any]) -> list[ItemResult]:
+    """The per-image results of a saved scorecard; ``ValueError`` if they can't be judged."""
+    rows = saved.get("per_item")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("not a scorecard written by `argus-lens eval --output` (no per_item results)")
+    if not isinstance(saved.get("config"), dict):
+        raise ValueError("not a scorecard written by `argus-lens eval --output` (no config)")
+    names = ItemResult.__dataclass_fields__
+    try:
+        items = [ItemResult(**{k: v for k, v in row.items() if k in names}) for row in rows]
+    except TypeError as exc:
+        raise ValueError(f"malformed per_item result: {exc}") from exc
+    for item in items:
+        if item.error is None and not (item.image_sha256 and item.metrics):
+            raise ValueError(
+                f"{item.image}: no image_sha256 or metrics saved; the scorecard predates --judge-saved, "
+                "so caption the images again"
+            )
+    return items
+
+
+def judge_saved(
+    saved: dict[str, Any],
+    dataset: list[EvalItem],
+    judge: FaithfulnessJudge,
+    *,
+    judge_threshold: float = DEFAULT_THRESHOLD,
+    progress: Callable[[int, int, EvalItem], None] | None = None,
+) -> Scorecard:
+    """Score a saved scorecard's captions for faithfulness, without captioning again.
+
+    *saved* is a :meth:`Scorecard.to_dict`. Images are found in *dataset* by the
+    sha256 of their bytes, so it may have been written on another machine. Raises
+    ``ValueError``, before any judge call, if a captioned image isn't there. The
+    other metrics are kept; an earlier judge's results are replaced.
+    """
+    per_item = _saved_items(saved)
+    by_sha: dict[str, EvalItem] = {}
+    for candidate in dataset:
+        try:
+            by_sha.setdefault(hashlib.sha256(Path(candidate.image).read_bytes()).hexdigest(), candidate)
+        except OSError:
+            continue  # only matters if a caption needs it, and then it is reported missing below
+    missing = [r.image for r in per_item if r.error is None and r.image_sha256 not in by_sha]
+    if missing:
+        shown = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
+        raise ValueError(f"{len(missing)} captioned image(s) not found in the dataset by content: {shown}")
+
+    config = dict(saved["config"])
+    for idx, row in enumerate(per_item):
+        if row.error is not None or row.image_sha256 is None:
+            continue
+        item = by_sha[row.image_sha256]
+        result = CaptionResult(final_caption=row.final_caption, raw_prose=row.raw_prose, raw_tags=row.raw_tags)
+        with Image.open(item.image) as image:
+            row.metrics["faithfulness"] = judge_caption(
+                judge,
+                image.convert("RGB"),
+                result,
+                trigger_word=config.get("trigger_word") or "",
+                threshold=judge_threshold,
+            )
+        if progress is not None:
+            progress(idx + 1, len(per_item), item)
+
+    config.update(judge_model=judge.model_id, judge_threshold=judge_threshold)
+    return Scorecard(
+        n=len(per_item),
+        n_labelled=saved.get("n_labelled") or 0,
         n_errors=sum(1 for r in per_item if r.error is not None),
         aggregates=_aggregate(per_item),
         per_item=per_item,
