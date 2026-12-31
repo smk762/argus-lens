@@ -63,9 +63,13 @@ def test_cloud_or_unknown_urls_are_not_self_hosted(url: str) -> None:
 
 
 def test_an_ipv6_address_is_classed_by_the_ipv4_address_it_embeds() -> None:
-    """IPv4-mapped, 6to4 and Teredo forms of a public address are public; those of a private one are self-hosted."""
-    public = ("::ffff:8.8.8.8", "2002:808:808::1", "2001:0:808:808::f7f7:f7f7")
-    private = ("::ffff:10.0.0.5", "2002:a00:5::1", "2001:0:808:808::f5ff:fffa")
+    """Every embedding form of a public address is public; those of a private or loopback one are self-hosted.
+
+    The forms: IPv4-mapped, 6to4, Teredo, NAT64 (``64:ff9b::/96``, what DNS64 answers) and IPv4-compatible.
+    """
+    public = ("::ffff:8.8.8.8", "2002:808:808::1", "2001:0:808:808::f7f7:f7f7", "64:ff9b::808:808", "::8.8.8.8")
+    private = ("::ffff:10.0.0.5", "2002:a00:5::1", "2001:0:808:808::f5ff:fffa", "64:ff9b::a00:5", "64:ff9b::7f00:1")
+    private += ("::10.0.0.5", "::1", "::")
     assert [ip for ip in public if remote_gpu.is_self_hosted(f"http://[{ip}]/v1")] == []
     assert [ip for ip in private if not remote_gpu.is_self_hosted(f"http://[{ip}]/v1")] == []
 
