@@ -41,10 +41,11 @@ def _clean_env(monkeypatch) -> None:
     monkeypatch.delenv("LENS_TRUSTED_HOSTS", raising=False)
 
 
-def _client(**kwargs) -> TestClient:
+def _client(base_url: str = "http://127.0.0.1", **kwargs) -> TestClient:
     # /admin/unload is the sample write route: every request carries the admin token, so only the Origin guard decides.
     return TestClient(
         create_app(open_without_token=True, default_backend=_StubBackend(), **kwargs),
+        base_url=base_url,
         headers={"Authorization": "Bearer secret"},
     )
 
@@ -62,10 +63,36 @@ def test_originless_writes_pass_without_cors() -> None:
 
 def test_same_host_write_by_dns_name_needs_trusted_hosts(monkeypatch) -> None:
     """A same-host Origin by DNS name is what rebinding forges: refused unless the host is trusted."""
-    assert _post(_client(), "http://testserver") == 403  # TestClient's Host
-    assert _post(_client(trusted_hosts=["testserver"]), "http://testserver") == 200
-    monkeypatch.setenv("LENS_TRUSTED_HOSTS", "other, testserver")
-    assert _post(_client(), "http://testserver") == 200
+    named = "http://lens-box.example"
+    assert _post(_client(named), named) == 403
+    assert _post(_client(named, trusted_hosts=["lens-box.example"]), named) == 200
+    monkeypatch.setenv("LENS_TRUSTED_HOSTS", "other, lens-box.example")
+    assert _post(_client(named), named) == 200
+
+
+_READS = ("/health", "/backends", "/profiles", "/folders", "/immich/albums", "/v1/models")
+
+
+def test_a_rebound_host_reads_nothing(tmp_path) -> None:
+    """A page on a DNS name rebound to lens carries that name as Host: every read is refused, not only writes."""
+    app = create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(tmp_path), cors=True)
+    for host in ("evil.example:8100", "lens.evil.example", ""):
+        for path in _READS:
+            resp = TestClient(app).get(path, headers={"Host": host, "Origin": _STUDIO})
+            assert (resp.status_code, resp.json()) == (403, {"detail": "untrusted Host"}), (host, path)
+            # CORS stays outermost, so the studio can read why it was refused.
+            assert resp.headers["access-control-allow-origin"] == _STUDIO
+    for host in ("127.0.0.1:8100", "[::1]:8100", "192.0.2.7", "localhost:8100"):
+        assert TestClient(app).get("/folders", headers={"Host": host}).status_code == 200, host
+
+
+def test_the_suites_own_names_read_but_do_not_make_a_page_trusted() -> None:
+    """argus-studio calls argus-lens:8100, lightbox and halo lens:8100, with nothing configured."""
+    for name in ("lens", "argus-lens"):
+        client = _client(f"http://{name}:8100")
+        assert client.get("/health").status_code == 200
+        assert _post(client) == 200  # a service sends no Origin
+        assert _post(client, f"http://{name}:8100") == 403
 
 
 def test_cross_site_write_refused_even_with_cors_off() -> None:

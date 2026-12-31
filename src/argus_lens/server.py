@@ -20,7 +20,7 @@ from typing import Any, Literal
 try:
     from argus_cortex.auth import bearer
     from argus_cortex.limits import BadInput, TooLarge, read_upload
-    from argus_cortex.server import WriteGuard, api_token, api_token_required, cross_site_refuse, env_flag
+    from argus_cortex.server import HostGuard, WriteGuard, api_token, api_token_required, cross_site_refuse, env_flag
     from argus_cortex.service import install_health
     from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
@@ -818,6 +818,12 @@ async def _kept_image_uploads(files: list[UploadFile], max_upload: int) -> tuple
     return payloads, _unique_names(names)
 
 
+# The names the suite's own containers reach lens by: its ``argus.peer`` label and its compose service or container
+# name. No public DNS record can hold a single-label name, so a rebound page can't carry one. Trusted for the Host
+# check only: a page served from one of them still can't write unless ARGUS_LENS_TRUSTED_HOSTS lists it.
+OWN_HOSTS = ("lens", "argus-lens")
+
+
 def create_app(
     default_backend: str = "hybrid",
     cors: bool = False,
@@ -842,6 +848,10 @@ def create_app(
     name (``http://morpheus:8100``) must name it in *trusted_hosts* (or
     ``ARGUS_LENS_TRUSTED_HOSTS``, comma-separated host names, no port), because a
     bare hostname match is what DNS rebinding forges.
+
+    The same list decides who gets an answer at all (ADR 0026): every request,
+    reads included, whose ``Host`` is not an IP literal, ``localhost``, ``lens``,
+    ``argus-lens`` or a trusted host is a 403 ``untrusted Host``.
 
     ``/admin/unload`` requires ``Authorization: Bearer $ARGUS_ADMIN_TOKEN``. With
     the variable unset it answers 503 on every server, loopback-bound ones
@@ -929,6 +939,9 @@ def create_app(
     # (DNS rebinding). Added before CORS so CORS is the outer layer and
     # annotates a 403.
     app.add_middleware(WriteGuard, refuse=cross_site_refuse(trusted_origins, trusted_hosts))
+    # Reads too: a page on a DNS name rebound to this machine could otherwise list folders and Immich albums.
+    # After WriteGuard, so it decides first; before CORS, so a refusal still carries the CORS headers.
+    app.add_middleware(HostGuard, trusted_hosts=(*trusted_hosts, *OWN_HOSTS))
 
     if cors or cors_origins or cors_allow_any:
         from fastapi.middleware.cors import CORSMiddleware

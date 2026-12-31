@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The GPU image no longer keeps the lens wheel in a layer: the build mounts `dist/` instead of copying it.
 - A model URL on a public 6to4 or Teredo IPv6 address is no longer taken for a self-hosted one.
 
+### Security
+
+- **Breaking:** every request, `GET` and `/health` included, is refused with `403` `untrusted Host` unless its `Host` is
+  an IP address, `localhost`, `lens`, `argus-lens` or a name in `ARGUS_LENS_TRUSTED_HOSTS`. A web page that pointed its
+  own domain name at lens (DNS rebinding) could list its folders, backends and Immich albums. **Migration:** if a
+  browser, proxy, probe or another service reaches lens by any other name (a machine name, also
+  the one argus-iris polls, `host.docker.internal`, a generated container name), add that name to `ARGUS_LENS_TRUSTED_HOSTS`.
+
 ### Changed
 
 - Caption hashing, source-root confinement and download directory fsync use the matching `argus_cortex` helpers. Upload caption routes share one set of form fields; the OpenAPI shape is unchanged.

@@ -341,8 +341,9 @@ CORS_ORIGINS = _lens(
 )
 TRUSTED_HOSTS = _lens(
     "TRUSTED_HOSTS",
-    "Host names (no port) this server is reached by. A browser page served from this server's own host:port may\n"
-    "write only when that host is an IP, localhost, or listed here (DNS rebinding guard).",
+    "Host names (no port) this server is reached by, comma-separated. A request under any other name is a 403, reads\n"
+    "included (DNS rebinding guard). An IP, localhost, lens and argus-lens need no entry; a page served from this\n"
+    "server under lens or argus-lens needs one to write.",
     "LENS_TRUSTED_HOSTS",
     section=_SERVER,
 )
