@@ -911,4 +911,63 @@ def test_report_main_keeps_a_run_whose_reply_holds_unicode_line_separators(
     monkeypatch.setattr(sys, "argv", ["report.py", str(dest)])
     report.main()
     written = json.loads((dest / "report.json").read_text(encoding="utf-8"))
-    assert written["arms"]
+    # Verify the modified row round-tripped intact and was counted in its arm and task totals.
+    reloaded = [json.loads(line) for line in runs_path.read_text(encoding="utf-8").split("\n") if line]
+    assert reloaded[0]["reply"] == "a\u2028b"
+    expected_total = sum(1 for row in reloaded if row["outcome"] != "cap_reached")
+    actual_total = sum(sum(arm["outcomes"].values()) for arm in written["arms"].values())
+    assert actual_total == expected_total
+    assert written["tasks"][first["task"]][first["arm"]]["runs"] == sum(
+        1 for row in reloaded if row["task"] == first["task"] and row["arm"] == first["arm"]
+    )
+
+
+def test_infra_outcomes_is_subset_of_outcomes() -> None:
+    """Every outcome named in INFRA_OUTCOMES is documented in OUTCOMES."""
+    assert report.INFRA_OUTCOMES.issubset(report.OUTCOMES)
+
+
+def test_report_main_reads_and_writes_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """report.main passes encoding='utf-8' to every Path.read_text / Path.write_text call."""
+    import shutil
+
+    src = EVAL / "results" / "qwen3.6-35b-a3b"
+    dest = tmp_path / "run"
+    shutil.copytree(src, dest)
+    orig_read = Path.read_text
+    orig_write = Path.write_text
+    encodings: list[tuple[str, str | None]] = []
+
+    def _checked_read(self: Path, *args, **kwargs) -> str:
+        encodings.append(("read:" + self.name, kwargs.get("encoding")))
+        return orig_read(self, *args, **kwargs)
+
+    def _checked_write(self: Path, data: str, *args, **kwargs) -> int:
+        encodings.append(("write:" + self.name, kwargs.get("encoding")))
+        return orig_write(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _checked_read)
+    monkeypatch.setattr(Path, "write_text", _checked_write)
+    monkeypatch.setattr(sys, "argv", ["report.py", str(dest)])
+    report.main()
+    assert len(encodings) == 4
+    assert all(enc == "utf-8" for _, enc in encodings), encodings
+
+
+def test_qwen_report_json_has_no_stale_legacy_outcomes() -> None:
+    """Published qwen report.json tallies only canonical OUTCOMES in both arms and per-task outcomes."""
+    published = json.loads((EVAL / "results" / "qwen3.6-35b-a3b" / "report.json").read_text(encoding="utf-8"))
+    for arm, data in published["arms"].items():
+        assert set(data["outcomes"]) <= set(report.OUTCOMES), arm
+    for task, arms in published["tasks"].items():
+        for arm, cell in arms.items():
+            assert set(cell["outcomes"]) <= set(report.OUTCOMES), (task, arm, cell["outcomes"])
+
+
+def test_report_documents_noise_floor_and_indicative_verdicts() -> None:
+    """Published report.json and report.md document noise_floor and note that small-run verdicts are indicative."""
+    published = json.loads((EVAL / "results" / "qwen3.6-35b-a3b" / "report.json").read_text(encoding="utf-8"))
+    assert "noise_floor_note" in published and published["noise_floor_note"]
+    assert "verdict_note" in published and "indicative" in published["verdict_note"]
+    md = (EVAL / "results" / "qwen3.6-35b-a3b" / "report.md").read_text(encoding="utf-8")
+    assert "indicative" in md

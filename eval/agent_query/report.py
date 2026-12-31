@@ -39,8 +39,10 @@ OUTCOMES = {
 }
 
 
-#: Older runs named the missing operator on its own. A hidden ``vector`` type was filed as ``invented_column``.
-INFRA_OUTCOMES = frozenset({"infra_error", "vector_operator_not_found"})
+#: Outcomes that represent infrastructure failures, excluded from every success rate.
+INFRA_OUTCOMES = frozenset({"infra_error"})
+#: Older ``runs.jsonl`` files named the missing pgvector operator on its own; mapped to ``infra_error``.
+_LEGACY_INFRA_OUTCOMES = frozenset({"vector_operator_not_found"})
 
 
 def mean(values: list[float]) -> float:
@@ -54,7 +56,7 @@ def is_infra(run: dict[str, Any]) -> bool:
     Same rule as :func:`run_eval.missing_pgvector`. Kept here so a report can be rebuilt without importing the
     eval runner. ``vector_operator_not_found`` is the name older ``runs.jsonl`` used for the operator.
     """
-    if run.get("outcome") in INFRA_OUTCOMES:
+    if run.get("outcome") in INFRA_OUTCOMES or run.get("outcome") in _LEGACY_INFRA_OUTCOMES:
         return True
     error = str(run.get("error") or "").replace("\\", "")
     if "operator does not exist: extensions.vector" in error:
@@ -156,6 +158,11 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
         "config": config,
         "spent": spent,
         "spent_note": "cached input is priced as full input, so this is an upper bound",
+        "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
+        "verdict_note": (
+            "verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts "
+            "(not a formal statistical significance test or confidence interval)"
+        ),
         "arms": arms,
         "deltas": deltas,
         "tasks": dict(sorted(tasks.items())),
@@ -241,6 +248,8 @@ def markdown(report: dict[str, Any]) -> str:
         out.append(
             f"| {ARM_NAMES[delta['from']]} | {ARM_NAMES[delta['to']]} | {points(delta['delta'])} | {delta['verdict']} |"
         )
+    if verdict_note := report.get("verdict_note"):
+        out += ["", f"Note: {verdict_note}."]
     out += [
         "",
         "## Effort and cost per task",
@@ -296,10 +305,10 @@ def main() -> None:
     directory = Path(sys.argv[1])
     # Split on "\n" only: JSONL's row separator. str.splitlines() would also
     # split inside rows on U+2028/U+2029/U+0085, which JSON strings may contain raw.
-    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text().split("\n") if line]
-    report = summarise(runs, json.loads((directory / "config.json").read_text()))
-    (directory / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
-    (directory / "report.md").write_text(markdown(report))
+    runs = [json.loads(line) for line in (directory / "runs.jsonl").read_text(encoding="utf-8").split("\n") if line]
+    report = summarise(runs, json.loads((directory / "config.json").read_text(encoding="utf-8")))
+    (directory / "report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    (directory / "report.md").write_text(markdown(report), encoding="utf-8")
     print(markdown(report))
 
 

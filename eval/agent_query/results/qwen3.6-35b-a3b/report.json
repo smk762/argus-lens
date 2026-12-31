@@ -4,6 +4,13 @@
    "cost": 0.0,
    "cost_per_correct": 0.0,
    "cost_per_task": 0.0,
+   "infra_by_kind": {
+    "aggregate": 0,
+    "facet": 0,
+    "similarity": 0,
+    "text": 0
+   },
+   "infra_excluded": 0,
    "input_tokens_per_task": 35425.63333333333,
    "noise_floor": 0.04999999999999993,
    "outcomes": {
@@ -17,6 +24,12 @@
    "runs_complete": 3,
    "runs_partial": 0,
    "seconds_per_task": 11.55675,
+   "similarity": {
+    "correct": 3,
+    "graded": 18,
+    "infra_error": 0,
+    "success": 0.16666666666666666
+   },
    "success_by_kind": {
     "aggregate": 0.9411764705882353,
     "facet": 0.8148148148148148,
@@ -36,6 +49,13 @@
    "cost": 0.0,
    "cost_per_correct": 0.0,
    "cost_per_task": 0.0,
+   "infra_by_kind": {
+    "aggregate": 0,
+    "facet": 0,
+    "similarity": 0,
+    "text": 0
+   },
+   "infra_excluded": 0,
    "input_tokens_per_task": 12583.925,
    "noise_floor": 0.050000000000000044,
    "outcomes": {
@@ -48,6 +68,12 @@
    "runs_complete": 3,
    "runs_partial": 0,
    "seconds_per_task": 6.9725,
+   "similarity": {
+    "correct": 17,
+    "graded": 18,
+    "infra_error": 0,
+    "success": 0.9444444444444444
+   },
    "success_by_kind": {
     "aggregate": 1.0,
     "facet": 1.0,
@@ -67,14 +93,21 @@
    "cost": 0.0,
    "cost_per_correct": 0.0,
    "cost_per_task": 0.0,
+   "infra_by_kind": {
+    "aggregate": 0,
+    "facet": 0,
+    "similarity": 15,
+    "text": 0
+   },
+   "infra_excluded": 15,
    "input_tokens_per_task": 1505.075,
-   "noise_floor": 0.025000000000000022,
+   "noise_floor": 0.06862745098039225,
    "outcomes": {
     "correct": 74,
+    "infra_error": 15,
     "invented_column": 3,
     "no_answer": 2,
     "sql_error": 3,
-    "infra_error": 15,
     "wrong_result": 21,
     "wrong_shape": 2
    },
@@ -83,6 +116,12 @@
    "runs_complete": 3,
    "runs_partial": 0,
    "seconds_per_task": 19.074916666666663,
+   "similarity": {
+    "correct": 0,
+    "graded": 3,
+    "infra_error": 15,
+    "success": 0.0
+   },
    "success_by_kind": {
     "aggregate": 0.7058823529411765,
     "facet": 0.6666666666666666,
@@ -94,13 +133,7 @@
     "2": 0.7142857142857143,
     "3": 0.7352941176470589
    },
-   "similarity": {
-     "correct": 0,
-     "graded": 3,
-     "infra_error": 15,
-     "success": 0.0
-    },
-    "success_mean": 0.7054154995331466,
+   "success_mean": 0.7054154995331466,
    "tool_calls_per_task": 0.0,
    "turns_per_task": 1.0
   }
@@ -173,17 +206,17 @@
    "delta": 0.0945845004668533,
    "from": "sql",
    "noise_floor": [
-    0.025000000000000022,
+    0.06862745098039225,
     0.04999999999999993
    ],
    "to": "mcp",
    "verdict": "better"
   },
   {
-   "delta": 0.2779178338001868,
+   "delta": 0.27791783380018675,
    "from": "sql",
    "noise_floor": [
-    0.025000000000000022,
+    0.06862745098039225,
     0.050000000000000044
    ],
    "to": "mcp_docs",
@@ -200,12 +233,14 @@
    "verdict": "better"
   }
  ],
+ "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
  "spent": 0.0,
  "spent_note": "cached input is priced as full input, so this is an upper bound",
  "tasks": {
   "c01": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -215,6 +250,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -224,6 +260,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -235,6 +272,7 @@
   "c02": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -244,6 +282,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -253,6 +292,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -264,6 +304,7 @@
   "c03": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -273,6 +314,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -282,6 +324,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -293,6 +336,7 @@
   "c05": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -302,6 +346,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -311,6 +356,7 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -322,6 +368,7 @@
   "c06": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -331,6 +378,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -340,6 +388,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -351,6 +400,7 @@
   "c07": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -360,6 +410,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -369,6 +420,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -380,6 +432,7 @@
   "c08": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -389,6 +442,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -398,6 +452,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -409,6 +464,7 @@
   "c09": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -418,6 +474,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -427,6 +484,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -438,6 +496,7 @@
   "c10": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -447,6 +506,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -456,6 +516,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -467,6 +528,7 @@
   "c11": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -476,6 +538,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -485,6 +548,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -496,6 +560,7 @@
   "c12": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -505,6 +570,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -514,6 +580,7 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "invented_column",
      "wrong_shape",
@@ -525,6 +592,7 @@
   "c13": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -534,6 +602,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -543,6 +612,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -554,6 +624,7 @@
   "c14": {
    "mcp": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -563,6 +634,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -572,6 +644,7 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -583,6 +656,7 @@
   "c16": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -592,6 +666,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -601,6 +676,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -612,6 +688,7 @@
   "c17": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -621,6 +698,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -630,6 +708,7 @@
    },
    "sql": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "sql_error",
      "sql_error",
@@ -641,6 +720,7 @@
   "c18": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -650,6 +730,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -659,6 +740,7 @@
    },
    "sql": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "invented_column",
@@ -670,6 +752,7 @@
   "c19": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -679,6 +762,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -688,6 +772,7 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -699,6 +784,7 @@
   "f01": {
    "mcp": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -708,6 +794,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -717,6 +804,7 @@
    },
    "sql": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "correct",
@@ -728,6 +816,7 @@
   "f02": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -737,6 +826,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -746,6 +836,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -757,6 +848,7 @@
   "f03": {
    "mcp": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "correct",
@@ -766,6 +858,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -775,6 +868,7 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -786,6 +880,7 @@
   "f04": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -795,6 +890,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -804,6 +900,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -815,6 +912,7 @@
   "f05": {
    "mcp": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "correct",
@@ -824,6 +922,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -833,6 +932,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -844,6 +944,7 @@
   "f06": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -853,6 +954,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -862,6 +964,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -873,6 +976,7 @@
   "f07": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -882,6 +986,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -891,6 +996,7 @@
    },
    "sql": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "correct",
@@ -902,6 +1008,7 @@
   "f08": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -911,6 +1018,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -920,6 +1028,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -931,6 +1040,7 @@
   "f09": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -940,6 +1050,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -949,6 +1060,7 @@
    },
    "sql": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "wrong_result",
      "wrong_result",
@@ -960,6 +1072,7 @@
   "s01": {
    "mcp": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "no_answer",
      "correct",
@@ -969,6 +1082,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -978,10 +1092,11 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 2,
     "outcomes": [
      "invented_column",
-     "vector_operator_not_found",
-     "vector_operator_not_found"
+     "infra_error",
+     "infra_error"
     ],
     "runs": 3
    }
@@ -989,6 +1104,7 @@
   "s02": {
    "mcp": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "no_answer",
      "no_answer",
@@ -998,6 +1114,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1007,10 +1124,11 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 3,
     "outcomes": [
-     "vector_operator_not_found",
-     "vector_operator_not_found",
-     "vector_operator_not_found"
+     "infra_error",
+     "infra_error",
+     "infra_error"
     ],
     "runs": 3
    }
@@ -1018,6 +1136,7 @@
   "s03": {
    "mcp": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "no_answer",
      "no_answer",
@@ -1027,6 +1146,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1036,10 +1156,11 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 3,
     "outcomes": [
-     "vector_operator_not_found",
-     "vector_operator_not_found",
-     "vector_operator_not_found"
+     "infra_error",
+     "infra_error",
+     "infra_error"
     ],
     "runs": 3
    }
@@ -1047,6 +1168,7 @@
   "s04": {
    "mcp": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "correct",
      "no_answer",
@@ -1056,6 +1178,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1065,10 +1188,11 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 3,
     "outcomes": [
-     "vector_operator_not_found",
-     "vector_operator_not_found",
-     "vector_operator_not_found"
+     "infra_error",
+     "infra_error",
+     "infra_error"
     ],
     "runs": 3
    }
@@ -1076,6 +1200,7 @@
   "s05": {
    "mcp": {
     "correct": 1,
+    "infra": 0,
     "outcomes": [
      "no_answer",
      "no_answer",
@@ -1085,6 +1210,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1094,10 +1220,11 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 3,
     "outcomes": [
-     "vector_operator_not_found",
-     "invented_column",
-     "vector_operator_not_found"
+     "infra_error",
+     "infra_error",
+     "infra_error"
     ],
     "runs": 3
    }
@@ -1105,6 +1232,7 @@
   "s06": {
    "mcp": {
     "correct": 0,
+    "infra": 0,
     "outcomes": [
      "no_answer",
      "no_answer",
@@ -1114,6 +1242,7 @@
    },
    "mcp_docs": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1123,10 +1252,11 @@
    },
    "sql": {
     "correct": 0,
+    "infra": 1,
     "outcomes": [
      "no_answer",
      "no_answer",
-     "vector_operator_not_found"
+     "infra_error"
     ],
     "runs": 3
    }
@@ -1134,6 +1264,7 @@
   "t01": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1143,6 +1274,7 @@
    },
    "mcp_docs": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1152,6 +1284,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1163,6 +1296,7 @@
   "t02": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1172,6 +1306,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1181,6 +1316,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1192,6 +1328,7 @@
   "t03": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1201,6 +1338,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1210,6 +1348,7 @@
    },
    "sql": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1221,6 +1360,7 @@
   "t04": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1230,6 +1370,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1239,6 +1380,7 @@
    },
    "sql": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "wrong_shape",
      "correct",
@@ -1250,6 +1392,7 @@
   "t05": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1259,6 +1402,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1268,6 +1412,7 @@
    },
    "sql": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "wrong_result",
@@ -1279,6 +1424,7 @@
   "t06": {
    "mcp": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "wrong_result",
@@ -1288,6 +1434,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1297,6 +1444,7 @@
    },
    "sql": {
     "correct": 2,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1308,6 +1456,7 @@
   "t07": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1317,6 +1466,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1326,6 +1476,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1337,6 +1488,7 @@
   "t09": {
    "mcp": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1346,6 +1498,7 @@
    },
    "mcp_docs": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1355,6 +1508,7 @@
    },
    "sql": {
     "correct": 3,
+    "infra": 0,
     "outcomes": [
      "correct",
      "correct",
@@ -1363,5 +1517,6 @@
     "runs": 3
    }
   }
- }
+ },
+ "verdict_note": "verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval)"
 }
