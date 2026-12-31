@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import math
+import os
 import re
 import threading
 import uuid
@@ -1661,7 +1662,9 @@ def create_app(
             data = source.fetch_original(AssetRef(id=asset["id"]))
             # uuid rather than mkstemp: mkstemp's 0600 mode would survive the
             # rename, while a plain create keeps the umask-derived permissions.
-            tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
+            # Omit target.name so valid long filenames (up to 255 bytes) never
+            # overflow the filesystem's NAME_MAX with the .<uuid>.part suffix.
+            tmp = target.with_name(f".{uuid.uuid4().hex}.part")
             try:
                 with tmp.open("xb") as fh:
                     fh.write(data)
@@ -1697,6 +1700,9 @@ def create_app(
                     except PathRefused:
                         plans.append((raw_name or "filename", "refused", None))
                         continue
+                    if len(os.fsencode(name)) > 255:
+                        plans.append((name, "too_long", None))
+                        continue
                     if name in seen_names:
                         # Two assets in this request share a basename: skipping would
                         # silently drop the second one, so report it as a failure
@@ -1719,6 +1725,9 @@ def create_app(
                     elif action == "refused":
                         failed += 1
                         line["error"] = f"filename refused: {name} is not a single safe name"
+                    elif action == "too_long":
+                        failed += 1
+                        line["error"] = f"filename too long: {name} exceeds 255 bytes"
                     elif action == "skip":
                         skipped += 1
                     else:
