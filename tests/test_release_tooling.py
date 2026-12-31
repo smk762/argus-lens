@@ -276,8 +276,15 @@ def _changelog_entries(version: str, group: str) -> list[str]:
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     section = re.search(rf"^## \[{re.escape(version)}\].*?\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
     assert section, version
-    body = re.search(rf"^### {group}\n(.*?)(?=^### |\Z)", section.group(1), re.M | re.S)
-    return [" ".join(entry.split()) for entry in re.split(r"^- ", body.group(1), flags=re.M)[1:]] if body else []
+    body = re.search(rf"^### {re.escape(group)}\r?\n(.*?)(?=^### |\Z)", section.group(1), re.M | re.S)
+    assert body, f"{version}: missing ### {group}"
+    return [" ".join(entry.split()) for entry in re.split(r"^- ", body.group(1), flags=re.M)[1:]]
+
+
+def test_changelog_entries_fails_on_missing_group_header() -> None:
+    """A misspelled or absent ``### group`` header raises instead of returning an empty list silently."""
+    with pytest.raises(AssertionError, match="missing ### NoSuchGroup"):
+        _changelog_entries("0.20.0", "NoSuchGroup")
 
 
 def test_the_0_20_0_verifier_key_leak_is_filed_under_security_with_rotation_advice() -> None:

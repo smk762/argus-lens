@@ -332,6 +332,7 @@ def caption(
         typer.echo(f"Captioned {len(results)} images -> {fmt}")
         if misses:
             typer.echo(f"{len(misses)} image(s) had no recorded caption (replay miss)", err=True)
+            raise typer.Exit(1)
     else:
         typer.echo(f"Error: {path} is not a file or directory", err=True)
         raise typer.Exit(1)

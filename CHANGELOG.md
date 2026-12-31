@@ -957,10 +957,11 @@ Breaking changes, most likely to bite first:
 - **The GPU coordinator is now the suite's shared `argus_cortex.gpu`** (`argus-cortex>=0.4.3,<0.5`).
   `argus_lens.gpu` re-exports it and keeps lens's own per-backend footprint estimates.
   - The `lease` lock defaults to `<tempdir>/argus-gpu.lock` (was `argus-lens-gpu.lock`), the same file
-    argus-curator takes, so the two serialise without configuration on one host. Do not use a world-writable
-    lock file to let different container users share it: any account that can reach the file can hold it and
-    stall every GPU job on the host. Keep the lock in `/run/argus-gpu`, `root:argus` mode `2770`, made by the
-    tmpfiles.d line `d /run/argus-gpu 2770 root argus -`; see [docs/gpu-sharing.md](docs/gpu-sharing.md).
+    argus-curator takes, so the two serialise without configuration on one host. **Superseded in 0.18.0 and
+    0.19.0:** Do not use a world-writable `/tmp` lock path or mount `/tmp/argus-gpu`, as any local account can
+    plant or hold the lock and stall every GPU job on the host. Keep the lock in `/run/argus-gpu`,
+    `root:argus` mode `2770`, made by the tmpfiles.d line `d /run/argus-gpu 2770 root argus -`; see
+    [docs/gpu-sharing.md](docs/gpu-sharing.md).
   - The lease now honours `min_vram_mb`: after taking the lock it waits until NVML reports that much
     free VRAM, which accounts for ComfyUI/Ollama. Lens asks for its footprint only when the model has
     to load; a resident model takes the lock with no VRAM wait (it would otherwise wait on its own
@@ -968,7 +969,8 @@ Breaking changes, most likely to bite first:
     `wd14-gpu` and `all` extras (via `argus-cortex[gpu]`).
   - New `ARGUS_GPU_DEVICE` selects the card the VRAM wait probes.
   - `docker-compose.yaml` mounts the shared lock directory (`ARGUS_GPU_LOCK_DIR`, default
-    `/tmp/argus-gpu`) at `/run/argus-gpu`, matching argus-curator's compose.
+    `/tmp/argus-gpu`) at `/run/argus-gpu`, matching argus-curator's compose (**superseded in 0.18.0 and
+    0.19.0** for `/run/argus-gpu`, `root:argus` mode `2770`).
 - **`--cors` now trusts only the localhost dev frontend** (`http://localhost:3000`,
   `http://127.0.0.1:3000`), matching argus-curator; it used to allow every origin. New
   `--cors-origin` (repeatable) / `LENS_CORS_ORIGINS` name other origins, and `--cors-any` is a
