@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `workflows/curate_index.py assemble` refuses a `--target` that is not a plain file name, so its captions file can't land outside the run folder.
 - Eval JSONL manifests, and the agent-query fixture and report, keep a row whose text holds U+2028 as one line. `str.splitlines()` treated that character as a break and reported the row as invalid JSON.
+- `argus-lens eval --clip`: a CLIP failure on one image no longer discards its caption and other metrics. It is recorded as `clip_error` on the image and counted in `clip_errors`.
 
 ### Changed
 

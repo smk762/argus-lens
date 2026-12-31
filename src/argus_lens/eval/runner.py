@@ -96,6 +96,7 @@ def _aggregate(items: list[ItemResult]) -> dict[str, Any]:
         "redundancy_rate_mean": _mean(redundancy),
         "coverage_recall_mean": _mean(coverage),
         "clip_mean": _mean(clip),
+        "clip_errors": sum(1 for r in scored if r.metrics.get("clip_error")),
     }
 
 

@@ -187,6 +187,32 @@ def test_clip_scores_model_output_not_reference(tmp_path: Path) -> None:
     assert captured["caption"] == "MODEL OUTPUT"
 
 
+def test_a_clip_failure_keeps_the_captions_other_metrics(tmp_path: Path) -> None:
+    """CLIP failing on one image is counted; the caption and its other metrics are still scored."""
+
+    class _FlakyClip:
+        calls = 0
+
+        def score(self, image: Image.Image, caption: str) -> float:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("out of memory")
+            return 0.5
+
+    _write_image(tmp_path / "one.png")
+    _write_image(tmp_path / "two.png")
+    engine = _stub_engine(tags="red_dress", prose="A woman in a blue dress.")
+
+    scorecard = run_eval(engine, load_dataset(tmp_path), clip_scorer=_FlakyClip())
+
+    assert scorecard.n_errors == 0
+    failed = scorecard.per_item[0]
+    assert failed.final_caption and failed.metrics["contradiction"]["count"] == 1
+    assert failed.metrics["clip"] is None and failed.metrics["clip_error"] == "RuntimeError: out of memory"
+    assert (scorecard.aggregates["clip_mean"], scorecard.aggregates["clip_errors"]) == (0.5, 1)
+    assert "CLIP errors" in format_scorecard(scorecard)
+
+
 def test_scorecard_contradiction_denominator_excludes_errors() -> None:
     """The 'images with a contradiction' fraction is over scored (non-error) images."""
     from argus_lens.eval.runner import Scorecard
