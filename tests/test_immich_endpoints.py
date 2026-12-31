@@ -433,6 +433,31 @@ def test_immich_pull_warns_on_uncaptionable_extension(immich_env, monkeypatch, t
     assert "warning" not in progress[1]
 
 
+def test_immich_pull_handles_long_and_overlong_filenames(immich_env, monkeypatch, tmp_path: Path) -> None:
+    """A valid 240-byte name succeeds (temp name doesn't overflow NAME_MAX); >255-byte multibyte fails per-asset."""
+    long_valid = "a" * 236 + ".jpg"  # 240 bytes: valid on disk, but .<name>.<32-hex>.part would exceed 255
+    overlong_multibyte = "\u00e9" * 130 + ".jpg"  # 134 chars (passes safe_name char limit), 264 UTF-8 bytes
+    assets = [
+        {"id": "a1", "name": long_valid},
+        {"id": "a2", "name": overlong_multibyte},
+        {"id": "a3", "name": "ok.jpg"},
+    ]
+    monkeypatch.setattr(ImmichSource, "list_album_assets", lambda self, album_id: list(assets))
+    monkeypatch.setattr(ImmichSource, "fetch_original", lambda self, ref: _png_bytes())
+
+    resp = _client(tmp_path).post("/immich/pull", json={"album_id": "al1", "dest_folder": "trip"})
+    assert resp.status_code == 200, resp.text
+    events = _events(resp)
+    progress = [e for e in events if e["type"] == "progress"]
+    assert "error" not in progress[0]
+    assert "255 bytes" in progress[1]["error"]
+    assert "error" not in progress[2]
+    assert events[-1] == {"type": "complete", "folder": "trip", "downloaded": 2, "skipped": 0, "failed": 1}
+    dest = tmp_path / "trip"
+    assert (dest / long_valid).read_bytes() == _png_bytes()
+    assert (dest / "ok.jpg").read_bytes() == _png_bytes()
+
+
 # --- POST /immich/caption/stream ---
 
 
