@@ -98,7 +98,8 @@ are in the [write-up](../../docs/supabase-writeup.md).
   (`infra_error`, including an older run's `vector_operator_not_found`) is left out of that share: it is the
   database, not the model. Similarity is reported with that count before any verdict.
 - **Noise floor**: the spread in success between identical runs of one arm. A difference between two arms is
-  stated only when it is larger than both arms' noise floors. Otherwise it is `insufficient`.
+  stated only when it is larger than both arms' noise floors, both with `infra_error` left out and with it
+  counted as a miss. Otherwise it is `insufficient`.
 - **Outcomes** are the failure taxonomy: `misread_schema`, `wrong_bucket`, `invented_column`, `sql_error`,
   `infra_error`, `wrong_shape`, `no_answer`, `write_attempted`, and `wrong_result` for a wrong
   answer nothing else explains.

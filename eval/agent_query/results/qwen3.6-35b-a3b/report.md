@@ -35,7 +35,9 @@ Rates below leave out `infra_error` (see Similarity). A missing operator is not 
 | 1. No tools (schema in prompt) | 3. MCP + agent docs | +27.8 pt | +36.7 pt | better |
 | 2. MCP | 3. MCP + agent docs | +18.3 pt | +18.3 pt | better |
 
-Note: verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval).
+This comparison is incomplete, because the arms were not graded on the same tasks: 1. No tools (schema in prompt) was graded on 105 of 120 runs. The rest were `infra_error`.
+
+Note: verdicts compare |delta| against max(noise_floors), must hold both with infra errors left out and with them counted as misses, and are indicative only with small run counts (not a formal statistical significance test or confidence interval).
 
 ## Effort per task
 

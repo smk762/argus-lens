@@ -327,6 +327,40 @@ def test_both_infra_policies_are_reported_and_an_underpowered_kind_is_marked() -
     assert "| 3 | 0 | 15 | 0.0% (too few graded) |" in text
 
 
+def test_a_verdict_must_hold_with_infra_errors_counted_as_misses() -> None:
+    """An arm that lost its hard tasks to infra errors is not called better on the easy ones that are left."""
+    config = {"tasks": ["a", "b", "s", "t"], "runs": 2, "cap": 1.0, "model": "m"}
+    outcomes = {
+        "sql": ("correct", "correct", "infra_error", "infra_error"),  # 100% of 2 graded, 50% of 4
+        "mcp": ("correct", "correct", "wrong_result", "wrong_result"),  # 50% either way
+        "mcp_docs": ("correct",) * 4,  # 100% either way
+    }
+    runs = [
+        _run(arm, run, task, outcome)
+        for arm, row in outcomes.items()
+        for run in (1, 2)
+        for task, outcome in zip(config["tasks"], row, strict=True)
+    ]
+    summary = report.summarise(runs, config)
+    verdicts = {(d["from"], d["to"]): d["verdict"] for d in summary["deltas"]}
+    assert verdicts[("sql", "mcp")] == "insufficient (does not hold with infra errors counted as misses)"
+    assert verdicts[("sql", "mcp_docs")] == "insufficient (within the noise floor)"
+    assert verdicts[("mcp", "mcp_docs")] == "better"
+    assert "1. No tools (schema in prompt) was graded on 4 of 8 runs" in report.markdown(summary)
+
+
+def test_the_qwen_report_says_its_comparison_is_incomplete() -> None:
+    """The published verdicts hold on both bases, and the report says which arm was graded on fewer runs."""
+    directory = EVAL / "results" / "qwen3.6-35b-a3b"
+    published = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+    for delta in published["deltas"]:
+        assert delta["verdict"] == "better"
+        assert delta["delta_infra_as_miss"] > max(delta["noise_floor_infra_as_miss"])
+    text = (directory / "report.md").read_text(encoding="utf-8")
+    assert "This comparison is incomplete" in text
+    assert "1. No tools (schema in prompt) was graded on 105 of 120 runs" in text
+
+
 def test_a_local_models_report_gives_no_cost() -> None:
     """A local model's zeros are a missing price, not a cost: no spend, no upper bound and no cost per answer."""
     directory = EVAL / "results" / "qwen3.6-35b-a3b"
