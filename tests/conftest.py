@@ -16,6 +16,24 @@ _hyp.register_profile("deep", deadline=None, max_examples=3000)
 _hyp.load_profile(os.environ.get("HYPOTHESIS_PROFILE") or ("ci" if os.environ.get("CI") else "dev"))
 
 
+try:
+    import fastapi.testclient as _fastapi_testclient
+except ImportError:  # the server extra (or httpx) is not installed: those tests skip themselves
+    pass
+else:
+    _TestClient = _fastapi_testclient.TestClient
+
+    class _LoopbackTestClient(_TestClient):
+        """Starlette's default Host, ``testserver``, is a DNS name, which lens refuses (ADR 0026)."""
+
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            """Default to a loopback address; a test that needs a name passes ``base_url``."""
+            kwargs.setdefault("base_url", "http://127.0.0.1")
+            super().__init__(*args, **kwargs)
+
+    _fastapi_testclient.TestClient = _LoopbackTestClient
+
+
 @pytest.fixture(autouse=True)
 def _no_suite_file(monkeypatch):
     """A developer's suite file (``~/.config/argus/suite.env``) and suite-wide peer URLs never reach a test."""

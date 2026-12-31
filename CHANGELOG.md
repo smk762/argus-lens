@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `workflows/curate_index.py assemble` refuses a `--target` that is not a plain file name, so its captions file can't land outside the run folder.
 - Eval JSONL manifests, and the agent-query fixture and report, keep a row whose text holds U+2028 as one line. `str.splitlines()` treated that character as a break and reported the row as invalid JSON.
 
+### Security
+
+- **Breaking:** every request, `GET` and `/health` included, is refused with `403` `untrusted Host` unless its `Host` is
+  an IP address, `localhost`, `lens`, `argus-lens` or a name in `ARGUS_LENS_TRUSTED_HOSTS`. A web page that pointed its
+  own domain name at lens (DNS rebinding) could list its folders, backends and Immich albums. **Migration:** if a
+  browser, proxy, probe or another service reaches lens by any other name (a machine name, also
+  the one argus-iris polls, `host.docker.internal`, a generated container name), add that name to `ARGUS_LENS_TRUSTED_HOSTS`.
+
 ### Changed
 
 - Caption hashing, source-root confinement and download directory fsync use the matching `argus_cortex` helpers. Upload caption routes share one set of form fields; the OpenAPI shape is unchanged.
