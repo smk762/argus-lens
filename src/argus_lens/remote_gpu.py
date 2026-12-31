@@ -122,6 +122,11 @@ def _urlsplit(url: str):
     return urlsplit(url if "://" in url else f"//{url}")
 
 
+#: IPv6 ranges whose low 32 bits are an IPv4 address: NAT64 (what DNS64 answers) and IPv4-compatible.
+#: ``ipaddress`` calls both global whatever they embed, and has no property that unwraps them.
+_IPV4_IN_LOW_BITS = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("::/96"))
+
+
 def _is_routable(raw: str) -> bool:
     """Whether the address *raw* is globally routable, judged by the IPv4 address it embeds when it has one.
 
@@ -130,6 +135,8 @@ def _is_routable(raw: str) -> bool:
     """
     ip = ipaddress.ip_address(raw.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address):
+        if any(ip in network for network in _IPV4_IN_LOW_BITS):
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF).is_global
         ip = ip.ipv4_mapped or ip.sixtofour or (ip.teredo and ip.teredo[1]) or ip
     return ip.is_global
 

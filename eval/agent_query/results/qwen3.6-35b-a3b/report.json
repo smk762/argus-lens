@@ -1,9 +1,9 @@
 {
  "arms": {
   "mcp": {
-   "cost": 0.0,
-   "cost_per_correct": 0.0,
-   "cost_per_task": 0.0,
+   "cost": null,
+   "cost_per_correct": null,
+   "cost_per_task": null,
    "infra_by_kind": {
     "aggregate": 0,
     "facet": 0,
@@ -13,6 +13,7 @@
    "infra_excluded": 0,
    "input_tokens_per_task": 35425.63333333333,
    "noise_floor": 0.04999999999999993,
+   "noise_floor_infra_as_miss": 0.04999999999999993,
    "outcomes": {
     "api_error": 1,
     "correct": 96,
@@ -22,6 +23,7 @@
    "output_tokens_per_task": 1146.2333333333333,
    "recovered_sql_errors": 5,
    "runs_complete": 3,
+   "runs_counted": 120,
    "runs_partial": 0,
    "seconds_per_task": 11.55675,
    "similarity": {
@@ -48,9 +50,9 @@
    "underpowered_kinds": []
   },
   "mcp_docs": {
-   "cost": 0.0,
-   "cost_per_correct": 0.0,
-   "cost_per_task": 0.0,
+   "cost": null,
+   "cost_per_correct": null,
+   "cost_per_task": null,
    "infra_by_kind": {
     "aggregate": 0,
     "facet": 0,
@@ -60,6 +62,7 @@
    "infra_excluded": 0,
    "input_tokens_per_task": 12583.925,
    "noise_floor": 0.050000000000000044,
+   "noise_floor_infra_as_miss": 0.050000000000000044,
    "outcomes": {
     "correct": 118,
     "misread_schema": 1,
@@ -68,6 +71,7 @@
    "output_tokens_per_task": 816.2916666666666,
    "recovered_sql_errors": 8,
    "runs_complete": 3,
+   "runs_counted": 120,
    "runs_partial": 0,
    "seconds_per_task": 6.9725,
    "similarity": {
@@ -94,9 +98,9 @@
    "underpowered_kinds": []
   },
   "sql": {
-   "cost": 0.0,
-   "cost_per_correct": 0.0,
-   "cost_per_task": 0.0,
+   "cost": null,
+   "cost_per_correct": null,
+   "cost_per_task": null,
    "infra_by_kind": {
     "aggregate": 0,
     "facet": 0,
@@ -106,6 +110,7 @@
    "infra_excluded": 15,
    "input_tokens_per_task": 1505.075,
    "noise_floor": 0.06862745098039225,
+   "noise_floor_infra_as_miss": 0.025000000000000022,
    "outcomes": {
     "correct": 74,
     "infra_error": 15,
@@ -118,6 +123,7 @@
    "output_tokens_per_task": 2638.85,
    "recovered_sql_errors": 0,
    "runs_complete": 3,
+   "runs_counted": 120,
    "runs_partial": 0,
    "seconds_per_task": 19.074916666666663,
    "similarity": {
@@ -218,6 +224,10 @@
     0.06862745098039225,
     0.04999999999999993
    ],
+   "noise_floor_infra_as_miss": [
+    0.025000000000000022,
+    0.04999999999999993
+   ],
    "to": "mcp",
    "verdict": "better"
   },
@@ -227,6 +237,10 @@
    "from": "sql",
    "noise_floor": [
     0.06862745098039225,
+    0.050000000000000044
+   ],
+   "noise_floor_infra_as_miss": [
+    0.025000000000000022,
     0.050000000000000044
    ],
    "to": "mcp_docs",
@@ -240,13 +254,17 @@
     0.04999999999999993,
     0.050000000000000044
    ],
+   "noise_floor_infra_as_miss": [
+    0.04999999999999993,
+    0.050000000000000044
+   ],
    "to": "mcp_docs",
    "verdict": "better"
   }
  ],
  "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
- "spent": 0.0,
- "spent_note": "cached input is priced as full input, so this is an upper bound",
+ "spent": null,
+ "spent_note": "the model ran locally with no price assigned",
  "tasks": {
   "c01": {
    "mcp": {
@@ -1529,5 +1547,5 @@
    }
   }
  },
- "verdict_note": "verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval)"
+ "verdict_note": "verdicts compare |delta| against max(noise_floors), must hold both with infra errors left out and with them counted as misses, and are indicative only with small run counts (not a formal statistical significance test or confidence interval)"
 }
