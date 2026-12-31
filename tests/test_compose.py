@@ -111,11 +111,41 @@ def _extras(text: str, pattern: str) -> set[str]:
     return set(match.group(1).split(","))
 
 
+def _instructions(dockerfile: str) -> list[str]:
+    """The Dockerfile's instructions, each on one line.
+
+    Comment lines are dropped first, as Docker drops them, also between the lines of a continued instruction.
+    """
+    lines = [line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")]
+    joined = re.sub(r"\\[ \t]*\n", " ", "\n".join(lines))
+    return [line.strip() for line in joined.splitlines() if line.strip()]
+
+
+def _copies_a_wheel(dockerfile: str) -> bool:
+    """True when a ``COPY`` or ``ADD`` names dist/ or a wheel, on whichever line of the instruction."""
+    return any(re.match(r"(COPY|ADD)\b.*(dist|\.whl)", line, re.IGNORECASE) for line in _instructions(dockerfile))
+
+
 def test_the_gpu_image_keeps_no_wheel_in_a_layer() -> None:
     """A copied wheel stays in its layer after a later ``rm``; the build mounts dist/ instead."""
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert not re.search(r"^\s*(COPY|ADD)\b.*(dist|\.whl)", text, re.MULTILINE | re.IGNORECASE)
+    assert not _copies_a_wheel(text)
     assert "--mount=type=bind,source=dist,target=/tmp/wheels" in text
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "copies"),
+    [
+        ("FROM a\nCOPY dist/ /tmp/wheels/\n", True),
+        ("FROM a\nCOPY \\\n    dist/ /tmp/wheels/\n", True),
+        ("FROM a\nadd --chown=1000 \\\n    # the wheel\n    lens.whl \\\n    /tmp/\n", True),
+        ("FROM a\n# COPY dist/ /tmp/wheels/\nCOPY a.yaml /app/\nRUN ls dist\n", False),
+        ("FROM a\nRUN --mount=type=bind,source=dist,target=/tmp/wheels \\\n    pip install /tmp/wheels/*.whl\n", False),
+    ],
+)
+def test_a_wheel_copy_is_seen_across_continued_lines(dockerfile: str, copies: bool) -> None:
+    """``COPY \\`` with ``dist/`` on the next line bakes the wheel in as a one-line ``COPY dist/`` does."""
+    assert _copies_a_wheel(dockerfile) is copies
 
 
 def test_images_run_on_python_313() -> None:
@@ -129,14 +159,10 @@ def test_images_run_on_python_313() -> None:
 
 
 def _uv_python_install_uses_native_tls(dockerfile: str) -> bool:
-    """True when each stage that runs ``uv python install`` set ``UV_NATIVE_TLS=true`` in an ``ENV`` before it.
-
-    Comment lines are dropped first, as Docker drops them, also between the lines of a continued instruction.
-    """
-    lines = [line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")]
+    """True when each stage that runs ``uv python install`` set ``UV_NATIVE_TLS=true`` in an ``ENV`` before it."""
     native, installs = False, 0
-    for instruction in re.sub(r"\\[ \t]*\n", " ", "\n".join(lines)).splitlines():
-        keyword, _, rest = instruction.strip().partition(" ")
+    for instruction in _instructions(dockerfile):
+        keyword, _, rest = instruction.partition(" ")
         if keyword.upper() == "FROM":
             native = False  # ENV does not cross into another stage
         elif keyword.upper() == "ENV":
