@@ -65,6 +65,7 @@ Argus suite file and never written anywhere.
   call is made. The eval is resumable: run the same command again (with a higher cap) and it carries on.
 - A model with no price in [providers.py](providers.py) is refused, so nothing runs unpriced.
 - Cached input is priced as full input, so the recorded spend is an upper bound.
+- A local model has no price. Its runs record zeros, and its report says cost was not measured.
 
 ### Read-only
 

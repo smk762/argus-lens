@@ -1,9 +1,9 @@
 {
  "arms": {
   "mcp": {
-   "cost": 0.0,
-   "cost_per_correct": 0.0,
-   "cost_per_task": 0.0,
+   "cost": null,
+   "cost_per_correct": null,
+   "cost_per_task": null,
    "infra_by_kind": {
     "aggregate": 0,
     "facet": 0,
@@ -48,9 +48,9 @@
    "underpowered_kinds": []
   },
   "mcp_docs": {
-   "cost": 0.0,
-   "cost_per_correct": 0.0,
-   "cost_per_task": 0.0,
+   "cost": null,
+   "cost_per_correct": null,
+   "cost_per_task": null,
    "infra_by_kind": {
     "aggregate": 0,
     "facet": 0,
@@ -94,9 +94,9 @@
    "underpowered_kinds": []
   },
   "sql": {
-   "cost": 0.0,
-   "cost_per_correct": 0.0,
-   "cost_per_task": 0.0,
+   "cost": null,
+   "cost_per_correct": null,
+   "cost_per_task": null,
    "infra_by_kind": {
     "aggregate": 0,
     "facet": 0,
@@ -245,8 +245,8 @@
   }
  ],
  "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
- "spent": 0.0,
- "spent_note": "cached input is priced as full input, so this is an upper bound",
+ "spent": null,
+ "spent_note": "the model ran locally with no price assigned",
  "tasks": {
   "c01": {
    "mcp": {

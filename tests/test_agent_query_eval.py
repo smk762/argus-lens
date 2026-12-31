@@ -327,6 +327,23 @@ def test_both_infra_policies_are_reported_and_an_underpowered_kind_is_marked() -
     assert "| 3 | 0 | 15 | 0.0% (too few graded) |" in text
 
 
+def test_a_local_models_report_gives_no_cost() -> None:
+    """A local model's zeros are a missing price, not a cost: no spend, no upper bound and no cost per answer."""
+    directory = EVAL / "results" / "qwen3.6-35b-a3b"
+    published = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+    assert published["config"]["price"]["source"] == "local"
+    assert published["spent"] is None
+    for arm in published["arms"].values():
+        assert arm["cost"] is arm["cost_per_task"] is arm["cost_per_correct"] is None
+    text = (directory / "report.md").read_text(encoding="utf-8")
+    assert "Cost: not measured (the model ran locally with no price assigned)" in text
+    assert "$" not in text and "upper bound" not in text and "Cost per correct" not in text
+    # A priced model still gets its figures.
+    config = {"tasks": ["a"], "runs": 1, "cap": 1.0, "model": "m", "price": {"source": "a price list"}}
+    priced = report.markdown(report.summarise([_run("sql", 1, "a", "correct")], config))
+    assert "Spend: $0.0100 of a $1.00 cap" in priced and "| $0.0100 | $0.0100 |" in priced
+
+
 def test_a_partial_run_and_a_capped_record_are_left_out_of_the_rates() -> None:
     config = {"tasks": ["a", "b"], "runs": 2, "cap": 1.0, "model": "m"}
     runs = [_run("sql", 1, "a", "correct"), _run("sql", 1, "b", "correct"), _run("sql", 2, "a", "wrong_result")]

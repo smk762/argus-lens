@@ -3,7 +3,8 @@
 For each arm: the share of tasks answered correctly in each run, their mean, and the spread between identical
 runs, which is that arm's noise floor. A difference between two arms is reported only when it is larger than
 both arms' noise floors; otherwise it is ``insufficient``. Also: turns, tool calls, tokens and cost per task,
-cost per correct answer, success by kind of task, and the failure taxonomy.
+cost per correct answer, success by kind of task, and the failure taxonomy. A local model has no price, so its
+report gives no cost.
 
 A missing extension or operator is the database, not a wrong answer. Those runs are ``infra_error`` (older
 runs say ``vector_operator_not_found``). They are counted, left out of every success rate, and similarity is
@@ -89,8 +90,14 @@ def reported_outcome(run: dict[str, Any]) -> str:
     return "infra_error" if is_infra(run) else run["outcome"]
 
 
+def is_priced(config: dict[str, Any]) -> bool:
+    """Whether the model had a price. A local model's is recorded as zeros, which measure no cost."""
+    return config.get("price", {}).get("source") != "local"
+
+
 def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
     """The report as a dict."""
+    priced = is_priced(config)
     spent = sum(run["cost"] for run in runs)  # a run stopped by the cap still cost what it had used
     runs = [run for run in runs if run["outcome"] != "cap_reached"]
     arms: dict[str, Any] = {}
@@ -122,9 +129,9 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             ),
             "output_tokens_per_task": mean([run["tokens"]["output"] for run in counted]),
             "seconds_per_task": mean([run["seconds"] for run in counted]),
-            "cost": cost,
-            "cost_per_task": cost / len(counted) if counted else 0.0,
-            "cost_per_correct": cost / correct if correct else None,
+            "cost": cost if priced else None,
+            "cost_per_task": (cost / len(counted) if counted else 0.0) if priced else None,
+            "cost_per_correct": cost / correct if priced and correct else None,
             "outcomes": dict(Counter(reported_outcome(run) for run in counted)),
             "infra_excluded": sum(is_infra(run) for run in counted),
             "infra_by_kind": {kind: sum(is_infra(run) for run in counted if run["kind"] == kind) for kind in kinds},
@@ -178,8 +185,12 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
         cell["outcomes"].append(reported_outcome(run))
     return {
         "config": config,
-        "spent": spent,
-        "spent_note": "cached input is priced as full input, so this is an upper bound",
+        "spent": spent if priced else None,
+        "spent_note": (
+            "cached input is priced as full input, so this is an upper bound"
+            if priced
+            else "the model ran locally with no price assigned"
+        ),
         "noise_floor_note": "max minus min of per-run success rates across complete runs of one arm",
         "verdict_note": (
             "verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts "
@@ -244,11 +255,15 @@ def _task_cell(cell: dict[str, Any]) -> str:
 def markdown(report: dict[str, Any]) -> str:
     """The report as markdown."""
     config, arms = report["config"], report["arms"]
+    priced = report["spent"] is not None
+    if priced:
+        spend = f"Spend: ${report['spent']:.4f} of a ${config['cap']:.2f} cap ({report['spent_note']})."
+    else:
+        spend = f"Cost: not measured ({report['spent_note']})."
     out = [
         f"# Agent-query eval: {config['model']}",
         "",
-        f"{len(config['tasks'])} tasks, {config['runs']} runs per arm asked for. Spend: ${report['spent']:.4f} "
-        f"of a ${config['cap']:.2f} cap ({report['spent_note']}).",
+        f"{len(config['tasks'])} tasks, {config['runs']} runs per arm asked for. {spend}",
         "",
         "## Success by arm",
         "",
@@ -281,20 +296,24 @@ def markdown(report: dict[str, Any]) -> str:
         out += ["", f"Note: {verdict_note}."]
     out += [
         "",
-        "## Effort and cost per task",
+        "## Effort and cost per task" if priced else "## Effort per task",
         "",
-        "| Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds | Cost | Cost per correct answer |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds |"
+        + (" Cost | Cost per correct answer |" if priced else ""),
+        "|---|---|---|---|---|---|" + ("---|---|" if priced else ""),
     ]
     for arm, data in arms.items():
         if not data["runs_complete"]:
-            out.append(f"| {ARM_NAMES[arm]} | - | - | - | - | - | - | - |")
+            out.append(f"| {ARM_NAMES[arm]} |" + " - |" * (7 if priced else 5))
             continue
-        per_correct = "-" if data["cost_per_correct"] is None else f"${data['cost_per_correct']:.4f}"
+        cost = ""
+        if priced:
+            per_correct = "-" if data["cost_per_correct"] is None else f"${data['cost_per_correct']:.4f}"
+            cost = f" ${data['cost_per_task']:.4f} | {per_correct} |"
         out.append(
             f"| {ARM_NAMES[arm]} | {data['turns_per_task']:.1f} | {data['tool_calls_per_task']:.1f} "
             f"| {data['input_tokens_per_task']:,.0f} | {data['output_tokens_per_task']:,.0f} "
-            f"| {data['seconds_per_task']:.1f} | ${data['cost_per_task']:.4f} | {per_correct} |"
+            f"| {data['seconds_per_task']:.1f} |{cost}"
         )
     kinds = sorted({kind for data in arms.values() for kind in data["success_by_kind"]})
     out += ["", "## Success by kind of task", "", "| Arm | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]

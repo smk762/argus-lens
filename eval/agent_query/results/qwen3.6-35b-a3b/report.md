@@ -1,6 +1,6 @@
 # Agent-query eval: qwen3.6:35b-a3b
 
-40 tasks, 3 runs per arm asked for. Spend: $0.0000 of a $1.00 cap (cached input is priced as full input, so this is an upper bound).
+40 tasks, 3 runs per arm asked for. Cost: not measured (the model ran locally with no price assigned).
 
 ## Success by arm
 
@@ -37,13 +37,13 @@ Rates below leave out `infra_error` (see Similarity). A missing operator is not 
 
 Note: verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval).
 
-## Effort and cost per task
+## Effort per task
 
-| Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds | Cost | Cost per correct answer |
-|---|---|---|---|---|---|---|---|
-| 1. No tools (schema in prompt) | 1.0 | 0.0 | 1,505 | 2,639 | 19.1 | $0.0000 | $0.0000 |
-| 2. MCP | 6.0 | 5.1 | 35,426 | 1,146 | 11.6 | $0.0000 | $0.0000 |
-| 3. MCP + agent docs | 3.0 | 2.0 | 12,584 | 816 | 7.0 | $0.0000 | $0.0000 |
+| Arm | Turns | Tool calls | Input tokens | Output tokens | Seconds |
+|---|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 1.0 | 0.0 | 1,505 | 2,639 | 19.1 |
+| 2. MCP | 6.0 | 5.1 | 35,426 | 1,146 | 11.6 |
+| 3. MCP + agent docs | 3.0 | 2.0 | 12,584 | 816 | 7.0 |
 
 ## Success by kind of task
 
