@@ -4,11 +4,11 @@
 
 ## Success by arm
 
-| Arm | Whole runs | Success per run | Mean | Noise floor |
-|---|---|---|---|---|
-| 1. No tools (schema in prompt) | 3 | 66.7%, 71.4%, 73.5% | 70.5% | 6.9 pt |
-| 2. MCP | 3 | 77.5%, 80.0%, 82.5% | 80.0% | 5.0 pt |
-| 3. MCP + agent docs | 3 | 100.0%, 100.0%, 95.0% | 98.3% | 5.0 pt |
+| Arm | Whole runs | Success per run | Mean | Mean, infra as misses | Noise floor |
+|---|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 3 | 66.7%, 71.4%, 73.5% | 70.5% | 61.7% | 6.9 pt |
+| 2. MCP | 3 | 77.5%, 80.0%, 82.5% | 80.0% | 80.0% | 5.0 pt |
+| 3. MCP + agent docs | 3 | 100.0%, 100.0%, 95.0% | 98.3% | 98.3% | 5.0 pt |
 
 The noise floor is the spread in success between identical runs of one arm.
 
@@ -20,19 +20,20 @@ Those runs are left out of every success rate below, including the differences b
 
 | Arm | Graded | Correct | infra_error | Success |
 |---|---|---|---|---|
-| 1. No tools (schema in prompt) | 3 | 0 | 15 | 0.0% |
+| 1. No tools (schema in prompt) | 3 | 0 | 15 | 0.0% (too few graded) |
 | 2. MCP | 18 | 3 | 0 | 16.7% |
 | 3. MCP + agent docs | 18 | 17 | 0 | 94.4% |
 
 Rates below leave out `infra_error` (see Similarity). A missing operator is not a wrong answer.
+`too few graded` marks a kind where fewer than half of an arm's runs were graded: don't compare arms on it.
 
 ## Differences between arms
 
-| From | To | Difference | Verdict |
-|---|---|---|---|
-| 1. No tools (schema in prompt) | 2. MCP | +9.5 pt | better |
-| 1. No tools (schema in prompt) | 3. MCP + agent docs | +27.8 pt | better |
-| 2. MCP | 3. MCP + agent docs | +18.3 pt | better |
+| From | To | Difference | Infra as misses | Verdict |
+|---|---|---|---|---|
+| 1. No tools (schema in prompt) | 2. MCP | +9.5 pt | +18.3 pt | better |
+| 1. No tools (schema in prompt) | 3. MCP + agent docs | +27.8 pt | +36.7 pt | better |
+| 2. MCP | 3. MCP + agent docs | +18.3 pt | +18.3 pt | better |
 
 Note: verdicts compare |delta| against max(noise_floors) and are indicative only with small run counts (not a formal statistical significance test or confidence interval).
 
@@ -48,7 +49,7 @@ Note: verdicts compare |delta| against max(noise_floors) and are indicative only
 
 | Arm | aggregate | facet | similarity | text |
 |---|---|---|---|---|
-| 1. No tools (schema in prompt) | 70.6% | 66.7% | 0.0% (15 infra) | 83.3% |
+| 1. No tools (schema in prompt) | 70.6% | 66.7% | 0.0% (15 infra, too few graded) | 83.3% |
 | 2. MCP | 94.1% | 81.5% | 16.7% | 95.8% |
 | 3. MCP + agent docs | 100.0% | 100.0% | 94.4% | 95.8% |
 
@@ -76,7 +77,7 @@ What each outcome means:
 - `infra_error`: the database or harness failed (a missing extension or operator, such as pgvector's `<=>` when `extensions` is not on the read-only search path); left out of every success rate.
 - `sql_error`: SQL failed for another reason.
 - `no_answer`: no statement or no parseable answer, or out of turns.
-- `api_error`: the model provider returned an error.
+- `api_error`: the model provider returned an error; counted as a miss.
 
 Correct answers reached after at least one SQL error along the way: {'mcp': 5, 'mcp_docs': 8}.
 

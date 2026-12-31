@@ -308,6 +308,25 @@ def test_qwen_sql_similarity_is_not_scored_as_a_model_miss() -> None:
     assert published["deltas"][0]["delta"] == pytest.approx(fresh["deltas"][0]["delta"])
 
 
+def test_both_infra_policies_are_reported_and_an_underpowered_kind_is_marked() -> None:
+    """The published qwen report gives each arm's rate, and each difference, with infra failures counted as misses.
+
+    15 of the sql arm's 18 similarity runs were infra failures and no other arm had one, so the headline rates alone
+    favour sql.
+    """
+    directory = EVAL / "results" / "qwen3.6-35b-a3b"
+    published = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+    arms = published["arms"]
+    assert arms["sql"]["success_mean_infra_as_miss"] == pytest.approx(74 / 120)
+    assert arms["mcp"]["success_mean_infra_as_miss"] == pytest.approx(arms["mcp"]["success_mean"])
+    assert published["deltas"][0]["delta_infra_as_miss"] == pytest.approx(96 / 120 - 74 / 120)
+    assert arms["sql"]["underpowered_kinds"] == ["similarity"]
+    assert arms["mcp"]["underpowered_kinds"] == []
+    text = (directory / "report.md").read_text(encoding="utf-8")
+    assert "| 70.5% | 61.7% | 6.9 pt |" in text and "| +9.5 pt | +18.3 pt | better |" in text
+    assert "| 3 | 0 | 15 | 0.0% (too few graded) |" in text
+
+
 def test_a_partial_run_and_a_capped_record_are_left_out_of_the_rates() -> None:
     config = {"tasks": ["a", "b"], "runs": 2, "cap": 1.0, "model": "m"}
     runs = [_run("sql", 1, "a", "correct"), _run("sql", 1, "b", "correct"), _run("sql", 2, "a", "wrong_result")]

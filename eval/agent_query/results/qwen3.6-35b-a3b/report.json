@@ -42,8 +42,10 @@
     "3": 0.825
    },
    "success_mean": 0.7999999999999999,
+   "success_mean_infra_as_miss": 0.7999999999999999,
    "tool_calls_per_task": 5.058333333333334,
-   "turns_per_task": 6.05
+   "turns_per_task": 6.05,
+   "underpowered_kinds": []
   },
   "mcp_docs": {
    "cost": 0.0,
@@ -86,8 +88,10 @@
     "3": 0.95
    },
    "success_mean": 0.9833333333333334,
+   "success_mean_infra_as_miss": 0.9833333333333334,
    "tool_calls_per_task": 1.9916666666666667,
-   "turns_per_task": 2.9916666666666667
+   "turns_per_task": 2.9916666666666667,
+   "underpowered_kinds": []
   },
   "sql": {
    "cost": 0.0,
@@ -134,8 +138,12 @@
     "3": 0.7352941176470589
    },
    "success_mean": 0.7054154995331466,
+   "success_mean_infra_as_miss": 0.6166666666666667,
    "tool_calls_per_task": 0.0,
-   "turns_per_task": 1.0
+   "turns_per_task": 1.0,
+   "underpowered_kinds": [
+    "similarity"
+   ]
   }
  },
  "config": {
@@ -204,6 +212,7 @@
  "deltas": [
   {
    "delta": 0.0945845004668533,
+   "delta_infra_as_miss": 0.18333333333333324,
    "from": "sql",
    "noise_floor": [
     0.06862745098039225,
@@ -214,6 +223,7 @@
   },
   {
    "delta": 0.27791783380018675,
+   "delta_infra_as_miss": 0.3666666666666667,
    "from": "sql",
    "noise_floor": [
     0.06862745098039225,
@@ -224,6 +234,7 @@
   },
   {
    "delta": 0.18333333333333346,
+   "delta_infra_as_miss": 0.18333333333333346,
    "from": "mcp",
    "noise_floor": [
     0.04999999999999993,
