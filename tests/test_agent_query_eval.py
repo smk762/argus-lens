@@ -971,3 +971,60 @@ def test_report_documents_noise_floor_and_indicative_verdicts() -> None:
     assert "verdict_note" in published and "indicative" in published["verdict_note"]
     md = (EVAL / "results" / "qwen3.6-35b-a3b" / "report.md").read_text(encoding="utf-8")
     assert "indicative" in md
+
+
+def test_load_photos_refuses_unsafe_filename_and_escaping_symlink(tmp_path: Path) -> None:
+    """``load_photos`` validates quarry filenames with ``safe_name`` and refuses symlinks escaping ``images``."""
+    import sqlite3
+
+    import caption_fixture
+
+    url = "https://example.org/photo.jpg"
+    selection = tmp_path / "selection.json"
+    selection.write_text(
+        json.dumps(
+            [
+                {
+                    "topic": "t",
+                    "category": "portrait",
+                    "items": [{"id": "1", "url": url, "licence": "CC0", "collection": "c"}],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    images = tmp_path / "images"
+    cat_dir = images / "portrait"
+    cat_dir.mkdir(parents=True)
+
+    def _make_db(filename: str) -> Path:
+        db_path = tmp_path / "quarry.db"
+        db_path.unlink(missing_ok=True)
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "CREATE TABLE photographs (remote_url TEXT, filename TEXT, sha256 TEXT, category TEXT, status TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO photographs VALUES (?, ?, ?, ?, 'complete')",
+            (url, filename, "a" * 64, "portrait"),
+        )
+        conn.commit()
+        conn.close()
+        return db_path
+
+    # Unsafe filename like ".." is refused via safe_name -> SystemExit.
+    with pytest.raises(SystemExit, match="filename of"):
+        caption_fixture.load_photos(selection, _make_db(".."), images)
+
+    # A symlink inside the category folder pointing outside images is refused via safe_join -> SystemExit.
+    secret = tmp_path / "secret.jpg"
+    secret.write_bytes(b"outside")
+    (cat_dir / "escape.jpg").symlink_to(secret)
+    with pytest.raises(SystemExit, match="file of"):
+        caption_fixture.load_photos(selection, _make_db("escape.jpg"), images)
+
+    # A valid filename containing glob metacharacters still works.
+    (cat_dir / "portrait [1].jpg").write_bytes(b"inside")
+    photos = caption_fixture.load_photos(selection, _make_db("portrait [1].jpg"), images)
+    assert len(photos) == 1
+    assert Path(photos[0]["path"]) == (cat_dir / "portrait [1].jpg").resolve()

@@ -25,11 +25,12 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 from PIL import ExifTags, Image
 
 from argus_lens import ArgusLens
@@ -39,6 +40,8 @@ EMBEDDING_MODEL = "openai/clip-vit-large-patch14"
 
 #: quarry's fetch categories that are not lens caption categories.
 _CATEGORY = {"concept": "identity"}
+
+_FILENAME = re.compile(r"[^/\\\x00]+")
 
 _EXIF_FIELDS = {
     "Make": "make",
@@ -104,15 +107,21 @@ def load_photos(selection: Path, quarry_db: Path, images: Path) -> list[dict[str
                 raise SystemExit(f"{url} was fetched more than once with different contents")
             continue
         shas[url] = sha256
-        # The category is quarry's data: a ".." or an absolute one would search outside the images folder.
+        # The category and filename are quarry's data: a "..", an absolute path, or a symlink out of
+        # the images folder must never escape it.
         try:
             folder = safe_join(images, category, label=f"category of {url}")
+            name = safe_name(Path(filename).name, pattern=_FILENAME, max_len=255, label=f"filename of {url}")
         except PathRefused as exc:
             raise SystemExit(str(exc)) from exc
         # Escaped: a name such as "portrait [1].jpg" is a file name, not a glob pattern.
-        matches = list(folder.rglob(glob.escape(Path(filename).name)))
+        matches = list(folder.rglob(glob.escape(name)))
         if len(matches) != 1:
             raise SystemExit(f"Expected one file for {filename}, found {len(matches)}")
+        try:
+            resolved = safe_join(folder, matches[0], allow_absolute=True, label=f"file of {url}")
+        except PathRefused as exc:
+            raise SystemExit(str(exc)) from exc
         item = chosen[url]
         photos.append(
             {
@@ -123,7 +132,7 @@ def load_photos(selection: Path, quarry_db: Path, images: Path) -> list[dict[str
                 "collection": item["collection"],
                 "topic": item["topic"],
                 "category": item["category"],
-                "path": str(matches[0]),
+                "path": str(resolved),
             }
         )
     missing = set(chosen) - {photo["url"] for photo in photos}
