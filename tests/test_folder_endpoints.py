@@ -353,6 +353,17 @@ def test_folders_requires_source_root() -> None:
     assert client.get("/folders").status_code == 400
 
 
+def test_folders_missing_root_does_not_disclose_absolute_path(tmp_path: Path) -> None:
+    """Unauthenticated GET /folders returns only the root folder label, not the full path, when missing."""
+    missing = tmp_path / "private_mount" / "unmounted_photos"
+    client = TestClient(create_app(open_without_token=True, default_backend=_StubBackend(), source_root=str(missing)))
+    resp = client.get("/folders")
+    assert resp.status_code == 400
+    assert str(tmp_path) not in resp.text
+    assert "private_mount" not in resp.text
+    assert "unmounted_photos" in resp.json()["detail"]
+
+
 def test_folders_browse_skips_unreadable_subfolder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One subfolder that can't be listed is left out; its readable siblings are still returned."""
     _png(tmp_path / "ok" / "01.jpg")

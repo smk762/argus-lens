@@ -1522,7 +1522,10 @@ def create_app(
             raise HTTPException(status_code=400, detail="no source root configured (set ARGUS_LENS_SOURCE_PATH)")
         root = Path(default_source)
         if not root.is_dir():
-            raise HTTPException(status_code=400, detail=f"source root is not a directory: {default_source}")
+            logger.warning("source_root_not_a_directory", source_root=default_source)
+            raise HTTPException(
+                status_code=400, detail=f"source root is not a directory: {_root_label(default_source)}"
+            )
         return await asyncio.to_thread(_browse_folders, root, path)
 
     @app.post("/caption/folder")
