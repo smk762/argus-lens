@@ -183,10 +183,22 @@ def compute_metrics(
         metrics["clip"] = None
     metrics["faithfulness"] = None
     if judge is not None and image is not None:
-        try:
-            metrics["faithfulness"] = faithfulness(
-                judge, image, result, trigger_word=trigger_word, threshold=judge_threshold
-            )
-        except Exception as exc:  # noqa: BLE001 - a judge outage must not discard the caption's other metrics
-            metrics["faithfulness"] = {"error": f"{type(exc).__name__}: {exc}"}
+        metrics["faithfulness"] = judge_caption(
+            judge, image, result, trigger_word=trigger_word, threshold=judge_threshold
+        )
     return metrics
+
+
+def judge_caption(
+    judge: FaithfulnessJudge,
+    image: Image.Image,
+    result: CaptionResult,
+    *,
+    trigger_word: str = "",
+    threshold: float = DEFAULT_THRESHOLD,
+) -> dict:
+    """:func:`faithfulness`, with a judge failure returned as ``{"error": ...}`` instead of raised."""
+    try:
+        return faithfulness(judge, image, result, trigger_word=trigger_word, threshold=threshold)
+    except Exception as exc:  # noqa: BLE001 - a judge outage must not discard the caption's other metrics
+        return {"error": f"{type(exc).__name__}: {exc}"}

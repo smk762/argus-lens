@@ -49,7 +49,8 @@ $ argus-lens caption [OPTIONS] {path}
 * `-f, --format <str>`: Output format: txt, json, jsonl, csv  [default: txt]
 * `--overwrite`: Overwrite existing caption files
 * `-r, --recursive`: Walk sub-directories (results keyed by relative path)
-* `--api-key <str>`: API key for cloud backends
+* `--api-key <str>`: API key for cloud backends (unsafe on shared hosts: visible in process list/history; prefer OPENAI_API_KEY / ARGUS_LENS_OPENAI_COMPAT_API_KEY or --api-key-file)
+* `--api-key-file <path>`: Read cloud backend API key from a file (safer than --api-key on shared hosts)
 * `--model-id <str>`: Model ID override
 * `--base-url <str>`: Endpoint URL for openai-compat backend (e.g. http://localhost:11434/v1)
 * `--prompt <str>`: openai-compat user prompt: preset (straightforward <span style="color: #000000; text-decoration-color: #000000">, detailed, grounded, descriptive, booru) or literal text</span>
@@ -58,13 +59,15 @@ $ argus-lens caption [OPTIONS] {path}
 * `--verifier-url <str>`: Base URL for the openai-compat verifier
 * `--verifier-model <str>`: Model id for the verifier
 * `--verifier-key <str>`: API key for the verifier (unsafe on shared hosts: visible in process list/history; prefer --verifier-key-file). Unset: ARGUS_LENS_OPENAI_COMPAT_API_KEY, only when the verifier is on the host of ARGUS_LENS_OPENAI_COMPAT_BASE_URL
+* `--verifier-key-file <path>`: Read verifier API key from a file (safer than --verifier-key on shared hosts)
 * `--verifier-device <str>`: Device for florence/molmo verifiers (cpu|cuda)  [default: cpu]
 * `--text-verifier <str>`: Reader for names/quotes the prose claims to read: ocr, florence, openai-compat, molmo [ARGUS_LENS_TEXT_VERIFIER; ocr when an OCR URL is set, else the --reconcile verifier]
 * `--ocr-url <str>`: argus-retina OCR server, e.g. http://ocr:8133 [ARGUS_LENS_OCR_URL]
 * `--refine / --no-refine`: Rewrite captions with an LLM, validated (on unless ARGUS_LENS_REFINE=off)  [default: refine]
 * `--refine-model <str>`: OpenAI-compatible chat model for refinement [ARGUS_LENS_REFINE_MODEL, qwen3:8b]
 * `--refine-url <str>`: Base URL for the refine model [ARGUS_LENS_REFINE_BASE_URL, local Ollama]
-* `--refine-key <str>`: API key for the refine model
+* `--refine-key <str>`: API key for the refine model (unsafe on shared hosts: visible in process list/history; prefer ARGUS_LENS_REFINE_API_KEY or --refine-key-file)
+* `--refine-key-file <path>`: Read refine API key from a file (safer than --refine-key on shared hosts)
 * `--refine-variants <str>`: Comma-separated variants to rewrite, or &#x27;all&#x27; [ARGUS_LENS_REFINE_VARIANTS, all]
 * `--refine-image`: Send the image to the refine model (vision models)
 * `-v, --verbose`: Verbose output
@@ -93,7 +96,9 @@ token-budget adherence, redundancy). A ``.jsonl`` manifest with
 ``expected_tags`` / ``target_caption`` additionally unlocks tag-coverage
 recall and reference CLIPScore. ``--judge-model`` adds faithfulness: the
 share of claims, before and after assembly, that a vision judge says the
-image doesn&#x27;t support.
+image doesn&#x27;t support. ``--judge-saved`` judges an earlier run&#x27;s captions
+without captioning again, so the judge needn&#x27;t run beside the captioner; the
+images are matched by content, and the captioning options are ignored.
 
 **Usage**:
 
@@ -133,6 +138,7 @@ $ argus-lens eval [OPTIONS] {path}
 * `--judge-url <str>`: OpenAI-compatible endpoint serving --judge-model  [default: http://localhost:11434/v1]
 * `--judge-key <str>`: API key for the judge endpoint [ARGUS_LENS_JUDGE_API_KEY]
 * `--judge-threshold <float range>`: Judge scores (0-100) below this mark a claim unsupported  [default: 50.0; 0&lt;=x&lt;=100]
+* `--judge-saved <path>`: Judge the captions in this saved scorecard (--output) instead of captioning; needs --judge-model
 * `-v, --verbose`: Per-image progress
 * `--help`: Show this message and exit.
 
