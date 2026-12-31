@@ -51,21 +51,21 @@ class _FakeResponse:
         if self.status_code >= 400:
             raise httpx.HTTPStatusError(
                 "error",
-                request=httpx.Request("GET", "http://immich.local"),
+                request=httpx.Request("GET", "https://immich.local"),
                 response=httpx.Response(self.status_code),
             )
 
 
 def test_immich_implements_protocols():
     """ImmichSource and ImmichSink satisfy the Source and Sink protocols."""
-    assert isinstance(ImmichSource("http://immich.local", "key"), Source)
-    assert isinstance(ImmichSink("http://immich.local", "key"), Sink)
+    assert isinstance(ImmichSource("https://immich.local", "key"), Source)
+    assert isinstance(ImmichSink("https://immich.local", "key"), Sink)
 
 
 def test_url_and_headers():
     """Builds URLs from the base host and sends the API key with an overridable Accept header."""
-    src = ImmichSource("http://immich.local/", "secret")
-    assert src._url("/api/server-info/ping") == "http://immich.local/api/server-info/ping"
+    src = ImmichSource("https://immich.local/", "secret")
+    assert src._url("/api/server-info/ping") == "https://immich.local/api/server-info/ping"
     headers = src._headers()
     assert headers["x-api-key"] == "secret"
     assert headers["Accept"] == "application/json"
@@ -83,16 +83,16 @@ def test_list_assets_pages_until_next_page_is_null():
         _FakeResponse(json_data=_search_page(["c"], next_page=None)),
     ]
     with patch("httpx.Client.post", side_effect=pages) as mock_post:
-        refs = list(ImmichSource("http://immich.local", "key", page_size=2).list_assets())
+        refs = list(ImmichSource("https://immich.local", "key", page_size=2).list_assets())
 
     assert [r.id for r in refs] == ["a", "b", "c"]
     # refs carry the API download URL, never a server-side filesystem path
-    assert refs[0].uri == "http://immich.local/api/assets/a/original"
+    assert refs[0].uri == "https://immich.local/api/assets/a/original"
     assert refs[0].path is None
 
     assert mock_post.call_count == 2
     first, second = mock_post.call_args_list
-    assert first[0][0] == "http://immich.local/api/search/metadata"
+    assert first[0][0] == "https://immich.local/api/search/metadata"
     assert first.kwargs["json"] == {"page": 1, "size": 2, "type": "IMAGE"}
     assert second.kwargs["json"] == {"page": 2, "size": 2, "type": "IMAGE"}
     assert first.kwargs["headers"]["x-api-key"] == "key"
@@ -103,7 +103,7 @@ def test_list_assets_since_maps_to_updated_after():
     with patch(
         "httpx.Client.post", return_value=_FakeResponse(json_data=_search_page([], next_page=None))
     ) as mock_post:
-        list(ImmichSource("http://immich.local", "key").list_assets(since="2026-07-01T00:00:00Z"))
+        list(ImmichSource("https://immich.local", "key").list_assets(since="2026-07-01T00:00:00Z"))
 
     assert mock_post.call_args.kwargs["json"]["updatedAfter"] == "2026-07-01T00:00:00Z"
 
@@ -111,7 +111,7 @@ def test_list_assets_since_maps_to_updated_after():
 def test_list_assets_is_lazy_and_raises_on_http_error():
     """Makes no request until consumed, then propagates HTTP errors from the search API."""
     with patch("httpx.Client.post", return_value=_FakeResponse(status_code=401)) as mock_post:
-        it = ImmichSource("http://immich.local", "key").list_assets()
+        it = ImmichSource("https://immich.local", "key").list_assets()
         mock_post.assert_not_called()  # generator: no request until consumed
         with pytest.raises(httpx.HTTPStatusError):
             next(it)
@@ -127,13 +127,13 @@ def test_list_albums_maps_immich_fields():
         {"id": "al2"},  # missing name/count fall back to "" / 0
     ]
     with patch("httpx.Client.get", return_value=_FakeResponse(json_data=albums_json)) as mock_get:
-        albums = ImmichSource("http://immich.local", "key").list_albums()
+        albums = ImmichSource("https://immich.local", "key").list_albums()
 
     assert albums == [
         {"id": "al1", "name": "Trip", "asset_count": 3},
         {"id": "al2", "name": "", "asset_count": 0},
     ]
-    assert mock_get.call_args[0][0] == "http://immich.local/api/albums"
+    assert mock_get.call_args[0][0] == "https://immich.local/api/albums"
     assert mock_get.call_args.kwargs["headers"]["x-api-key"] == "key"
 
 
@@ -143,7 +143,7 @@ def test_list_albums_raises_on_http_error():
         patch("httpx.Client.get", return_value=_FakeResponse(status_code=401)),
         pytest.raises(httpx.HTTPStatusError),
     ):
-        ImmichSource("http://immich.local", "key").list_albums()
+        ImmichSource("https://immich.local", "key").list_albums()
 
 
 def test_list_album_assets_keeps_images_and_encodes_album_id():
@@ -156,10 +156,10 @@ def test_list_album_assets_keeps_images_and_encodes_album_id():
         ]
     }
     with patch("httpx.Client.get", return_value=_FakeResponse(json_data=album_json)) as mock_get:
-        assets = ImmichSource("http://immich.local", "key").list_album_assets("al/1")
+        assets = ImmichSource("https://immich.local", "key").list_album_assets("al/1")
 
     assert assets == [{"id": "a", "name": "a.jpg"}, {"id": "b", "name": "b"}]
-    assert mock_get.call_args[0][0] == "http://immich.local/api/albums/al%2F1"
+    assert mock_get.call_args[0][0] == "https://immich.local/api/albums/al%2F1"
 
 
 def _album_search_page(items: list[dict], next_page: str | None = None) -> _FakeResponse:
@@ -182,10 +182,10 @@ def test_list_album_assets_searches_the_album_when_immich_3_lists_none():
         patch("httpx.Client.get", return_value=album),
         patch("httpx.Client.post", side_effect=pages) as mock_post,
     ):
-        assets = ImmichSource("http://immich.local", "key", page_size=2).list_album_assets("al1")
+        assets = ImmichSource("https://immich.local", "key", page_size=2).list_album_assets("al1")
 
     assert assets == [{"id": "a", "name": "a.jpg"}, {"id": "b", "name": "b"}]
-    assert [call.args[0] for call in mock_post.call_args_list] == ["http://immich.local/api/search/metadata"] * 2
+    assert [call.args[0] for call in mock_post.call_args_list] == ["https://immich.local/api/search/metadata"] * 2
     assert [call.kwargs["json"] for call in mock_post.call_args_list] == [
         {"albumIds": ["al1"], "page": 1, "size": 2},
         {"albumIds": ["al1"], "page": 2, "size": 2},
@@ -204,7 +204,7 @@ def test_list_album_assets_refuses_a_search_that_is_not_limited_to_the_album():
         patch("httpx.Client.post", return_value=library) as mock_post,
         pytest.raises(AlbumListingMismatch, match="not limited to the album"),
     ):
-        ImmichSource("http://immich.local", "key").list_album_assets("al1")
+        ImmichSource("https://immich.local", "key").list_album_assets("al1")
     assert mock_post.call_count == 1  # stopped at the first page that overran
 
 
@@ -214,7 +214,7 @@ def test_list_album_assets_of_an_empty_immich_3_album_searches_nothing():
         patch("httpx.Client.get", return_value=_FakeResponse(json_data={"id": "al1", "assetCount": 0})),
         patch("httpx.Client.post") as mock_post,
     ):
-        assert ImmichSource("http://immich.local", "key").list_album_assets("al1") == []
+        assert ImmichSource("https://immich.local", "key").list_album_assets("al1") == []
     assert mock_post.call_count == 0
 
 
@@ -230,7 +230,7 @@ def test_list_album_assets_missing_asset_count_is_not_an_empty_album():
             patch("httpx.Client.post") as mock_post,
             pytest.raises(KeyError, match="assetCount"),
         ):
-            ImmichSource("http://immich.local", "key").list_album_assets("al1")
+            ImmichSource("https://immich.local", "key").list_album_assets("al1")
         assert mock_post.call_count == 0
 
 
@@ -244,13 +244,13 @@ def test_asset_state_reads_the_description_and_tag_values():
         "tags": [{"name": "lens", "value": "argus-lens"}, {"name": "robin", "value": "birds/robin"}],
     }
     with patch("httpx.Client.get", return_value=_FakeResponse(json_data=asset)) as mock_get:
-        state = ImmichSource("http://immich.local", "key").asset_state(AssetRef(id="a/1"))
+        state = ImmichSource("https://immich.local", "key").asset_state(AssetRef(id="a/1"))
     assert state == {"description": "a robin", "tags": ["argus-lens", "birds/robin"]}
-    assert mock_get.call_args[0][0] == "http://immich.local/api/assets/a%2F1"
+    assert mock_get.call_args[0][0] == "https://immich.local/api/assets/a%2F1"
 
     bare = {"exifInfo": {"description": None}}
     with patch("httpx.Client.get", return_value=_FakeResponse(json_data=bare)):
-        assert ImmichSource("http://immich.local", "key").asset_state(AssetRef(id="a")) == {
+        assert ImmichSource("https://immich.local", "key").asset_state(AssetRef(id="a")) == {
             "description": "",
             "tags": [],
         }
@@ -263,7 +263,7 @@ def test_asset_state_without_exif_info_is_an_error_not_an_empty_description():
         patch("httpx.Client.get", return_value=_FakeResponse(json_data={"id": "a", "tags": []})),
         pytest.raises(KeyError),
     ):
-        ImmichSource("http://immich.local", "key").asset_state(AssetRef(id="a"))
+        ImmichSource("https://immich.local", "key").asset_state(AssetRef(id="a"))
 
 
 def test_list_library_assets_pages_names_images_and_passes_since():
@@ -275,7 +275,7 @@ def test_list_library_assets_pages_names_images_and_passes_since():
         _album_search_page([{"id": "b", "type": "IMAGE"}]),
     ]
     with patch("httpx.Client.post", side_effect=pages) as mock_post:
-        assets = ImmichSource("http://immich.local", "key", page_size=2).list_library_assets(
+        assets = ImmichSource("https://immich.local", "key", page_size=2).list_library_assets(
             since="2026-12-01T00:00:00Z"
         )
     assert assets == [{"id": "a", "name": "a.jpg"}, {"id": "b", "name": "b"}]
@@ -297,7 +297,7 @@ def _source_with(handler) -> tuple[ImmichSource, list[httpx.Request]]:
         seen.append(request)
         return handler(request)
 
-    src = ImmichSource("http://immich.local", "key")
+    src = ImmichSource("https://immich.local", "key")
     src._client = httpx.Client(transport=httpx.MockTransport(record))
     return src, seen
 
@@ -306,7 +306,7 @@ def test_fetch_original_returns_raw_bytes():
     """Returns the undecoded original bytes with a binary Accept header."""
     src, seen = _source_with(lambda request: httpx.Response(200, content=b"raw-bytes"))
     assert src.fetch_original(AssetRef(id="abc")) == b"raw-bytes"
-    assert str(seen[0].url) == "http://immich.local/api/assets/abc/original"
+    assert str(seen[0].url) == "https://immich.local/api/assets/abc/original"
     assert seen[0].headers["Accept"] == "*/*"
 
 
@@ -321,7 +321,7 @@ def _redirecting_source(location: str) -> tuple[ImmichSource, list[httpx.Request
             return httpx.Response(302, headers={"location": location})
         return httpx.Response(200, content=b"img")
 
-    src = ImmichSource("http://immich.local", "secret")
+    src = ImmichSource("https://immich.local", "secret")
     src._client = httpx.Client(transport=httpx.MockTransport(handler))
     return src, seen
 
@@ -339,13 +339,13 @@ def test_fetch_original_keeps_api_key_on_same_origin_redirect():
     """A same-origin redirect keeps the key (Immich needs it to serve the file)."""
     src, seen = _redirecting_source("/storage/abc.jpg")
     assert src.fetch_original(AssetRef(id="abc")) == b"img"
-    assert seen[1].url == "http://immich.local/storage/abc.jpg"
+    assert seen[1].url == "https://immich.local/storage/abc.jpg"
     assert seen[1].headers["x-api-key"] == "secret"
 
 
 def test_fetch_original_caps_redirects():
     """A redirect loop raises instead of spinning forever."""
-    src, _ = _redirecting_source("http://immich.local/api/assets/abc/original")
+    src, _ = _redirecting_source("https://immich.local/api/assets/abc/original")
     with pytest.raises(httpx.TooManyRedirects):
         src.fetch_original(AssetRef(id="abc"))
 
@@ -359,7 +359,7 @@ def test_fetch_image_hits_original_endpoint():
     img = src.fetch_image(AssetRef(id="abc123"))
 
     assert img.size == (5, 5)
-    assert str(seen[0].url) == "http://immich.local/api/assets/abc123/original"
+    assert str(seen[0].url) == "https://immich.local/api/assets/abc123/original"
     # binary fetch must not request a JSON response
     assert seen[0].headers["Accept"] == "*/*"
 
@@ -370,7 +370,7 @@ def test_fetch_image_percent_encodes_asset_id():
     src.fetch_image(AssetRef(id="x?a=1/../y"))
 
     # The id is encoded into a single safe path segment (no raw ? or / leaking).
-    assert str(seen[0].url) == "http://immich.local/api/assets/x%3Fa%3D1%2F..%2Fy/original"
+    assert str(seen[0].url) == "https://immich.local/api/assets/x%3Fa%3D1%2F..%2Fy/original"
 
 
 def test_fetch_image_raises_on_http_error():
@@ -422,15 +422,15 @@ def test_write_sets_description_and_upserts_and_assigns_tags():
         _FakeResponse(json_data={"id": "x"}),  # PUT /api/assets/x, after the tag is on
     ]
     with patch("httpx.Client.put", side_effect=responses) as mock_put:
-        ImmichSink("http://immich.local", "key").write(
+        ImmichSink("https://immich.local", "key").write(
             AssetRef(id="x"), keywords=["beach", "sunset"], description="A sunset at the beach"
         )
 
     urls = [c[0][0] for c in mock_put.call_args_list]
     assert urls == [
-        "http://immich.local/api/tags",
-        "http://immich.local/api/tags/assets",
-        "http://immich.local/api/assets/x",
+        "https://immich.local/api/tags",
+        "https://immich.local/api/tags/assets",
+        "https://immich.local/api/assets/x",
     ]
     upsert_call, assign_call, desc_call = mock_put.call_args_list
     assert desc_call.kwargs["json"] == {"description": "A sunset at the beach"}
@@ -447,9 +447,9 @@ def test_write_percent_encodes_asset_id_in_description_update():
         _FakeResponse(json_data={}),  # PUT /api/assets/...
     ]
     with patch("httpx.Client.put", side_effect=responses) as mock_put:
-        ImmichSink("http://immich.local", "key").write(AssetRef(id="x/../y"), keywords=[], description="d")
+        ImmichSink("https://immich.local", "key").write(AssetRef(id="x/../y"), keywords=[], description="d")
 
-    assert mock_put.call_args[0][0] == "http://immich.local/api/assets/x%2F..%2Fy"
+    assert mock_put.call_args[0][0] == "https://immich.local/api/assets/x%2F..%2Fy"
 
 
 def test_write_attaches_ownership_tag_before_description_when_keywords_are_empty():
@@ -464,13 +464,13 @@ def test_write_attaches_ownership_tag_before_description_when_keywords_are_empty
         _FakeResponse(json_data={"id": "x"}),
     ]
     with patch("httpx.Client.put", side_effect=responses) as mock_put:
-        ImmichSink("http://immich.local", "key").write(AssetRef(id="x"), keywords=[], description="A woman by a lake")
+        ImmichSink("https://immich.local", "key").write(AssetRef(id="x"), keywords=[], description="A woman by a lake")
 
     urls = [c[0][0] for c in mock_put.call_args_list]
     assert urls == [
-        "http://immich.local/api/tags",
-        "http://immich.local/api/tags/assets",
-        "http://immich.local/api/assets/x",
+        "https://immich.local/api/tags",
+        "https://immich.local/api/tags/assets",
+        "https://immich.local/api/assets/x",
     ]
     upsert_call, assign_call, desc_call = mock_put.call_args_list
     assert upsert_call.kwargs["json"] == {"tags": [LENS_TAG]}
@@ -481,7 +481,7 @@ def test_write_attaches_ownership_tag_before_description_when_keywords_are_empty
 def test_write_skips_empty_description_and_empty_keywords():
     """Skips API calls for empty values so blanks never clobber existing Immich metadata."""
     with patch("httpx.Client.put") as mock_put:
-        ImmichSink("http://immich.local", "key").write(AssetRef(id="x"), keywords=[], description="")
+        ImmichSink("https://immich.local", "key").write(AssetRef(id="x"), keywords=[], description="")
 
     mock_put.assert_not_called()
 
@@ -489,12 +489,12 @@ def test_write_skips_empty_description_and_empty_keywords():
         "httpx.Client.put",
         side_effect=[_FakeResponse(json_data=[{"id": "t1", "name": "a"}]), _FakeResponse(json_data={"count": 1})],
     ) as mock_put:
-        ImmichSink("http://immich.local", "key").write(AssetRef(id="x"), keywords=["a"])
+        ImmichSink("https://immich.local", "key").write(AssetRef(id="x"), keywords=["a"])
 
     # no description -> no PUT /api/assets, straight to tag upsert + assign
     assert [c[0][0] for c in mock_put.call_args_list] == [
-        "http://immich.local/api/tags",
-        "http://immich.local/api/tags/assets",
+        "https://immich.local/api/tags",
+        "https://immich.local/api/tags/assets",
     ]
 
 
@@ -504,10 +504,10 @@ def test_write_raises_on_http_error_and_stops():
         patch("httpx.Client.put", return_value=_FakeResponse(status_code=403)) as mock_put,
         pytest.raises(httpx.HTTPStatusError),
     ):
-        ImmichSink("http://immich.local", "key").write(AssetRef(id="x"), keywords=["a"], description="d")
+        ImmichSink("https://immich.local", "key").write(AssetRef(id="x"), keywords=["a"], description="d")
 
     mock_put.assert_called_once()  # failed on the tag upsert; the description was not written
-    assert mock_put.call_args[0][0] == "http://immich.local/api/tags"
+    assert mock_put.call_args[0][0] == "https://immich.local/api/tags"
     assert mock_put.call_args.kwargs["json"] == {"tags": ["a", LENS_TAG]}
 
 
@@ -517,8 +517,26 @@ def test_write_does_not_set_the_description_when_the_tag_write_fails():
         patch("httpx.Client.put", return_value=_FakeResponse(status_code=503)) as mock_put,
         pytest.raises(httpx.HTTPStatusError),
     ):
-        ImmichSink("http://immich.local", "key").write(
+        ImmichSink("https://immich.local", "key").write(
             AssetRef(id="x"), keywords=["argus-lens"], description="A woman by a lake"
         )
 
-    assert [call[0][0] for call in mock_put.call_args_list] == ["http://immich.local/api/tags"]
+    assert [call[0][0] for call in mock_put.call_args_list] == ["https://immich.local/api/tags"]
+
+
+def test_headers_withholds_api_key_over_plain_http(monkeypatch):
+    """x-api-key is not sent over plain http:// unless the host is loopback or allow-listed."""
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+
+    plain = ImmichSource("http://immich.local", "secret")
+    assert "x-api-key" not in plain._headers()
+    assert plain._headers()["Accept"] == "application/json"
+
+    tls = ImmichSource("https://immich.local", "secret")
+    assert tls._headers()["x-api-key"] == "secret"
+
+    loopback = ImmichSource("http://127.0.0.1:2283", "secret")
+    assert loopback._headers()["x-api-key"] == "secret"
+
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "immich.local:80")
+    assert plain._headers()["x-api-key"] == "secret"

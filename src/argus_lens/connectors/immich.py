@@ -14,10 +14,14 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+import structlog
+from argus_cortex.net import PLAIN_HTTP_KEY_HOSTS_VAR, plaintext_credential_host
 from PIL import Image
 
 from argus_lens.connectors.base import AssetRef
 from argus_lens.declared import IMMICH_MAX_ORIGINAL_BYTES
+
+logger = structlog.get_logger(__name__)
 
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_PAGE_SIZE = 250  # Immich's server-side default for /api/search/metadata
@@ -111,7 +115,17 @@ class _ImmichClient:
     def _headers(self, *, accept: str = "application/json") -> dict[str, str]:
         """Auth headers. *accept* is overridable since binary endpoints (e.g.
         ``/original``) should not request a JSON response."""
-        return {"x-api-key": self._api_key, "Accept": accept}
+        headers: dict[str, str] = {"Accept": accept}
+        if self._api_key:
+            if plaintext := plaintext_credential_host(self._base_url):
+                logger.warning(
+                    "immich_api_key_refused_plaintext_http",
+                    host=plaintext,
+                    allow_var=PLAIN_HTTP_KEY_HOSTS_VAR,
+                )
+            else:
+                headers["x-api-key"] = self._api_key
+        return headers
 
     def _url(self, path: str) -> str:
         """Join *path* onto the server base URL."""

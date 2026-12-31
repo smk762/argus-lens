@@ -229,8 +229,18 @@ def _redacted(url: str) -> str:
 def _iris_services(broker_url: str, token: str | None) -> list[dict[str, Any]]:
     """iris's ``GET /services``."""
     import httpx
+    from argus_cortex.net import PLAIN_HTTP_KEY_HOSTS_VAR, plaintext_credential_host
 
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers: dict[str, str] = {}
+    if token:
+        if plaintext := plaintext_credential_host(broker_url):
+            logger.warning(
+                "broker_token_refused_plaintext_http",
+                host=plaintext,
+                allow_var=PLAIN_HTTP_KEY_HOSTS_VAR,
+            )
+        else:
+            headers["Authorization"] = f"Bearer {token}"
     response = httpx.get(f"{broker_url.rstrip('/')}/services", headers=headers, timeout=_TIMEOUT_S, trust_env=False)
     response.raise_for_status()
     body = response.json()

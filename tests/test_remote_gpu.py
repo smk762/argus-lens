@@ -336,3 +336,32 @@ def test_concurrent_lookups_never_break_the_dns_cache(monkeypatch) -> None:
     racer.join(5)
     assert not racer.is_alive() and fired
     assert {"main", "racer"} <= set(remote_gpu._RESOLVED)
+
+
+def test_iris_services_withholds_bearer_token_over_plain_http(monkeypatch) -> None:
+    """_iris_services never sends the broker token over plain http:// unless loopback or allow-listed."""
+    import httpx
+
+    seen_headers: list[dict[str, str]] = []
+
+    def _fake_get(url: str, *, headers: dict[str, str], **_kwargs):
+        seen_headers.append(dict(headers))
+        return httpx.Response(200, json=[], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+
+    with capture_logs() as logs:
+        remote_gpu._iris_services("http://iris.lan:8700", "secret-tok")
+    assert seen_headers[-1] == {}
+    assert any(e["event"] == "broker_token_refused_plaintext_http" for e in logs)
+
+    remote_gpu._iris_services("https://iris.lan:8700", "secret-tok")
+    assert seen_headers[-1] == {"Authorization": "Bearer secret-tok"}
+
+    remote_gpu._iris_services("http://127.0.0.1:8700", "secret-tok")
+    assert seen_headers[-1] == {"Authorization": "Bearer secret-tok"}
+
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "iris.lan:8700")
+    remote_gpu._iris_services("http://iris.lan:8700", "secret-tok")
+    assert seen_headers[-1] == {"Authorization": "Bearer secret-tok"}
