@@ -122,6 +122,18 @@ def _urlsplit(url: str):
     return urlsplit(url if "://" in url else f"//{url}")
 
 
+def _is_routable(raw: str) -> bool:
+    """Whether the address *raw* is globally routable, judged by the IPv4 address it embeds when it has one.
+
+    A 6to4 or Teredo address is carried over the public internet to its IPv4 end, yet ``ipaddress`` calls both
+    ranges non-global. ``argus_cortex.net.is_public_ip`` does too: it guards fetches, where refusing is safe.
+    """
+    ip = ipaddress.ip_address(raw.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address):
+        ip = ip.ipv4_mapped or ip.sixtofour or (ip.teredo and ip.teredo[1]) or ip
+    return ip.is_global
+
+
 def _host_class(url: str) -> str:
     """``'self_hosted'``, ``'routable'`` or ``'unresolvable'`` for *url*'s host (a URL without one is routable)."""
     host = (_urlsplit(url).hostname or "").lower()
@@ -133,7 +145,7 @@ def _host_class(url: str) -> str:
     if not addresses:
         return "unresolvable"
     # Not globally routable: loopback, private, link-local, CGNAT (Tailscale) and reserved ranges alike.
-    if any(not ipaddress.ip_address(raw.split("%", 1)[0]).is_global for raw in addresses):
+    if not all(_is_routable(raw) for raw in addresses):
         return "self_hosted"
     return "routable"
 

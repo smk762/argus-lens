@@ -167,7 +167,8 @@ def compute_metrics(
     CLIPScore only when a *clip_scorer* and *image* are supplied; faithfulness
     only when a *judge* and *image* are. A judge failure (endpoint down, bad
     response) becomes ``{"error": ...}`` under ``faithfulness`` and leaves the
-    other metrics standing.
+    other metrics standing (:func:`judge_caption` catches it). A CLIP failure
+    does the same: ``clip`` is ``None`` and ``clip_error`` says why.
     """
     metrics: dict = {
         "contradiction": tag_prose_contradiction(result),
@@ -178,7 +179,11 @@ def compute_metrics(
     if clip_scorer is not None and image is not None:
         # Always score the model's own caption — a labelled item's reference
         # caption would measure the reference, not the model under evaluation.
-        metrics["clip"] = clip_scorer.score(image, result.final_caption)
+        try:
+            metrics["clip"] = clip_scorer.score(image, result.final_caption)
+        except Exception as exc:  # noqa: BLE001 - a CLIP failure must not discard the caption's other metrics
+            metrics["clip"] = None
+            metrics["clip_error"] = f"{type(exc).__name__}: {exc}"
     else:
         metrics["clip"] = None
     metrics["faithfulness"] = None

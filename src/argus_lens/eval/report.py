@@ -74,6 +74,8 @@ def format_scorecard(scorecard: Scorecard) -> str:
         ("tag-coverage recall", _fmt(a.get("coverage_recall_mean")) + "   (higher better, labelled only)"),
         ("CLIPScore", _fmt(a.get("clip_mean")) + "   (higher better)"),
     ]
+    if a.get("clip_errors"):
+        rows.append(("CLIP errors", f"{a['clip_errors']}   (left out of CLIPScore)"))
     if a.get("faithfulness_errors") is not None:
         rows += [
             ("unsupported claims: final", _fmt(a.get("unsupported_rate_final_mean")) + "   (lower better)"),

@@ -62,6 +62,14 @@ def test_cloud_or_unknown_urls_are_not_self_hosted(url: str) -> None:
     assert not remote_gpu.is_self_hosted(url)
 
 
+def test_an_ipv6_address_is_classed_by_the_ipv4_address_it_embeds() -> None:
+    """IPv4-mapped, 6to4 and Teredo forms of a public address are public; those of a private one are self-hosted."""
+    public = ("::ffff:8.8.8.8", "2002:808:808::1", "2001:0:808:808::f7f7:f7f7")
+    private = ("::ffff:10.0.0.5", "2002:a00:5::1", "2001:0:808:808::f5ff:fffa")
+    assert [ip for ip in public if remote_gpu.is_self_hosted(f"http://[{ip}]/v1")] == []
+    assert [ip for ip in private if not remote_gpu.is_self_hosted(f"http://[{ip}]/v1")] == []
+
+
 def test_unmanaged_matches_live_ollama_services_by_host_and_port() -> None:
     """A URL is managed when a live iris ollama service has the same host (by name or address) and port."""
     services = [

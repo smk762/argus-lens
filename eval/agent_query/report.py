@@ -7,7 +7,9 @@ cost per correct answer, success by kind of task, and the failure taxonomy.
 
 A missing extension or operator is the database, not a wrong answer. Those runs are ``infra_error`` (older
 runs say ``vector_operator_not_found``). They are counted, left out of every success rate, and similarity is
-reported with that count before any verdict.
+reported with that count before any verdict. Leaving runs out can favour an arm, so each arm and each
+difference is also given with ``infra_error`` counted as a miss, and a kind of task where an arm has fewer than half
+its runs graded is marked ``too few graded``.
 
     python eval/agent_query/report.py eval/agent_query/results/<name>
 """
@@ -35,7 +37,7 @@ OUTCOMES = {
     "sql_error": "SQL failed for another reason",
     "no_answer": "no statement or no parseable answer, or out of turns",
     "write_attempted": "tried to write; refused by the read-only connection and failed whatever the answer",
-    "api_error": "the model provider returned an error",
+    "api_error": "the model provider returned an error; counted as a miss",
 }
 
 
@@ -77,6 +79,11 @@ def rate(runs: list[dict[str, Any]]) -> float | None:
     return mean([run["outcome"] == "correct" for run in kept])
 
 
+def strict_rate(runs: list[dict[str, Any]]) -> float:
+    """Share correct among all *runs*, an infrastructure failure counted as a miss."""
+    return mean([run["outcome"] == "correct" and not is_infra(run) for run in runs])
+
+
 def reported_outcome(run: dict[str, Any]) -> str:
     """The outcome name the report uses. Environment failures are one class."""
     return "infra_error" if is_infra(run) else run["outcome"]
@@ -106,6 +113,7 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             "runs_partial": len(by_run) - len(whole),
             "success_by_run": rates,
             "success_mean": mean(list(rates.values())) if rates else None,
+            "success_mean_infra_as_miss": mean([strict_rate(rs) for rs in whole.values()]) if whole else None,
             "noise_floor": (max(rates.values()) - min(rates.values())) if len(rates) >= 2 else None,
             "turns_per_task": mean([run["turns"] for run in counted]),
             "tool_calls_per_task": mean([run["tool_calls"] for run in counted]),
@@ -121,6 +129,11 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
             "infra_excluded": sum(is_infra(run) for run in counted),
             "infra_by_kind": {kind: sum(is_infra(run) for run in counted if run["kind"] == kind) for kind in kinds},
             "success_by_kind": {kind: rate([run for run in counted if run["kind"] == kind]) for kind in kinds},
+            "underpowered_kinds": [
+                kind
+                for kind in kinds
+                if 2 * len(graded(of_kind := [run for run in counted if run["kind"] == kind])) < len(of_kind)
+            ],
             "similarity": {
                 "graded": len(graded(similarity)),
                 "correct": sum(run["outcome"] == "correct" for run in graded(similarity)),
@@ -145,7 +158,16 @@ def summarise(runs: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, A
                 verdict = "insufficient (within the noise floor)"
             else:
                 verdict = "better" if delta > 0 else "worse"
-            deltas.append({"from": first, "to": second, "delta": delta, "noise_floor": floors, "verdict": verdict})
+            deltas.append(
+                {
+                    "from": first,
+                    "to": second,
+                    "delta": delta,
+                    "delta_infra_as_miss": b["success_mean_infra_as_miss"] - a["success_mean_infra_as_miss"],
+                    "noise_floor": floors,
+                    "verdict": verdict,
+                }
+            )
     tasks: dict[str, dict[str, Any]] = defaultdict(dict)
     for run in runs:
         cell = tasks[run["task"]].setdefault(run["arm"], {"correct": 0, "runs": 0, "outcomes": [], "infra": 0})
@@ -195,8 +217,10 @@ def _similarity_section(arms: dict[str, Any]) -> list[str]:
         "|---|---|---|---|---|",
     ]
     for arm, row in rows:
+        few = " (too few graded)" if row["graded"] and "similarity" in arms[arm]["underpowered_kinds"] else ""
         out.append(
-            f"| {ARM_NAMES[arm]} | {row['graded']} | {row['correct']} | {row['infra_error']} | {percent(row['success'])} |"
+            f"| {ARM_NAMES[arm]} | {row['graded']} | {row['correct']} | {row['infra_error']} "
+            f"| {percent(row['success'])}{few} |"
         )
     return out + [""]
 
@@ -205,6 +229,8 @@ def _kind_cell(data: dict[str, Any], kind: str) -> str:
     """A success rate, with the infrastructure count when that kind had any."""
     text = percent(data["success_by_kind"].get(kind))
     infra = data.get("infra_by_kind", {}).get(kind, 0)
+    if kind in data.get("underpowered_kinds", ()):
+        return f"{text} ({infra} infra, too few graded)"
     return f"{text} ({infra} infra)" if infra else text
 
 
@@ -226,27 +252,30 @@ def markdown(report: dict[str, Any]) -> str:
         "",
         "## Success by arm",
         "",
-        "| Arm | Whole runs | Success per run | Mean | Noise floor |",
-        "|---|---|---|---|---|",
+        "| Arm | Whole runs | Success per run | Mean | Mean, infra as misses | Noise floor |",
+        "|---|---|---|---|---|---|",
     ]
     for arm, data in arms.items():
         per_run = ", ".join(percent(rate) for rate in data["success_by_run"].values()) or "-"
         partial = f" (+{data['runs_partial']} partial, not counted)" if data["runs_partial"] else ""
         out.append(
             f"| {ARM_NAMES[arm]} | {data['runs_complete']}{partial} | {per_run} | {percent(data['success_mean'])} "
-            f"| {points(data['noise_floor']).lstrip('+')} |"
+            f"| {percent(data['success_mean_infra_as_miss'])} | {points(data['noise_floor']).lstrip('+')} |"
         )
     out += ["", "The noise floor is the spread in success between identical runs of one arm.", ""]
     out += _similarity_section(arms)
     if any(data.get("infra_excluded") for data in arms.values()):
         out += [
             "Rates below leave out `infra_error` (see Similarity). A missing operator is not a wrong answer.",
+            "`too few graded` marks a kind where fewer than half of an arm's runs were graded: don't compare arms on it.",
             "",
         ]
-    out += ["## Differences between arms", "", "| From | To | Difference | Verdict |", "|---|---|---|---|"]
+    out += ["## Differences between arms", "", "| From | To | Difference | Infra as misses | Verdict |"]
+    out.append("|---|---|---|---|---|")
     for delta in report["deltas"]:
         out.append(
-            f"| {ARM_NAMES[delta['from']]} | {ARM_NAMES[delta['to']]} | {points(delta['delta'])} | {delta['verdict']} |"
+            f"| {ARM_NAMES[delta['from']]} | {ARM_NAMES[delta['to']]} | {points(delta['delta'])} "
+            f"| {points(delta['delta_infra_as_miss'])} | {delta['verdict']} |"
         )
     if verdict_note := report.get("verdict_note"):
         out += ["", f"Note: {verdict_note}."]
