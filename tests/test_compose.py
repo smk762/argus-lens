@@ -111,6 +111,13 @@ def _extras(text: str, pattern: str) -> set[str]:
     return set(match.group(1).split(","))
 
 
+def test_the_gpu_image_keeps_no_wheel_in_a_layer() -> None:
+    """A copied wheel stays in its layer after a later ``rm``; the build mounts dist/ instead."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(COPY|ADD)\b.*(dist|\.whl)", text, re.MULTILINE | re.IGNORECASE)
+    assert "--mount=type=bind,source=dist,target=/tmp/wheels" in text
+
+
 def test_images_run_on_python_313() -> None:
     """The suite runs images on 3.13; 3.12 is only the install floor (#295)."""
     standalone = (ROOT / "Dockerfile.standalone").read_text()
