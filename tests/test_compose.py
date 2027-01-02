@@ -123,7 +123,16 @@ def _instructions(dockerfile: str) -> list[str]:
 
 def _copies_a_wheel(dockerfile: str) -> bool:
     """True when a ``COPY`` or ``ADD`` names dist/ or a wheel, on whichever line of the instruction."""
-    return any(re.match(r"(COPY|ADD)\b.*(dist|\.whl)", line, re.IGNORECASE) for line in _instructions(dockerfile))
+    for line in _instructions(dockerfile):
+        match = re.match(r"(?:COPY|ADD)\b\s+(.*)", line, re.IGNORECASE)
+        if not match:
+            continue
+        # The final non-option token is the destination; only source tokens can copy a wheel.
+        sources = [token for token in match.group(1).split() if not token.startswith("--")]
+        for source in sources[:-1]:
+            if re.search(r"(?:^|/)dist/", source, re.IGNORECASE) or re.search(r"\.whl$", source, re.IGNORECASE):
+                return True
+    return False
 
 
 def test_the_gpu_image_keeps_no_wheel_in_a_layer() -> None:
@@ -141,6 +150,10 @@ def test_the_gpu_image_keeps_no_wheel_in_a_layer() -> None:
         ("FROM a\nadd --chown=1000 \\\n    # the wheel\n    lens.whl \\\n    /tmp/\n", True),
         ("FROM a\n# COPY dist/ /tmp/wheels/\nCOPY a.yaml /app/\nRUN ls dist\n", False),
         ("FROM a\nRUN --mount=type=bind,source=dist,target=/tmp/wheels \\\n    pip install /tmp/wheels/*.whl\n", False),
+        ("FROM a\nCOPY --from=gcr.io/distroless/python3 /app /app\n", False),
+        ("FROM a\nCOPY config/distro.yaml /etc/\n", False),
+        ("FROM a\nADD distutils-patches/ /tmp/\n", False),
+        ("FROM a\nCOPY --from=builder dist/app.whl /tmp/\n", True),
     ],
 )
 def test_a_wheel_copy_is_seen_across_continued_lines(dockerfile: str, copies: bool) -> None:
